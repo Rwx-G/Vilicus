@@ -752,8 +752,35 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
     await held.plug();
     await held.holds(here);
   }
+  await refuseTheAdded();
   assert.deepEqual(faults, []);
 });
+
+/** Story 9.6: whoever added them takes the addition back on the page, which then has nobody any more. */
+async function refuseTheAdded() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const shown = (key) => page.getByRole("heading", { level: 1, name: textIn(spoken, key), exact: true });
+  const told = (words) => page.getByText(words, { exact: true }).waitFor();
+  await page.goto(`${ORIGIN}/`);
+  await page.getByRole("link", { name: textIn(spoken, "additions.title"), exact: true }).click();
+  await shown("additions.title").waitFor();
+  await told("Bob");
+  await told(textIn(spoken, "additions.by_you"));
+  await told(textIn(spoken, "additions.not_checked"));
+  await shoot("additions");
+  await pressed("additions.take_back").click();
+  await shown("confirm.waiting").waitFor();
+  await told(textIn(spoken, "additions.confirm.own"));
+  await told(textIn(spoken, "additions.confirm.lost"));
+  await told("Bob");
+  await shoot("additions-confirm");
+  await pressed("action.confirm").click();
+  await shown("confirm.done").waitFor();
+  await pressed("private.back").click();
+  await told(textIn(spoken, "additions.none"));
+  assert.ok(String(await host({ audited: {} })).includes("member.refuse_addition Done"));
+}
 
 /** Story 9.5, in the page `where` of a browser that has nothing of the instance. `token` is the one that root was given. */
 async function addAdult(where, give, token) {

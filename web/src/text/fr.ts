@@ -357,7 +357,7 @@ export const fr = {
   "action.administer": "Administrer Vilicus",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
-  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: cette version de Vilicus ne sait pas encore le faire.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: les adultes ont d’abord au moins un jour pour te refuser. «\u202fAdultes ajoutés\u202f» dit où ça en est.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -645,6 +645,37 @@ export const fr = {
     "Les délais reprennent alors. Aucun ne raccourcit\u202f: chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
+  "additions.title": "Adultes ajoutés",
+  "additions.explanation":
+    "Un adulte ajouté reçoit ce que le foyer partage au bout d’un jour au moins, quand un autre adulte déverrouille. D’ici là, chaque adulte peut refuser cette personne.",
+  "additions.none": "Personne n’attend.",
+  "additions.by": "Ajout fait par",
+  "additions.by_you": "C’est toi qui as ajouté cette personne.",
+  "additions.since": "Inscription le {when:instant}.",
+  "additions.delay": "Un refus est possible au moins jusqu’au {until:instant}.",
+  "additions.unreached":
+    "Les notifications d’un adulte n’arrivent pas, donc il reste plus de temps pour refuser\u202f: jusqu’à ce qu’elles arrivent, et au plus tard jusqu’au {until:instant}.",
+  "additions.orphaned":
+    "L’adulte qui a fait cet ajout est suspendu. Cette personne ne reçoit rien tant qu’un autre adulte ne le reprend pas à son compte.",
+  "additions.unchecked":
+    "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien la personne nommée. Elle ne reçoit rien avant.",
+  "additions.not_checked": "Personne n’a encore confirmé sur le serveur que c’est bien la personne nommée.",
+  "additions.due":
+    "Le délai est passé\u202f: cette personne reçoit ce que le foyer partage dès qu’un adulte déverrouille. D’ici là, un refus reste possible.",
+  "additions.due.yours":
+    "Le délai est passé\u202f: tu reçois ce que le foyer partage quand un autre adulte déverrouille. Si tes données sont alors déverrouillées, verrouille-les puis déverrouille-les.",
+  "additions.refuse": "Refuser cette personne",
+  "additions.take_back": "Annuler cet ajout",
+  "additions.confirm": "Tu refuses cette personne, ajoutée par un autre adulte\u202f:",
+  "additions.confirm.own": "Tu annules l’ajout de cette personne\u202f:",
+  "additions.take_over": "Reprendre cet ajout à mon compte",
+  "additions.confirm.over": "Tu réponds de cette personne, ajoutée par un adulte suspendu\u202f:",
+  "additions.confirm.over.next":
+    "Chaque adulte a de nouveau 24\u00a0heures pour la refuser, et elle reçoit ensuite ce que le foyer partage. Ne confirme que si tu sais qui c’est.",
+  "additions.confirm.lost":
+    "Sa session se ferme tout de suite et elle ne peut plus se connecter. Ce qu’elle a enregistré depuis son inscription est perdu pour de bon. Elle n’a jamais rien eu du foyer.",
+  "additions.confirm.keys": "Ses clés sont effacées du serveur la prochaine fois qu’un adulte déverrouille.",
+  "additions.confirm.told": "Chaque adulte apprend que c’est toi. Le journal d’audit le garde.",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation":
     "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
@@ -832,6 +863,7 @@ export const fr = {
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.member_addition.over": "Cette personne n’attend plus\u202f: elle a été admise, ou quelqu’un d’autre l’a refusée.",
   "error.clock.not_suspended": "Il n’y a plus rien à confirmer au sujet de l’horloge.",
   "error.clock.moved_again":
     "L’horloge a encore bougé, ou Vilicus a redémarré. Regarde l’heure à nouveau, puis confirme.",

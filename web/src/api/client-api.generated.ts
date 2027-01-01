@@ -134,6 +134,7 @@ export type ErrorCode =
   | "setup.other_household"
   | "private_destination.too_many"
   | "private_destination.unknown"
+  | "member_addition.over"
   | "audit_sink.url"
   | "audit_sink.unknown"
   | "clock.not_suspended"
@@ -227,6 +228,7 @@ export type ErrorMessageKey =
   | "error.setup.other_household"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
+  | "error.member_addition.over"
   | "error.audit_sink.url"
   | "error.audit_sink.unknown"
   | "error.clock.not_suspended"
@@ -794,6 +796,57 @@ export interface DestinationToRemove {
   readonly port: Uint16;
 }
 
+/** Until when an addition waits. */
+export interface AdditionDelay {
+  /** It, on the clock of the server. While that clock is not trusted it may last longer. */
+  readonly ends_at: Timestamp;
+}
+
+/** How far the addition of an adult is. */
+export type AdditionState =
+  /** The delay in which an adult may refuse them lasts. */
+  | { readonly kind: "delay"; readonly value: AdditionDelay }
+  /** The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest. */
+  | { readonly kind: "unreached"; readonly value: AdditionDelay }
+  /** The adult who added them is suspended. They wait until another adult takes the addition over. */
+  | { readonly kind: "orphaned" }
+  /** The delay is over, and nobody said at the server that they are the person who was named. */
+  | { readonly kind: "unchecked" }
+  /** They are admitted at the next unlock of an adult. */
+  | { readonly kind: "due" };
+
+/** An adult who was added, and has nothing of the household yet. */
+export interface PendingAddition {
+  /** Who. */
+  readonly member: Id;
+  /** Their name, as it was given at the server. */
+  readonly name: string;
+  /** The name of the adult whose passphrase added them. Absent when they are no member any more. */
+  readonly added_by?: string;
+  /** Whether the reader is that adult. */
+  readonly is_own: boolean;
+  /** Whether the reader may refuse them. */
+  readonly may_refuse: boolean;
+  /** When they enrolled. */
+  readonly enrolled_at: Timestamp;
+  /** Whether somebody said at the server that they are the person who was named. */
+  readonly is_checked: boolean;
+  /** How far it is. */
+  readonly state: AdditionState;
+}
+
+/** Every adult who was added and waits. An adult who waits sees themselves alone. */
+export interface PendingAdditions {
+  /** They are in the order they were added. */
+  readonly additions: ReadonlyArray<PendingAddition>;
+}
+
+/** An adult who was added, of whom another one decides. */
+export interface AdditionToSettle {
+  /** Who. */
+  readonly member: Id;
+}
+
 /** The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there. */
 export interface SinkInForce {
   /** Its DNS name. */
@@ -835,6 +888,7 @@ export type SuspensionCause =
 
 export type DeadlineKind =
   | "adult_veto"
+  | "adult_veto_cap"
   | "recovery_wait"
   | "recovery_cap"
   | "request_expiry"
@@ -1062,6 +1116,12 @@ export const routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The adults who were added and wait, for the adults of the household and for who waits. */
+  pendingAdditions: { method: "GET", path: "/api/v1/additions", takesId: false, changesState: false, inSession: true },
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  refuseAddition: { method: "POST", path: "/api/v1/additions/refuse", takesId: false, changesState: true, inSession: true },
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  takeOverAddition: { method: "POST", path: "/api/v1/additions/take-over", takesId: false, changesState: true, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -1170,6 +1230,10 @@ export interface Calls {
   readonly namePrivateDestination: Call<DestinationToName>;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: Call<DestinationToRemove>;
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  readonly refuseAddition: Call<AdditionToSettle>;
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  readonly takeOverAddition: Call<AdditionToSettle>;
   /**
    * Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
    * admin confirmed it.
@@ -1328,6 +1392,12 @@ export interface Answers {
   readonly namePrivateDestination: StepUpPrompt;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: StepUpPrompt;
+  /** The adults who were added and wait, for the adults of the household and for who waits. */
+  readonly pendingAdditions: PendingAdditions;
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  readonly refuseAddition: StepUpPrompt;
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  readonly takeOverAddition: StepUpPrompt;
   /** The remote audit sink, for the instance admin. */
   readonly auditSink: SinkStatus;
   /**

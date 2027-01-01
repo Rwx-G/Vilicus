@@ -80,6 +80,7 @@ function causeOf({ cause, before, after }: DelaysSuspended): TextKey {
 function heldOf(kind: DelaysSuspended["delays"][number]): TextKey {
   switch (kind) {
     case "adult_veto":
+    case "adult_veto_cap":
       return "clock.held.adult_veto";
     case "recovery_wait":
     case "recovery_cap":

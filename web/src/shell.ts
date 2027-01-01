@@ -26,6 +26,7 @@ import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./additions.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";
@@ -67,6 +68,9 @@ function ownersOf({ administrator, member }: OwnDevices): ReadonlyArray<Owner> {
 
 /** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
 const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
+
+/** The same for a member. */
+const MEMBER_PAGES = { additions: "additions.title" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -517,20 +521,21 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink");
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-additions");
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
 
   /**
-   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
-   * another member, and for anybody else what the home page says, until it says who they are.
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, and that of a
+   * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
-    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
-      return this.page;
+    const [isOfAdmin, isOfMember] = [ADMIN_PAGES, MEMBER_PAGES].map((pages) => Object.hasOwn(pages, this.page));
+    if ((isOfAdmin && this.isOfMember) || (isOfMember && this.isAdmin)) {
+      return "not_found";
     }
-    return this.isOfMember ? "not_found" : "home";
+    return (isOfAdmin && !this.isAdmin) || (isOfMember && !this.isOfMember) ? "home" : this.page;
   }
 
   /** Whether it is the instance admin who is there, with the setup done. */
@@ -572,6 +577,8 @@ class Shell extends Component {
         return "check.title";
       case "not_found":
         return "page.not_found";
+      case "additions":
+        return MEMBER_PAGES.additions;
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -672,6 +679,11 @@ class Shell extends Component {
       case "audit_sink":
         return html`
           <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "additions":
+        return html`
+          <vilicus-additions></vilicus-additions>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
     }
@@ -840,6 +852,7 @@ class Shell extends Component {
 
   private leavingSession(): TemplateResult {
     return html`
+      <p>${this.linkTo("/additions", MEMBER_PAGES.additions)}</p>
       <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }

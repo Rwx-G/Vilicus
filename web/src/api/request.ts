@@ -19,6 +19,7 @@ import type {
   NamedDestinations,
   NamedMember,
   ClockStatus,
+  PendingAdditions,
   PushServer,
   RecoveryStep,
   SinkStatus,
@@ -567,6 +568,28 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
     typeof one["range"] === "string" &&
     typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+
+export function isPendingAdditions(value: unknown): value is PendingAdditions {
+  const isState = (state: unknown): boolean =>
+    hasFields(state) &&
+    (state["kind"] === "unchecked" ||
+      state["kind"] === "due" ||
+      state["kind"] === "orphaned" ||
+      ((state["kind"] === "delay" || state["kind"] === "unreached") &&
+        hasFields(state["value"]) &&
+        typeof state["value"]["ends_at"] === "string"));
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["member"] === "string" &&
+    typeof one["name"] === "string" &&
+    ["undefined", "string"].includes(typeof one["added_by"]) &&
+    typeof one["is_own"] === "boolean" &&
+    typeof one["may_refuse"] === "boolean" &&
+    typeof one["enrolled_at"] === "string" &&
+    typeof one["is_checked"] === "boolean" &&
+    isState(one["state"]);
+  return hasFields(value) && Array.isArray(value["additions"]) && value["additions"].every(isOne);
 }
 
 export function isSinkStatus(value: unknown): value is SinkStatus {

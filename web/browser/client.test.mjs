@@ -684,6 +684,48 @@ for (const browser of BROWSERS) {
       const lookAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
       const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
 
+      test("Story 9.6: each addition is shown as far as it is, and is refused by nobody who waits", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = ofElla();
+        const at = "2026-12-25T13:00:00.000Z";
+        const noah = { member: "n", name: "Noah", added_by: "Zoe", is_own: false, may_refuse: true, enrolled_at: at, is_checked: true };
+        const delay = { kind: "delay", value: { ends_at: at } };
+        const until = { until: new Date(at) };
+        for (const [one, shown, hidden] of [
+          [{ state: delay }, [["additions.delay", until], ["additions.by"], ["additions.refuse"]], ["additions.not_checked", "additions.by_you"]],
+          [{ state: { ...delay, kind: "unreached" }, is_checked: false }, [["additions.unreached", until], ["additions.not_checked"]], []],
+          [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due"]],
+          [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned"]], ["additions.take_over"]],
+          [{ state: { kind: "unchecked" }, is_checked: false }, [["additions.unchecked"]], ["additions.not_checked"]],
+          [{ state: { kind: "due" }, is_own: true }, [["additions.due"], ["additions.by_you"], ["additions.take_back"]], ["additions.by", "additions.refuse"]],
+          [{ state: { kind: "due" }, may_refuse: false }, [["additions.due.yours"]], ["additions.refuse", "additions.take_back", "additions.due"]],
+        ]) {
+          ofAdministrator[routes.pendingAdditions.path] = json(200, { additions: [{ ...noah, ...one }] });
+          await page.goto(`${ANSWERED}/additions`);
+          await title("additions.title").waitFor();
+          await page.getByText("Noah", { exact: true }).waitFor();
+          for (const given of shown) {
+            await says(...given).waitFor();
+          }
+          for (const key of hidden) {
+            assert.equal(await says(key).count(), 0, key);
+          }
+        }
+        // Somebody else was quicker: it is said, and the list is as it is now.
+        ofAdministrator[routes.pendingAdditions.path] = json(200, { additions: [{ ...noah, state: delay }] });
+        ofAdministrator[routes.refuseAddition.path] = refusal("member_addition.over", "not_retryable");
+        ofAdministrator[`${routes.pendingAdditions.path}?${byItself}`] = json(200, { additions: [] });
+        await page.goto(`${ANSWERED}/additions`);
+        await press("additions.refuse");
+        await says("error.member_addition.over").waitFor();
+        await says("additions.none").waitFor();
+        // It is no page of the instance admin.
+        session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+        await page.goto(`${ANSWERED}/additions`);
+        await title("page.not_found").waitFor();
+        await assertClean();
+      });
+
       test("Story 9.3: a page whose session waits for a passkey says no more of the data than it knows", async () => {
         answer = json(200, { bootstrap_complete: true });
         await context.addInitScript(() => {

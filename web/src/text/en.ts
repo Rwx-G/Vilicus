@@ -336,7 +336,7 @@ export const en = {
   "action.administer": "Administer Vilicus",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
-  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: the adults have at least a day to refuse you first. “Adults who were added” says how far it is.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -604,6 +604,35 @@ export const en = {
     "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.title": "Adults who were added",
+  "additions.explanation":
+    "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
+  "additions.none": "Nobody waits.",
+  "additions.by": "Added by",
+  "additions.by_you": "You added them.",
+  "additions.since": "Enrolled on {when:instant}.",
+  "additions.delay": "They can be refused at least until {until:instant}.",
+  "additions.unreached":
+    "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and no longer than {until:instant}.",
+  "additions.orphaned": "The adult who added them is suspended. They get nothing until another adult takes this over.",
+  "additions.unchecked":
+    "The time is over, but nobody confirmed at the server that this is the person who was named. They get nothing before that.",
+  "additions.not_checked": "Nobody confirmed at the server yet that this is the person who was named.",
+  "additions.due": "The time is over: they get what the household shares as soon as an adult unlocks. Until then they can still be refused.",
+  "additions.due.yours":
+    "The time is over: you get what the household shares once another adult unlocks. If your data is unlocked then, lock it and unlock it again.",
+  "additions.refuse": "Refuse this person",
+  "additions.take_back": "Take back this addition",
+  "additions.confirm": "You refuse this person, whom another adult added:",
+  "additions.confirm.own": "You take back the addition of this person:",
+  "additions.take_over": "Take this over",
+  "additions.confirm.over": "You answer for this person, whom a suspended adult added:",
+  "additions.confirm.over.next":
+    "Every adult has another 24 hours to refuse them, and they get what the household shares after that. Only confirm if you know who they are.",
+  "additions.confirm.lost":
+    "They are signed out at once and cannot sign in any more. What they stored since they enrolled is lost for good. They never had anything of the household.",
+  "additions.confirm.keys": "Their keys are deleted from the server the next time an adult unlocks.",
+  "additions.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation":
     "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
@@ -789,6 +818,7 @@ export const en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.member_addition.over": "This person does not wait any more: they were admitted, or refused by somebody else.",
   "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
   "error.clock.moved_again":
     "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",

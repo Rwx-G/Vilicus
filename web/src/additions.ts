@@ -1,0 +1,255 @@
+import { css, html, nothing, type TemplateResult } from "lit";
+
+import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
+import { type PendingAddition, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { change, isPendingAdditions, isStepUpPrompt, type Outcome, read, readAgain } from "./api/request.ts";
+import { whenChanged } from "./changes.ts";
+import { Component } from "./component.ts";
+import { Confirm } from "./confirm.ts";
+import { controls } from "./controls.ts";
+import "./foreign.ts";
+import { errorTextKey, type TextKey, text, unsignedTextKey } from "./text.ts";
+
+/**
+ * The adults who were added and have nothing of the household yet, and how an adult refuses one (Story 9.6). It is read
+ * from what is stored, and not from the alert of it. Somebody who waits finds themselves here, and nobody else.
+ */
+
+interface Refusal {
+  readonly name: Foreign;
+  readonly isOwn: boolean;
+}
+
+/** Asks an adult to confirm that somebody who was added is refused. */
+class ConfirmRefusal extends Confirm<Refusal> {
+  protected override readonly actionName: string = "member.refuse_addition";
+
+  protected override understand(parameters: Cbor): Refusal {
+    const field = fieldsOf(parameters, ["member", "name", "is_own"]);
+    const isOwn = field("is_own");
+    if (typeof isOwn !== "boolean") {
+      throw new RangeError("no adult");
+    }
+    return { name: textOf(field("name")), isOwn };
+  }
+
+  protected override describe({ name, isOwn }: Refusal): TemplateResult {
+    return html`<p>${text(isOwn ? "additions.confirm.own" : "additions.confirm")}</p>
+      <vilicus-foreign-text .foreign=${name}></vilicus-foreign-text>
+      <p>${text("additions.confirm.lost")}</p>
+      <p>${text("additions.confirm.keys")}</p>
+      <p>${text("additions.confirm.told")}</p>`;
+  }
+}
+customElements.define("vilicus-confirm-refusal", ConfirmRefusal);
+
+/** Asks an adult to confirm that they answer for somebody whom a suspended adult added. */
+class ConfirmTakingOver extends Confirm<Foreign> {
+  protected override readonly actionName: string = "member.take_over_addition";
+
+  protected override understand(parameters: Cbor): Foreign {
+    return textOf(fieldsOf(parameters, ["member", "name"])("name"));
+  }
+
+  protected override describe(name: Foreign): TemplateResult {
+    return html`<p>${text("additions.confirm.over")}</p>
+      <vilicus-foreign-text .foreign=${name}></vilicus-foreign-text>
+      <p>${text("additions.confirm.over.next")}</p>
+      <p>${text("additions.confirm.told")}</p>`;
+  }
+}
+customElements.define("vilicus-confirm-taking-over", ConfirmTakingOver);
+
+/** What is asked of the adult now. */
+interface Asked {
+  readonly given: StepUpPrompt;
+  readonly isRefusal: boolean;
+}
+
+/** What a person is told of an answer that is not the one they wait for. */
+function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextKey {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      // Nothing is done before it is confirmed.
+      return "error.retryable";
+  }
+}
+
+/** How far the addition is, to whoever may refuse it and to the one who waits. */
+function stateOf({ state, may_refuse: mayRefuse }: PendingAddition): TemplateResult {
+  switch (state.kind) {
+    case "delay":
+      return html`${text("additions.delay", { until: new Date(state.value.ends_at) })}`;
+    case "unreached":
+      return html`${text("additions.unreached", { until: new Date(state.value.ends_at) })}`;
+    case "orphaned":
+      return html`${text("additions.orphaned")}`;
+    case "unchecked":
+      return html`${text("additions.unchecked")}`;
+    case "due":
+      return html`${text(mayRefuse ? "additions.due" : "additions.due.yours")}`;
+  }
+}
+
+class Additions extends Component {
+  static override properties = {
+    waiting: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true },
+  };
+
+  static override styles = [
+    controls,
+    css`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 2rem;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `,
+  ];
+
+  /** `null` until they were told. */
+  declare private waiting: ReadonlyArray<PendingAddition> | null;
+  declare private asked: Asked | null;
+  declare private error: TextKey | null;
+  declare private isTrying: boolean;
+  private stopListening: (() => void) | undefined;
+  private gone = new AbortController();
+
+  constructor() {
+    super();
+    this.waiting = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readAgain();
+      }
+    });
+    void this.readThem();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+
+  private readonly readThem = async (): Promise<void> => {
+    const outcome = await read(routes.pendingAdditions, isPendingAdditions);
+    if (outcome.kind === "answered") {
+      this.waiting = outcome.answer.additions;
+      this.error = null;
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  };
+
+  /** The same by the page itself. Where no answer comes, what is on the screen stays. */
+  private async readAgain(): Promise<void> {
+    const outcome = await readAgain(this.gone.signal, routes.pendingAdditions, isPendingAdditions);
+    if (outcome.kind === "answered") {
+      this.waiting = outcome.answer.additions;
+    }
+  }
+
+  private readonly begin = async ({ member }: PendingAddition, isRefusal: boolean): Promise<void> => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(isRefusal ? routes.refuseAddition : routes.takeOverAddition, { member }, isStepUpPrompt);
+    if (outcome.kind === "answered") {
+      this.error = null;
+      this.asked = { given: outcome.answer, isRefusal };
+    } else {
+      // They may have been admitted by now, or refused.
+      await this.readAgain();
+      this.error = reasonOf(outcome);
+    }
+    this.isTrying = false;
+  };
+
+  /** Goes back to the list, which says what there is now. */
+  private readonly goBack = async (): Promise<void> => {
+    this.asked = null;
+    await this.readThem();
+  };
+
+  protected override render(): TemplateResult {
+    if (this.asked !== null) {
+      const { given, isRefusal } = this.asked;
+      return html`
+        ${isRefusal
+          ? html`<vilicus-confirm-refusal .asked=${given}></vilicus-confirm-refusal>`
+          : html`<vilicus-confirm-taking-over .asked=${given}></vilicus-confirm-taking-over>`}
+        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
+      `;
+    }
+    return html`
+      <h1 tabindex="-1">${text("additions.title")}</h1>
+      <p>${text("additions.explanation")}</p>
+      <div role="status">${this.error === null ? nothing : html`<p class="wrong">${text(this.error)}</p>`}</div>
+      ${this.waiting === null ? nothing : this.listed(this.waiting)}
+    `;
+  }
+
+  private listed(waiting: ReadonlyArray<PendingAddition>): TemplateResult {
+    if (waiting.length === 0) {
+      return html`<p>${text("additions.none")}</p>`;
+    }
+    return html`<ul>
+      ${waiting.map((one) => html`<li>${this.shown(one)}</li>`)}
+    </ul>`;
+  }
+
+  private shown(one: PendingAddition): TemplateResult {
+    return html`
+      <vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
+      ${one.is_own ? html`<p>${text("additions.by_you")}</p>` : nothing}
+      ${one.is_own || one.added_by === undefined
+        ? nothing
+        : html`<p class="part">${text("additions.by")}</p>
+            <vilicus-foreign-text .foreign=${{ foreign: one.added_by }}></vilicus-foreign-text>`}
+      <p class="quiet">${text("additions.since", { when: new Date(one.enrolled_at) })}</p>
+      <p>${stateOf(one)}</p>
+      ${one.is_checked || one.state.kind === "unchecked" ? nothing : html`<p>${text("additions.not_checked")}</p>`}
+      ${one.may_refuse && one.state.kind === "orphaned"
+        ? html`<button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.begin(one, false)}>
+            ${text("additions.take_over")}
+          </button>`
+        : nothing}
+      ${one.may_refuse
+        ? html`<button type="button" ?disabled=${this.isTrying} @click=${() => this.begin(one, true)}>
+            ${text(one.is_own ? "additions.take_back" : "additions.refuse")}
+          </button>`
+        : nothing}
+    `;
+  }
+}
+customElements.define("vilicus-additions", Additions);

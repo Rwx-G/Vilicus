@@ -599,7 +599,9 @@ fn two_unlocks_at_once_begin_one_window() {
     let [first, second] = [(); 2].map(|()| {
         let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
         begun(&home.rooms.runtime, async move {
-            household.unlock(dek, key, length(60 * MINUTE), asked).await
+            household
+                .unlock(dek, Some(key), length(60 * MINUTE), asked)
+                .await
         })
     });
     drop(held);

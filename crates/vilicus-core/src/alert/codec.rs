@@ -355,6 +355,33 @@ impl Alert {
         }
     }
 
+    /// Whether it is about `member`. Whoever waits to be admitted to the household is shown these alone, so a kind that is
+    /// not named here is withheld from them.
+    pub(crate) fn is_about(&self, member: Id) -> bool {
+        let Self::EveryAdult(alert) = self else {
+            return false;
+        };
+        match alert {
+            AdultsAlert::MemberKeyRefused { member: about, .. }
+            | AdultsAlert::PasskeyCounter { member: about }
+            | AdultsAlert::MemberEnrolled { member: about, .. }
+            | AdultsAlert::WrongPassphrasesAtHost { member: about }
+            | AdultsAlert::AdultAdded { member: about, .. }
+            | AdultsAlert::AdditionEnded { member: about, .. }
+            | AdultsAlert::DevicePaired { member: about, .. }
+            | AdultsAlert::AccountChanged {
+                member: Some(about),
+                ..
+            }
+            | AdultsAlert::KillSwitchTriggered {
+                member: Some(about),
+                ..
+            }
+            | AdultsAlert::MemberSuspended { member: about, .. } => *about == member,
+            _ => false,
+        }
+    }
+
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
     /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance,
     /// the account of the administrator, and the loss of other alerts.

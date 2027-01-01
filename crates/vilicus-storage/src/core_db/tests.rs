@@ -406,6 +406,64 @@ fn one_suspension_lasts_at_a_time_and_is_acknowledged_once() {
     });
 }
 
+/// Story 9.16: what an account marked as seen is kept with the file, is its own, and never goes back.
+#[test]
+fn who_saw_an_alert_is_kept_for_each_recipient() {
+    let (dir, mut store) = created("core-alerts-seen");
+    let alert = NewAlert {
+        audience: AlertAudience::EveryAdult,
+        kind: "a_kind",
+        parameters: "",
+        cause: "a",
+        is_security: true,
+    };
+    let of_subject = member(1);
+    let (admin, member) = (
+        AlertRecipient::InstanceAdmin,
+        AlertRecipient::Member(subject(1)),
+    );
+    let (id, mark) = within(&mut store, |tables| {
+        let mut marks = vec![tables.alerts_mark()?];
+        let id = tables.insert_alert(&alert, 1, at(10))?;
+        marks.push(tables.alerts_mark()?);
+        tables.repeat_alert(id, "", 2, at(20))?;
+        marks.push(tables.alerts_mark()?);
+        for times in [1, 3, 2] {
+            tables.set_alert_seen(id, member, times)?;
+        }
+        marks.push(tables.alerts_mark()?);
+        tables.set_alert_seen(id, admin, 1)?;
+        marks.push(tables.alerts_mark()?);
+        // Who is told of it may change with what is known of the members.
+        assert!(tables.insert_member(&of_subject)?);
+        assert!(tables.suspend_member(subject(1), at(21))?);
+        marks.push(tables.alerts_mark()?);
+        assert!(tables.insert_addition(subject(2), subject(1), at(22))?);
+        marks.push(tables.alerts_mark()?);
+        for (place, mark) in marks.iter().enumerate() {
+            assert!(!marks[..place].contains(mark), "{place} is told");
+        }
+        Ok((id, tables.alerts_mark()?))
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    let before = store.changes();
+    within(&mut store, |tables| {
+        assert_eq!(tables.alerts_mark()?, mark);
+        assert_eq!(tables.alerts_seen(member)?, [(id, 3)]);
+        assert_eq!(tables.alerts_seen(admin)?, [(id, 1)]);
+        Ok(())
+    });
+    assert_eq!(store.changes(), before, "nothing was written");
+    within(&mut store, |tables| {
+        tables.remove_alert(id)?;
+        assert_eq!(tables.alerts_seen(member)?, []);
+        assert_eq!(tables.alerts_seen(admin)?, []);
+        Ok(())
+    });
+    assert_ne!(store.changes(), before);
+}
+
 #[test]
 fn an_alert_keeps_its_count_and_its_deliveries() {
     let (dir, mut store) = created("core-alerts");
@@ -1177,6 +1235,21 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         for row in [device_of(1, 1), device_of(1, 2), device_of(2, 3)] {
             assert!(tables.insert_device(&row)?);
         }
+        let alert = NewAlert {
+            audience: AlertAudience::InstanceAdmin,
+            kind: "a_kind",
+            parameters: "",
+            cause: "a",
+            is_security: true,
+        };
+        let alert = tables.insert_alert(&alert, 1, at(13))?;
+        let recipients = [
+            AlertRecipient::InstanceAdmin,
+            AlertRecipient::Member(subject(2)),
+        ];
+        for recipient in recipients {
+            tables.set_alert_seen(alert, recipient, 1)?;
+        }
         // Neither may be there before.
         for (passkey, device) in [
             (of(1, passkey(3)), device_of(1, 4)),
@@ -1188,6 +1261,9 @@ fn an_administrator_who_comes_back_has_what_is_new_alone() {
         assert!(tables.recover_administrator(&of(1, passkey(4)), &device_of(1, 4), at(20))?);
         assert_eq!(tables.passkeys()?, [of(2, passkey(3)), of(1, passkey(4))]);
         assert_eq!(tables.devices()?, [device_of(2, 3), device_of(1, 4)]);
+        // Story 9.16: whoever had the account may have marked what tells of it.
+        let seen = recipients.map(|one| tables.alerts_seen(one).expect("read"));
+        assert_eq!(seen, [vec![], vec![(alert, 1)]]);
         let row = tables.administrator()?.expect("there is one");
         assert_eq!(row.recovered_at, Some(at(20)));
         assert_eq!(row.recovery_code, Some((vec![1; 66], at(10))));
@@ -1950,11 +2026,13 @@ fn who_acknowledged_a_suspension_is_kept() {
 /// Every table is covered by the MAC, but those whose rows decide no deadline and no cross-check.
 #[test]
 fn a_table_the_mac_does_not_cover_is_named_here() {
-    const NOT_COVERED: [&str; 8] = [
+    const NOT_COVERED: [&str; 10] = [
         "_meta",
         "alert_deliveries",
         "alert_pushes",
         "alerts",
+        "alerts_seen",
+        "alerts_withheld",
         "household",
         "push_times",
         "rows_mac",

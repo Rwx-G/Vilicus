@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { catalogs, errorsOf, errorsOfApi, faults, faultsOfClient, unused } from "../catalogs.mjs";
+import { alertFaults, alertsOf, alertsOfApi, catalogs, errorsOf, errorsOfApi, faults, faultsOfClient, unused } from "../catalogs.mjs";
 import { languages } from "../src/language.ts";
 import { textIn } from "../src/text.ts";
 
@@ -40,6 +40,37 @@ test("each error that vilicus-proto declares has a text in each language", () =>
   );
   assert.match(withFrench({ [ERRORS[0]]: "Non {page:text}" }).join(), /an error gives nothing to put there/);
   assert.throws(() => errorsOf("export type ErrorMessageKey = string;"), /no ErrorMessageKey/);
+});
+
+test("Story 9.16, AC3: each kind of alert that vilicus-proto declares says what happened and what to do in each language", () => {
+  const keys = alertsOfApi();
+  assert.deepEqual(alertFaults(catalogs, keys), []);
+  for (const key of keys) {
+    for (const language of languages) {
+      const { [key]: _, ...others } = catalogs[language];
+      assert.deepEqual(alertFaults({ ...catalogs, [language]: others }, keys), [`${language}: "${key}" has no text; it is a kind of alert`]);
+    }
+  }
+  const audience = (name, kind) => `export type ${name} =\n  /** One. */\n  | { readonly kind: "${kind}" }\n  /** Two. */\n  | { readonly kind: "other"; readonly value: About };\n\n`;
+  const generated = audience("AlertToAdults", "newer") + audience("AlertToAdministrator", "newest");
+  assert.deepEqual(alertsOf(generated), [
+    "alert.adults.newer", "alert.adults.newer.do", "alert.adults.other", "alert.adults.other.do",
+    "alert.administrator.newest", "alert.administrator.newest.do", "alert.administrator.other", "alert.administrator.other.do",
+  ]);
+  const added = [...keys, "alert.adults.newer"];
+  assert.deepEqual(alertFaults(catalogs, added), languages.map((language) => `${language}: "alert.adults.newer" has no text; it is a kind of alert`));
+  assert.match(alertFaults(catalogs, keys.slice(1)).join(), /is the text of no kind of alert/);
+  assert.throws(() => alertsOf("export type AlertToAdults = string;"), /no AlertToAdults/);
+});
+
+test("Story 9.16: no alert speaks of a password or a code, so that none has somebody type one, and none has a place for a value", () => {
+  const SECRET = /password|passphrase|\bcodes?\b|\bPIN\b|mot de passe|phrase secr/i;
+  for (const catalog of Object.values(catalogs)) {
+    for (const key of alertsOfApi()) {
+      assert.doesNotMatch(catalog[key], SECRET, key);
+      assert.doesNotMatch(catalog[key], /[{<]|https?:/, key);
+    }
+  }
 });
 
 test("AC3: a place that is forgotten, or that one language alone has, is named", () => {

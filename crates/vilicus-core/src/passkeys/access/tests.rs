@@ -7,6 +7,7 @@ use std::task::{Context, Poll, Waker};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 mod account;
+mod alerts;
 mod audit_sink;
 mod audit_view;
 mod checking;
@@ -491,6 +492,7 @@ impl Access {
             // Who is added is of the tests of an addition.
             adding: _,
             clock_news: _,
+            alert_marks: _,
         } = &*state;
         (
             sessions.times(),

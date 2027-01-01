@@ -50,6 +50,20 @@ impl<'a> Administration<'a> {
         self.told = news.number;
         !changed.records.is_empty()
     }
+
+    /// Takes the news until everything is to be read again. The list may be told of before that, or with it.
+    fn hears_of_everything(&mut self, admin: Id) {
+        loop {
+            let news = self.core.told(&[held(self.stream, self.told)]);
+            let news = news.first().expect("told");
+            let changed = news.changed.as_ref().expect("the stream lasts");
+            assert!(changed.records.iter().all(|record| record.id == admin));
+            self.told = news.number;
+            if changed.everything {
+                return;
+            }
+        }
+    }
 }
 
 fn listed(core: &Core, session: &SessionSecret) -> Result<MemberList, ApiError> {
@@ -245,7 +259,8 @@ fn an_instance_admin_who_came_back_hears_of_nothing_before_they_are_checked() {
     assert!(!pages.hears(admin));
 }
 
-/// Somebody becomes a member while the list is open.
+/// Somebody becomes a member while the list is open. The instance admin has an alert of it too (Story 9.16), for which
+/// their pages read everything again, which the list is part of.
 #[test]
 fn the_instance_admin_hears_of_a_new_member() {
     let _alone = alone();
@@ -256,6 +271,6 @@ fn the_instance_admin_hears_of_a_new_member() {
     let reference = wizard.made.reference();
     wizard.finish(&newcomer, &reference).expect("enrolled");
     wizard.has_partitions(newcomer.member, true);
-    assert!(pages.hears(wizard.made.row().member));
+    pages.hears_of_everything(wizard.made.row().member);
     assert_eq!(pages.shown(), [row("Ella", true, false)]);
 }

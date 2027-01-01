@@ -92,7 +92,10 @@ export function unsignedTextKey({ why }: Unsigned): TextKey {
 export const otherAccountKey = ({ given }: OtherAccount): TextKey =>
   given === "member" ? "passkey.of_member" : "passkey.of_administration";
 
+/** Whether this version has a text for `key`, which the compiler may take for granted of a server of the same version. */
+export const isMessageKey = (key: string): boolean => Object.hasOwn(en, key);
+
 /** Each is a `TextKey` too, or this does not compile: an error says nothing that could stand at a place. */
 function isErrorKey(key: string): key is Extract<MessageKey, `error.${string}`> {
-  return key.startsWith("error.") && Object.hasOwn(en, key);
+  return key.startsWith("error.") && isMessageKey(key);
 }

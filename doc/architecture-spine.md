@@ -471,7 +471,7 @@ Events to a consumer that is not ready stay in the source outbox and do not coun
 | typescript (checks the types of the web client, never shipped, D179) | 7.1.2, pinned exactly |
 | Node (checks and tests of the web client, never shipped, D179) | 26.15.1, by the digest of its image |
 | rusqlite with `sqlcipher` (links the SQLCipher of `vilicus-storage`, D143, D157) | 0.41.1 |
-| SQLCipher (vendored amalgamation, built by `vilicus-storage`, D143, D157) | 4.20.0 (tag v4.20.0) |
+| SQLCipher (vendored amalgamation, built by `vilicus-storage`, D143, D157, D215) | 4.22.0 (tag v4.22.0) |
 | webauthn-rs-core (judges the verification of passkeys from outside the workspace, never shipped, D183) | 0.6.3, pinned exactly |
 | argon2 | 0.6.0, pinned exactly, without the `parallel` feature |
 | aws-lc-rs (AES-256-GCM, HKDF, and the ECDSA P-256 of the temporary certificate, D177, and the signatures of passkeys, D183) | 1.19.0, as pulled by rustls |

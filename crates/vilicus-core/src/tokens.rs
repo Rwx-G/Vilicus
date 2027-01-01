@@ -129,7 +129,8 @@ struct Task {
     scope: Scope,
     /// How often the tokens of its member had been revoked together as it began.
     began: u64,
-    read: Mutex<HasRead>,
+    /// That of each session of this task.
+    read: Arc<Mutex<HasRead>>,
 }
 
 /// One task of an instance, from its first token to its last (`doc/architecture.md` section 9.3). A token that takes the
@@ -406,6 +407,8 @@ struct Table {
     issued: HashMap<Handle, Issued>,
     /// The members who get none.
     suspended: HashSet<Id>,
+    /// What each task of an instance has read, for as long as the Core runs: a task that begins again has read it still.
+    read: HashMap<(PeerUnit, Id), Arc<Mutex<HasRead>>>,
     /// How often the tokens of each member were revoked together.
     revocations: HashMap<Id, u64>,
     /// The entries that the refusals of each instance may still have, and when it last was refused.
@@ -413,6 +416,23 @@ struct Table {
 }
 
 impl Table {
+    /// What the task `task` of `unit` has read. Of a task that is over and read nothing there is nothing to keep.
+    fn read_by(&mut self, unit: &PeerUnit, task: Id) -> Arc<Mutex<HasRead>> {
+        self.read.retain(|_, read| {
+            let is_held = Arc::strong_count(read) > 1;
+            let read = read.lock().unwrap_or_else(PoisonError::into_inner);
+            is_held || read.taint != Taint::Trusted || read.consumed != Consumed::NOTHING
+        });
+        let read = self.read.entry((unit.clone(), task));
+        let none = || {
+            Arc::new(Mutex::new(HasRead {
+                taint: Taint::Trusted,
+                consumed: Consumed::NOTHING,
+            }))
+        };
+        Arc::clone(read.or_insert_with(none))
+    }
+
     /// Takes away the tokens that `is_revoked` names, and says how many.
     fn revoke(&mut self, is_revoked: impl Fn(&Issued) -> bool) -> usize {
         let before = self.issued.len();
@@ -664,7 +684,8 @@ impl Held {
         &self.instance
     }
 
-    /// Begins a task for `grant`, whose tokens are [issued](Self::issue_for) one after the other.
+    /// Begins a task for `grant`, whose tokens are [issued](Self::issue_for) one after the other. One that began before
+    /// under the same id goes on with what it read: its taint is not washed off by beginning anew.
     pub fn begin(&self, grant: Grant) -> Result<Session, NotIssued> {
         let process = self.instance.process();
         if let Some(process) = process {
@@ -679,15 +700,14 @@ impl Held {
             return Err(NotIssued::NoTools);
         }
         let provider = process.map(|process| process.provider.clone());
-        let revocations = self.tokens.table().revocations.get(&grant.member).copied();
+        let mut table = self.tokens.table();
+        let revocations = table.revocations.get(&grant.member).copied();
+        let read = table.read_by(self.instance.unit(), grant.task);
         Ok(Session(Arc::new(Task {
             instance: Arc::clone(&self.instance),
             scope: Scope { grant, provider },
             began: revocations.unwrap_or_default(),
-            read: Mutex::new(HasRead {
-                taint: Taint::Trusted,
-                consumed: Consumed::NOTHING,
-            }),
+            read,
         })))
     }
 

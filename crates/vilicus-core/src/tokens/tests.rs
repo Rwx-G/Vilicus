@@ -535,10 +535,17 @@ fn a_task_keeps_its_taint_over_its_tokens() {
     let token = planner.to_give.try_recv().expect("given");
     let caller = host.call(&planner, &token).expect("admitted");
     assert_eq!(caller.session().taint(), Taint::External);
-    // Another task begins with nothing read.
-    let (_, token) = planner.issue(grant(id(MEMBER)));
-    let caller = host.call(&planner, &token).expect("admitted");
-    assert_eq!(caller.session().taint(), Taint::Trusted);
+    // It does not lose it by beginning again, and another task begins with nothing read.
+    drop((task, caller));
+    host.tokens.revoke_all_of(id(MEMBER));
+    for (number, taint) in [(TASK, Taint::External), (TASK + 1, Taint::Trusted)] {
+        let (_, token) = planner.issue(Grant {
+            task: id(number),
+            ..grant(id(MEMBER))
+        });
+        let caller = host.call(&planner, &token).expect("admitted");
+        assert_eq!(caller.session().taint(), taint);
+    }
 }
 
 /// Story 10.3: what ends the tokens of a member ends their tasks, those of nobody else, and no task that begins after.

@@ -7,7 +7,11 @@
 //!    token itself, and here the call is held to the modules, the partitions and the actions it is good for;
 //! 3. the deterministic rules: the tier and the confirmation that the tool declares, which are those of the capability
 //!    matrix, and a `call_id` for what writes;
-//! 4. the taint, for an AI process or a plugin: a write of a task that read something of a stranger is elevated.
+//! 4. the taint, for an AI process or a plugin: a write of a task that read something of a stranger is elevated, unless
+//!    the same call was done before, which is then answered with its outcome.
+//!
+//! Nothing is done for a member who is locked, in the household either, which others may keep open (D36): that is looked
+//! at before the call waits for its file, and again on the thread of the file.
 //!
 //! What has to be approved by a human is refused, since nothing asks one yet (Story 10.6). What is left is done by
 //! `Actions::act` of [`crate::execution`], which has the module at the other end, the entry in the audit log and the first outcome of a call
@@ -54,10 +58,12 @@ use vilicus_types::{
 use crate::audit::Audited;
 use crate::availability::ModuleUnavailable;
 use crate::boundary::HandlerError;
-use crate::execution::{ActionError, ActionTimer, Execution, OpenFile, Refusal};
+use crate::execution::{ActionError, ActionTimer, OpenFile, Refusal};
 use crate::household::Household;
-use crate::passkeys::access::Access;
-use crate::record::{Authority, Call, CallResult, Consumed, Invocation, RecordChange};
+use crate::passkeys::access::{Access, Admitted};
+use crate::record::{
+    Authority, Call, CallResult, Consumed, Invocation, RecordChange, RecordError, repeated_call,
+};
 use crate::registry::{Registry, action_name, read_call};
 use crate::sockets::{Sealed, Tools};
 use crate::tokens::{Caller, Held, Reach};
@@ -84,11 +90,17 @@ pub struct Asked {
     arguments: Vec<(&'static str, Value)>,
 }
 
-/// The whole of what is asked for: what its hash in the audit log is made of, and what tells a call that is asked again
-/// from another one under the same id (AD-13, AD-28).
-impl Wire for Asked {
+/// The whole of what is asked for, and for whom: what its hash in the audit log is made of, and what tells a call that is
+/// asked again from another one under the same id (AD-13, AD-28). A plugin has the same ids for every member it acts for.
+struct Meant<'a> {
+    member: Id,
+    asked: &'a Asked,
+}
+
+impl Wire for Meant<'_> {
     fn to_cbor(&self) -> Cbor {
-        let arguments = self.arguments.iter().map(|(name, value)| {
+        let asked = self.asked;
+        let arguments = asked.arguments.iter().map(|(name, value)| {
             let value = match value {
                 Value::Null => Cbor::Null,
                 Value::Integer(number) => number.to_cbor(),
@@ -100,8 +112,12 @@ impl Wire for Asked {
             (*name, value)
         });
         wire::record([
-            ("action", self.action.as_str().to_owned().to_cbor()),
-            (PARTITION_ARGUMENT, name_of(self.reach).to_owned().to_cbor()),
+            ("action", asked.action.as_str().to_owned().to_cbor()),
+            ("member", self.member.to_cbor()),
+            (
+                PARTITION_ARGUMENT,
+                name_of(asked.reach).to_owned().to_cbor(),
+            ),
             ("arguments", wire::record(arguments)),
         ])
     }
@@ -109,7 +125,7 @@ impl Wire for Asked {
     /// Nothing reads one: only its hash is kept.
     fn from_cbor(_: &Cbor) -> Result<Self, DecodeError> {
         Err(DecodeError::Invalid {
-            type_name: "Asked",
+            type_name: "Meant",
             reason: "a call is not read back",
         })
     }
@@ -298,10 +314,10 @@ impl<I> Pipeline<I> {
         })
     }
 
-    /// Runs the tool `name` for `member`, who asks for it in a session of theirs, which is the caller's to see to.
+    /// Runs the tool `name` for the member whose request `by` is, in a session of theirs.
     pub async fn call_by_member(
         &self,
-        member: Id,
+        by: &Admitted,
         name: &str,
         arguments: &Arguments,
         call_id: CallId,
@@ -309,7 +325,8 @@ impl<I> Pipeline<I> {
         let asked = self
             .read_asked(name, arguments)
             .map_err(|_| InvalidCall.to_client_error())?;
-        self.run(By::Member(member), asked, Some(call_id)).await
+        self.run(By::Member(by.member()), asked, Some(call_id))
+            .await
     }
 
     /// Steps 2 to 4, then the call.
@@ -323,9 +340,14 @@ impl<I> Pipeline<I> {
             return Err(told(&Refusal::Stopping));
         };
         let not_made = || told(&Refusal::Audit(crate::audit::Unrecorded::NotMade));
+        let member = by.member();
+        let meant = Meant {
+            member,
+            asked: &asked,
+        };
         let canonical =
-            CanonicalBytes::encode(&asked).map_err(|_| InvalidCall.to_client_error())?;
-        let audited = Audited::new(asked.action.clone(), asked.tool.tier, &asked);
+            CanonicalBytes::encode(&meant).map_err(|_| InvalidCall.to_client_error())?;
+        let audited = Audited::new(asked.action.clone(), asked.tool.tier, &meant);
         let mut audited = audited.map_err(|_| not_made())?;
         let call = by.call();
         let mut checked = Ok(());
@@ -334,14 +356,14 @@ impl<I> Pipeline<I> {
             checked = check_scope(caller, &asked);
         }
         checked = checked.and_then(|()| check_rules(asked.tool, call_id));
-        if matches!(by, By::Token(_)) {
-            checked = checked.and_then(|()| check_taint(asked.tool.tier, call.session));
-        }
         if let Err(denied) = checked {
             // Said by the log when it fails: the call did nothing.
             execution.record_refusal(call, audited, &denied).await;
             return Err(denied.to_client_error());
         }
+        // What was done before the task was tainted is told all the same: that does nothing anew.
+        let is_elevated =
+            matches!(by, By::Token(_)) && check_taint(asked.tool.tier, call.session).is_err();
         let mut stamper = self.household.stamper();
         let call_id = match call_id {
             Some(call_id) => call_id,
@@ -358,13 +380,15 @@ impl<I> Pipeline<I> {
             audited,
         };
         let partition = match asked.reach {
-            Reach::Own => Partition::Member(by.member()),
+            Reach::Own => Partition::Member(member),
             Reach::Household => Partition::Household,
         };
         let module = ModuleName::from_static(asked.module.name);
-        let Some(writers) = execution.writers(partition) else {
-            let state = execution.states().state(&module, partition);
-            let state = match state {
+        let is_unlocked = self.household.serves(member);
+        let writers = execution.writers(partition).filter(|_| is_unlocked);
+        let Some(writers) = writers else {
+            let state = match execution.states().state(&module, partition) {
+                _ if !is_unlocked => AvailabilityState::Locked,
                 AvailabilityState::Ready => AvailabilityState::Opening,
                 state => state,
             };
@@ -375,7 +399,22 @@ impl<I> Pipeline<I> {
             return Err(told(&refusal));
         };
         let (handlers, tool) = (execution.handlers(), asked.tool.name);
+        let (household, of) = (self.household.clone(), module.clone());
         let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
+            // They may have locked while it waited for its turn, and others keep the household open.
+            if !household.serves(member)
+                && let Some(locked) =
+                    ModuleUnavailable::of(of, partition, AvailabilityState::Locked)
+            {
+                return Err(HandlerError::Unavailable(locked));
+            }
+            if is_elevated {
+                let earlier = repeated_call(file.handle, call, invocation);
+                return match earlier.map_err(HandlerError::Refused)? {
+                    Some(earlier) => Ok(CallResult::Deduplicated(earlier)),
+                    None => Err(HandlerError::Refused(RecordError::NeedsApproval)),
+                };
+            }
             handlers.call_tool(
                 &file.boundary,
                 file.handle,
@@ -394,7 +433,7 @@ impl<I> Pipeline<I> {
             (call, invocation),
             job,
         );
-        answer(&execution, acted.await.map(|(done, _)| done))
+        answer(acted.await.map(|(done, _)| done))
     }
 }
 
@@ -410,10 +449,7 @@ fn tools(
 }
 
 /// What the caller is told of how its call ended. A call that is asked again is told what it changed the first time.
-fn answer(
-    execution: &Execution,
-    acted: Result<CallResult<()>, ActionError<()>>,
-) -> Result<Object, ClientError> {
+fn answer(acted: Result<CallResult<()>, ActionError<()>>) -> Result<Object, ClientError> {
     let refusal = match acted {
         Ok(CallResult::Committed(outcome)) => return Ok(given(&outcome.changes)),
         Ok(CallResult::Deduplicated(earlier)) => return Ok(given(&earlier.changes)),
@@ -430,14 +466,7 @@ fn answer(
             ..
         }) => refusal,
     };
-    let error = told(&refusal);
-    if let Refusal::Call(HandlerError::Faulted {
-        alert: Some(alert), ..
-    }) = refusal
-    {
-        execution.alerts().raise(*alert);
-    }
-    Err(error)
+    Err(told(&refusal))
 }
 
 /// What the caller is given of `changes`.

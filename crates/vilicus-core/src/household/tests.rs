@@ -79,15 +79,15 @@ fn key_of(founded: &FoundedHousehold, key_pairs: &MemberKeyPairs, dek: &MemberDe
 }
 
 /// A household of two, whose keys are at hand.
-struct Home {
+pub(crate) struct Home {
     /// Dropped before the Core, which waits for the thread of the `core.db` that this has.
-    household: Household,
-    core: Core,
+    pub(crate) household: Household,
+    pub(crate) core: Core,
     key_pairs: MemberKeyPairs,
-    dek: Arc<MemberDek>,
+    pub(crate) dek: Arc<MemberDek>,
     founded: FoundedHousehold,
     /// Dropped last: tasks of the Core keep its threads.
-    rooms: Rooms,
+    pub(crate) rooms: Rooms,
 }
 
 impl Drop for Home {
@@ -99,7 +99,7 @@ impl Drop for Home {
 }
 
 impl Home {
-    fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let rooms = Rooms::new();
         let core = Core::pending(&format!("household-{label}"));
         let household = core.access.household().clone();
@@ -140,14 +140,14 @@ impl Home {
     }
 
     /// The unlock, until the files serve.
-    fn unlock(&self, dek: &Arc<MemberDek>, time: Duration) {
+    pub(crate) fn unlock(&self, dek: &Arc<MemberDek>, time: Duration) {
         if let Some(openings) = self.begin(dek, time).expect("unlocked") {
             assert!(self.core.wait(self.household.open(openings)));
         }
     }
 
     /// Locks `member`, as they ask.
-    fn lock(&self, member: Id) -> bool {
+    pub(crate) fn lock(&self, member: Id) -> bool {
         let closing = self.household.begin_to_lock(member);
         let is_locked = closing.is_some();
         if let Some(closing) = closing {

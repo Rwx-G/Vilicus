@@ -3,19 +3,20 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
 
+use vilicus_crypto::MemberDek;
 use vilicus_proto::audit::{AuditEntry, AuditOutcome};
 use vilicus_proto::capability_token::CapabilityToken;
-use vilicus_types::DataType;
+use vilicus_types::{DataType, UNLOCK_WINDOW_DEFAULT};
 
 use super::*;
 use crate::audit::Unrecorded;
 use crate::execution::PartitionWriters;
-use crate::execution::tests::{new_files, opening, titles};
-use crate::household::tests::Rooms;
+use crate::execution::tests::{call as call_in, gate, handlers, titles};
+use crate::household::tests::Home as House;
 use crate::instances::{AiProcess, AiRole, Instance, Provider};
-use crate::passkeys::access::tests::Core;
-use crate::record::tests::scratch_dir;
 use crate::record::tests_call::{ella, noe};
 use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::id;
@@ -38,16 +39,7 @@ impl Issuer for Nobody {
 /// A Core whose modules serve in the partition of a member and in that of the household.
 struct Home {
     pipeline: Pipeline<Nobody>,
-    core: Core,
-    rooms: Rooms,
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            self.core.records_all();
-        }
-    }
+    house: House,
 }
 
 /// An instance with a task and a token.
@@ -61,6 +53,9 @@ struct Asker {
 }
 
 const TASK: u8 = 3;
+
+/// Far above what any step of these tests takes.
+const LONG: Duration = Duration::from_secs(60);
 
 /// A grant for all that the modules can do.
 fn everything() -> Grant {
@@ -99,30 +94,27 @@ fn titled(title: &str) -> String {
 impl Home {
     fn new(label: &str) -> Self {
         let home = Self::closed(label);
-        for partition in [Partition::Household, Partition::Member(ella())] {
-            let files = new_files(&scratch_dir(&format!("pipeline-{label}")), partition);
-            let begun = home.rooms.execution.open_partition(opening(&files));
-            let opened = begun.expect("begun").finished();
-            home.rooms.runtime.block_on(opened).expect("opened");
-        }
+        home.house.unlock(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
         home
     }
 
+    fn unlock_noe(&self) {
+        let dek = Arc::new(MemberDek::generate(noe(), 1).expect("a key"));
+        self.house.unlock(&dek, UNLOCK_WINDOW_DEFAULT);
+    }
+
     fn closed(label: &str) -> Self {
-        let rooms = Rooms::new();
-        let core = Core::pending(&format!("pipeline-{label}"));
-        core.access.household().is_of(&rooms.execution, &core.data);
+        let house = House::new(&format!("pipeline-{label}"));
         Self {
-            pipeline: Pipeline::new(&core.access, Nobody),
-            core,
-            rooms,
+            pipeline: Pipeline::new(&house.core.access, Nobody),
+            house,
         }
     }
 
     fn asker(&self, instance: Instance, grant: Grant) -> Asker {
         let instance = Arc::new(instance);
         let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
-        let (held, mut to_give) = self.core.access.tokens().hold(&instance, &connection);
+        let (held, mut to_give) = self.house.core.access.tokens().hold(&instance, &connection);
         let session = held.begin(grant).expect("begun");
         let id = held.issue_for(&session).expect("issued");
         Asker {
@@ -151,8 +143,8 @@ impl Home {
     ) -> Result<Object, String> {
         let asked = self.pipeline.read(name, &arguments(given));
         let asked = asked.expect("its schema is right");
-        let tokens = self.core.access.tokens();
-        self.rooms.runtime.block_on(async {
+        let tokens = self.house.core.access.tokens();
+        self.house.rooms.runtime.block_on(async {
             let admitted = tokens
                 .admit(&by.instance, &by.connection, Some(&by.token), Ask::Call)
                 .await
@@ -163,17 +155,17 @@ impl Home {
     }
 
     fn writers(&self, partition: Partition) -> Arc<PartitionWriters> {
-        self.rooms.execution.writers(partition).expect("open")
+        self.house.rooms.execution.writers(partition).expect("open")
     }
 
     fn titles(&self, partition: Partition, module: &'static str) -> Vec<String> {
         let writers = self.writers(partition);
-        self.rooms.runtime.block_on(titles(&writers, module))
+        self.house.rooms.runtime.block_on(titles(&writers, module))
     }
 
     /// The last of the `count` entries there are.
     fn entry(&self, count: usize) -> AuditEntry {
-        let entries = self.rooms.writer.wait_for(count);
+        let entries = self.house.rooms.writer.wait_for(count);
         assert_eq!(entries.len(), count, "{entries:?}");
         entries.into_iter().last().expect("one")
     }
@@ -319,9 +311,14 @@ fn an_action_that_the_token_is_not_for_is_refused() {
 fn the_tools_of_a_token_are_listed_with_what_they_take() {
     let home = Home::new("listed");
     let listed = |by: &Asker| {
-        let tokens = home.core.access.tokens();
+        let tokens = home.house.core.access.tokens();
         let admitted = tokens.admit(&by.instance, &by.connection, Some(&by.token), Ask::List);
-        let admitted = home.rooms.runtime.block_on(admitted).expect("admitted");
+        let admitted = home
+            .house
+            .rooms
+            .runtime
+            .block_on(admitted)
+            .expect("admitted");
         let mut listed = home.pipeline.list(&admitted.caller);
         listed.sort_by(|one, other| one.name.cmp(&other.name));
         listed
@@ -449,7 +446,7 @@ fn a_call_asked_again_is_answered_with_its_first_outcome() {
     assert_eq!(first.expect("done"), again.expect("done"));
     let own = Partition::Member(ella());
     assert_eq!(home.titles(own, "tasks"), ["once"]);
-    // Another call under the same id is not the same one, whatever differs.
+    // Another call of the module in the partition under the same id is not the same one.
     for (name, given) in [
         ("tasks.add", titled("twice")),
         ("tasks.add", json!({ "partition": "own", "title": "once " })),
@@ -462,17 +459,132 @@ fn a_call_asked_again_is_answered_with_its_first_outcome() {
     assert_eq!(home.titles(own, "tasks"), ["once", "once"]);
 }
 
+/// AC4: a plugin that has the same id for the calls of two members is not given the outcome of the one for the other.
+#[test]
+fn a_call_for_another_member_is_another_call() {
+    let home = Home::new("two-members");
+    home.unlock_noe();
+    let shared = || json!({ "partition": "household", "title": "milk" });
+    let of_ella = home.asker(plugin(), everything());
+    home.call(&of_ella, "tasks.add", shared(), call_id(10))
+        .expect("done");
+    let of_noe = home.asker(
+        plugin(),
+        Grant {
+            task: id(TASK + 1),
+            member: noe(),
+            ..everything()
+        },
+    );
+    let reused = home.call(&of_noe, "tasks.add", shared(), call_id(10));
+    assert_eq!(reused, Err("call.id_reused".to_owned()));
+}
+
+/// AC4, AC11: a task that was tainted since is told what its call did, and does nothing new.
+#[test]
+fn a_call_that_was_done_is_answered_to_a_task_tainted_since() {
+    let home = Home::new("tainted-since");
+    let by = home.asker(plugin(), everything());
+    let first = home.call(&by, "tasks.add", titled("once"), call_id(10));
+    by.session.is_given(Taint::External, &Consumed::NOTHING);
+    let again = home.call(&by, "tasks.add", titled("once"), call_id(10));
+    assert_eq!(first.expect("done"), again.expect("done"));
+    let other = home.call(&by, "tasks.add", titled("twice"), call_id(10));
+    assert_eq!(other, Err("call.id_reused".to_owned()));
+    let new = home.call(&by, "tasks.add", titled("twice"), call_id(11));
+    assert_eq!(new, Err("approval.needed".to_owned()));
+    assert_eq!(home.titles(Partition::Member(ella()), "tasks"), ["once"]);
+}
+
+/// D36: a member who is locked has nothing done for them in the household, which another one keeps open.
+#[test]
+fn nothing_is_done_for_a_member_who_is_locked() {
+    let home = Home::new("locked-member");
+    home.unlock_noe();
+    let shared = |title: &str| format!(r#"{{ "partition": "household", "title": "{title}" }}"#);
+    let of_ella = home.asker(plugin(), everything());
+    home.call(&of_ella, "tasks.add", shared("before"), call_id(10))
+        .expect("done");
+    assert!(home.house.lock(ella()));
+    let locked = Err("module_unavailable".to_owned());
+    let late = home.call(&of_ella, "tasks.add", shared("late"), call_id(11));
+    assert_eq!(late, locked);
+    assert_eq!(home.entry(2).outcome, refused("module_unavailable"));
+    let by_member = |member, number| {
+        let given = arguments(shared("in a session"));
+        let by = Admitted::of_for_tests(member);
+        let called = home
+            .pipeline
+            .call_by_member(&by, "tasks.add", &given, id(number).into());
+        let called = home.house.rooms.runtime.block_on(called);
+        called.map(drop).map_err(|error| error.code.to_string())
+    };
+    assert_eq!(by_member(ella(), 12), locked.map(drop));
+    assert_eq!(by_member(noe(), 13), Ok(()));
+    let done = home.titles(Partition::Household, "tasks");
+    assert_eq!(done, ["before", "in a session"]);
+}
+
+/// The same for a call that waited for its turn as its member locked.
+#[test]
+fn a_call_that_waited_is_not_done_once_its_member_locked() {
+    const TITLE: &str = "holds the household's file";
+    let home = Home::new("locked-as-it-waited");
+    home.unlock_noe();
+    let of_ella = home.asker(plugin(), everything());
+    let (started, open) = gate(TITLE);
+    let writers = home.writers(Partition::Household);
+    let blocking = home.house.rooms.runtime.spawn(async move {
+        let blocked = call_in(&writers, handlers(), "tasks", "block", TITLE);
+        blocked.await.map(drop)
+    });
+    started.recv_timeout(LONG).expect("the handler runs");
+    let given = json!({ "partition": "household", "title": "waits" });
+    let asked = home.pipeline.read("tasks.add", &arguments(given));
+    let tokens = home.house.core.access.tokens();
+    let (by, connection) = (&of_ella.instance, &of_ella.connection);
+    let admitted = tokens.admit(by, connection, Some(&of_ella.token), Ask::Call);
+    let admitted = home.house.rooms.runtime.block_on(admitted);
+    let caller = admitted.expect("admitted").caller;
+    let called = home
+        .pipeline
+        .call(&caller, asked.expect("a call"), call_id(10));
+    let mut called = std::pin::pin!(called);
+    // Once is enough for it to have found its member unlocked, and it waits for the file.
+    let is_waiting =
+        home.house.rooms.runtime.block_on(async {
+            std::future::poll_fn(|cx| Poll::Ready(called.as_mut().poll(cx))).await
+        });
+    assert!(is_waiting.is_pending());
+    assert!(home.house.lock(ella()));
+    open.send(()).expect("the handler waits");
+    let refused = home.house.rooms.runtime.block_on(called);
+    assert_eq!(
+        refused.expect_err("locked").code.as_str(),
+        "module_unavailable"
+    );
+    let blocking = home.house.rooms.runtime.block_on(blocking);
+    blocking.expect("joined").expect("ran");
+    assert_eq!(home.titles(Partition::Household, "tasks"), [TITLE]);
+}
+
 /// What the hash of a call is made of has all that the call asks for.
 #[test]
 fn every_part_of_a_call_is_in_its_hash() {
     let home = Home::closed("hash");
-    let hash = |name: &str, given: String| {
+    let hash_for = |member, name: &str, given: String| {
         let asked = home.pipeline.read(name, &arguments(given)).expect("a call");
-        let bytes = CanonicalBytes::encode(&asked).expect("canonical");
+        let meant = Meant {
+            member,
+            asked: &asked,
+        };
+        let bytes = CanonicalBytes::encode(&meant).expect("canonical");
         sha256(bytes.as_bytes())
     };
+    let hash = |name: &str, given: String| hash_for(ella(), name, given);
     let one = hash("tasks.add", titled("milk"));
     assert_eq!(one, hash("tasks.add", titled("milk")));
+    assert_ne!(one, hash_for(noe(), "tasks.add", titled("milk")));
     assert_ne!(one, hash("notes.add", titled("milk")));
     assert_ne!(one, hash("tasks.add", titled("bread")));
     let shared = json!({ "partition": "household", "title": "milk" });
@@ -485,10 +597,11 @@ fn a_member_calls_a_tool_in_their_own_name() {
     let home = Home::new("member");
     let call = |member, number, given: String| {
         let given = arguments(given);
+        let by = Admitted::of_for_tests(member);
         let called = home
             .pipeline
-            .call_by_member(member, "tasks.add", &given, id(number).into());
-        let called = home.rooms.runtime.block_on(called);
+            .call_by_member(&by, "tasks.add", &given, id(number).into());
+        let called = home.house.rooms.runtime.block_on(called);
         called.map_err(|error| error.code.to_string())
     };
     call(ella(), 10, titled("mine")).expect("done");
@@ -518,8 +631,7 @@ fn a_call_in_a_closed_partition_is_refused() {
 /// AC11: neither says to send the call again as if it had done nothing, and a refusal is told as what it is.
 #[test]
 fn a_call_that_may_be_done_is_not_said_to_have_failed() {
-    let home = Home::closed("answer");
-    let answer = |acted| answer(&home.rooms.execution, acted).expect_err("no outcome");
+    let answer = |acted| answer(acted).expect_err("no outcome");
     let unaudited = |outcome| ActionError::Unaudited {
         outcome,
         error: Unrecorded::Away,

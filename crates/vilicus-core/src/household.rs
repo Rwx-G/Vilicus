@@ -353,6 +353,13 @@ impl Household {
         self.windows().of.get(&member)?.left(now)
     }
 
+    /// Whether something may be done for `member` now, in their partition or in that of the household: while their own
+    /// window lasts, whoever else is unlocked. Every window came with the key of the household. One that does not, as
+    /// that of a member who waits to be admitted (Story 9.5), is not to be served in the household.
+    pub(crate) fn serves(&self, member: Id) -> bool {
+        self.left(member).is_some()
+    }
+
     /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
     pub(crate) fn asked(&self, member: Id) -> Asked {
         let now = self.0.clocks.read();

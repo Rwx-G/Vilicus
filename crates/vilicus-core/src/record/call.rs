@@ -448,6 +448,21 @@ pub(crate) fn record_replayed(
     })
 }
 
+/// The result of the call of this principal, `source` and `call_id` that wrote in the file of `handle` before, if one did.
+/// Nothing runs: for a call that may not be made, and that is told what it did when it was made.
+pub(crate) fn repeated_call(
+    handle: &Handle<Write>,
+    call: &Call,
+    invocation: &Invocation,
+) -> Result<Option<EarlierCall>, RecordError> {
+    let key = CallKey {
+        principal: call.principal,
+        source: &call.source,
+        call_id: invocation.call_id,
+    };
+    earlier_call(handle, &key, invocation.request_hash)
+}
+
 /// The result of the earlier call of `key` in this file, if one wrote there: its journal rows and
 /// its effect intents. A row whose request hash differs from `request_hash`, both being given,
 /// is another request under the same call id, refused with [`RecordError::CallIdReused`].
@@ -1393,6 +1408,7 @@ fn write_error(error: &RecordError) -> WriteError {
         | RecordError::InvalidJournal
         | RecordError::InvalidEvent
         | RecordError::CallIdReused
+        | RecordError::NeedsApproval
         | RecordError::InvalidEnvelope { .. }
         | RecordError::UnknownVocabulary { .. }
         | RecordError::InvalidLabel { .. }

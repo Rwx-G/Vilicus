@@ -298,8 +298,9 @@ sudo vilicus member add
 Every adult gets a notification when somebody was added. It says that there is something, and not what: tell them yourself. Who was
 added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
 The new member has their own data at once. They get what the household shares once three things are so: step 4 was done, 24 hours passed since they enrolled, and an adult of the household unlocked after
-that. If their own data is unlocked at that moment, they lock it and unlock it again. When the notifications of an adult do not arrive,
-the 24 hours go on until they do, for 7 days at most.
+that. If their own data is unlocked at that moment, they lock it and unlock it again. When the notifications of an adult do not arrive
+as the 24 hours are over, it goes on until they do, for 7 days at most. So it does after an adult was suspended who could have refused
+them: 7 days, unless that suspension ends before.
 
 **Until then any adult can refuse them**, and the one who added them can take it back: on the page "Adults who were added", with a
 passkey, or at a terminal of the host, with their own passphrase:

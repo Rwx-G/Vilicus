@@ -92,6 +92,8 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 
 - **The adult who added them may take it back also when there are other adults** (AC3; D212, point 4).
 - **"The delay runs to its maximum" is 7 days, and ends before once every adult is reached** (AC1; D212, point 2).
+- **An adult who was suspended during the delay holds it up to its maximum** (D212, point 13). No criterion has it; it closes F4 of the review of this story.
+- **An adult counts as not reached as soon as their destination fails**, once the 24 hours are over (AC1, FR-56; D212, point 2).
 - **A refusal stays possible until the household key was given**, and not during the delay alone (AC2; D212, point 5).
 - **An addition that lost its delay to a suspension admits nobody until an active adult takes it over** with a step-up on the same page (D212, point 9). No criterion has it; it closes F3 of the review of Story 9.5.
 - **A suspension ends the delay of an addition**, and the lift or the take-over starts it anew (D212, points 10 and 11). No criterion has it.
@@ -109,12 +111,12 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 
 | Criterion | Result | Test that can fail |
 |---|---|---|
-| AC1 | Met, with clocks that the tests move | `an_unlock_after_the_day_admits_them`, `an_adult_who_is_not_reached_has_more_time` |
-| AC2 | Met | `any_adult_refuses_and_nobody_else`, `a_passphrase_at_the_host_takes_their_keys_at_once`, `an_adult_refuses_one_with_their_passphrase`, `a_refusal_takes_every_way_in_from_one_member` |
-| AC3 | To come | `who_added_them_takes_them_back`; `setup.test.mjs` |
+| AC1 | Met, with clocks that the tests move | `an_adult_whose_message_of_the_addition_failed_has_more_time`, `a_suspension_of_an_adult_who_could_refuse_makes_the_delay_longer`, `an_unlock_after_the_day_admits_them`, `an_adult_who_is_not_reached_has_more_time` |
+| AC2 | Met | `any_adult_refuses_and_nobody_else`, `a_passphrase_at_the_host_takes_their_keys_at_once`, `an_adult_refuses_one_with_their_passphrase`, `a_refusal_takes_every_way_in_from_one_member`, `nothing_of_who_was_refused_goes_on` |
+| AC3 | Met, in Chrome and Firefox | `who_added_them_takes_them_back`; `setup.test.mjs` |
 | AC4 | Met | `an_unlock_after_the_day_admits_them`, `whom_nobody_checked_is_not_admitted`, `a_wrap_that_core_db_does_not_know_is_stored_at_the_next_unlock`, `a_refusal_wins_over_a_wrap_that_core_db_does_not_know` |
 | An addition without an active adult (D212, point 9) | Met | `an_addition_whose_adult_is_gone_waits_for_another` |
 | Suspended, and the delay after it (D212, points 10 and 11) | Met | `who_is_suspended_is_not_admitted_and_can_still_be_refused` |
 | AC5 | Met | `a_public_key_that_was_put_in_place_of_theirs_gets_nothing` |
 | AC6 | Met | `an_unlock_after_the_day_admits_them`; the commitment and a stale enrollment: `member_keys/tests.rs` |
-| The notice on every page (D212, point 12) | To come | `client.test.mjs`, "each page of an adult says that somebody waits, for as long as they do" |
+| The notice on every page (D212, point 12) | Met, in Chrome and Firefox | `client.test.mjs`, "each page of an adult says that somebody waits, for as long as they do" |

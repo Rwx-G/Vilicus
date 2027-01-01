@@ -332,6 +332,7 @@ fn observed(health: InstanceHealth) -> Observed {
         core: Ok(AdminReply::Health(Box::new(health))),
         audit_writer: Ok(Some(42)),
         host_secret: Some(secret(Judged::Fits, Copied::OpensThem)),
+        swap: Some(swap::tests::told(false, false, false)),
     }
 }
 
@@ -1037,6 +1038,7 @@ fn nobody_is_well_for_want_of_an_answer() {
         core: Err(AskError::NoPlace),
         audit_writer: Err(AskError::NoAnswer),
         host_secret: Some(secret(Judged::Unused, Copied::None)),
+        swap: Some(swap::tests::told(false, false, false)),
     };
     let (said, status) = shown(nobody());
     assert_eq!(status, 5);
@@ -1251,4 +1253,64 @@ fn every_status_is_in_the_usage_and_in_the_readme() {
         assert!(usage.contains(&format!("\n  {status}  ")), "{status}");
         assert!(readme.contains(&format!("\n| {status} | ")), "{status}");
     }
+}
+
+/// Story 11.4, AC4: swap that is not encrypted is told with what can reach it. It is to be seen to until root acknowledged
+/// it and the audit log has that, and stays in the report after.
+#[test]
+fn unencrypted_swap_is_told_with_its_acknowledgement() {
+    let of = |told| {
+        shown(Observed {
+            swap: told,
+            ..observed(well())
+        })
+    };
+    let (said, status) = of(Some(swap::tests::told(false, false, false)));
+    assert!(
+        status == 0 && said.contains("None that is not encrypted"),
+        "{said}"
+    );
+    let (said, status) = of(Some(swap::tests::told(true, false, false)));
+    assert_eq!(status, 5);
+    assert!(
+        said.contains("vilicus host acknowledge-swap") && said.contains("/dev/sda5"),
+        "{said}"
+    );
+    assert!(!said.contains("Root acknowledged"), "{said}");
+    let (said, status) = of(Some(swap::tests::told(true, true, false)));
+    assert!(
+        status == 5 && said.contains("is not in the audit log"),
+        "{said}"
+    );
+    let (said, status) = of(Some(swap::tests::told(true, true, true)));
+    assert_eq!(status, 0, "{said}");
+    for words in [
+        "Not encrypted: /dev/sda5",
+        "Root acknowledged",
+        "hibernates",
+    ] {
+        assert!(said.contains(words), "{said}");
+    }
+    let (said, status) = of(Some(swap::tests::told_without_a_risk()));
+    assert!(
+        status == 0 && said.contains("Not encrypted: /dev/sda5"),
+        "{said}"
+    );
+    assert!(said.contains("this host cannot hibernate"), "{said}");
+    assert!(!said.contains("Root acknowledged"), "{said}");
+    let (said, status) = of(Some(swap::tests::told(false, true, true)));
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("None that is not encrypted"), "{said}");
+    assert!(said.contains("Root acknowledged"), "it stands: {said}");
+    assert!(
+        said.contains("sudo rm /var/lib/vilicus-host/swap-acknowledged"),
+        "{said}"
+    );
+    let (said, status) = of(Some(swap::tests::told_without_an_answer()));
+    assert!(status == 5 && said.contains("could not be read"), "{said}");
+    let (said, status) = of(None);
+    assert!(
+        status == 5 && said.contains("was not looked at in time"),
+        "{said}"
+    );
 }

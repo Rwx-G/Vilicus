@@ -109,11 +109,12 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 
 | Criterion | Result | Test that can fail |
 |---|---|---|
-| AC1 | To come | `an_unlock_after_the_day_admits_them`, `an_adult_who_is_not_reached_has_more_time` |
-| AC2 | To come | `any_adult_refuses_and_nobody_else`, `a_passphrase_at_the_host_takes_their_keys_at_once`, `an_adult_refuses_one_with_their_passphrase`, `a_refusal_takes_every_way_in_from_one_member` |
+| AC1 | Met, with clocks that the tests move | `an_unlock_after_the_day_admits_them`, `an_adult_who_is_not_reached_has_more_time` |
+| AC2 | Met | `any_adult_refuses_and_nobody_else`, `a_passphrase_at_the_host_takes_their_keys_at_once`, `an_adult_refuses_one_with_their_passphrase`, `a_refusal_takes_every_way_in_from_one_member` |
 | AC3 | To come | `who_added_them_takes_them_back`; `setup.test.mjs` |
-| AC4 | To come | `an_unlock_after_the_day_admits_them`, `whom_nobody_checked_is_not_admitted`, `a_wrap_that_core_db_does_not_know_is_stored_at_the_next_unlock`, `a_refusal_wins_over_a_wrap_that_core_db_does_not_know` |
-| An addition without an active adult (D212, point 9) | To come | `an_addition_whose_adult_is_gone_waits_for_another` |
-| Suspended, and the delay after it (D212, points 10 and 11) | To come | `who_is_suspended_is_not_admitted_and_can_still_be_refused` |
-| AC5 | To come | `a_public_key_that_was_put_in_place_of_theirs_gets_nothing` |
-| AC6 | To come | `an_unlock_after_the_day_admits_them`; the commitment and a stale enrollment: `member_keys/tests.rs` |
+| AC4 | Met | `an_unlock_after_the_day_admits_them`, `whom_nobody_checked_is_not_admitted`, `a_wrap_that_core_db_does_not_know_is_stored_at_the_next_unlock`, `a_refusal_wins_over_a_wrap_that_core_db_does_not_know` |
+| An addition without an active adult (D212, point 9) | Met | `an_addition_whose_adult_is_gone_waits_for_another` |
+| Suspended, and the delay after it (D212, points 10 and 11) | Met | `who_is_suspended_is_not_admitted_and_can_still_be_refused` |
+| AC5 | Met | `a_public_key_that_was_put_in_place_of_theirs_gets_nothing` |
+| AC6 | Met | `an_unlock_after_the_day_admits_them`; the commitment and a stale enrollment: `member_keys/tests.rs` |
+| The notice on every page (D212, point 12) | To come | `client.test.mjs`, "each page of an adult says that somebody waits, for as long as they do" |

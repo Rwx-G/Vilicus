@@ -28,7 +28,7 @@
 //! The passkeys, the wrappers, the data and the household key (D77). A suspended member is told of what the adults are
 //! told, and counts for nothing else that adults do ([`queue::active_adults`]).
 
-use vilicus_crypto::SecretText;
+use vilicus_crypto::{HouseholdKey, MemberDek, SecretText};
 use vilicus_proto::admin::{HostMember, MemberToSuspend};
 
 use super::*;
@@ -49,7 +49,7 @@ pub(crate) enum CannotSuspend {
     Passphrase,
     /// It was not looked at: a wrong one was typed just before.
     TooSoon,
-    /// Too much is under way, an unlock of the same member among it.
+    /// Too much is under way.
     Busy,
     /// The keys of that member are not what the Core wrote.
     Keys,
@@ -217,10 +217,12 @@ impl Access {
             CannotSuspend::from(&refused)
         })?;
         let received = self.receive_household_key(wrappers, opened).await;
-        received.map(drop).map_err(|failed| match failed.told {
+        // Both, by their types: the passphrase of somebody without the key of the household suspends nobody.
+        let _both: (MemberDek, HouseholdKey) = received.map_err(|failed| match failed.told {
             ApiError::KeysRefused => CannotSuspend::Keys,
             ApiError::Busy => CannotSuspend::Busy,
             _ => CannotSuspend::Unavailable,
-        })
+        })?;
+        Ok(())
     }
 }

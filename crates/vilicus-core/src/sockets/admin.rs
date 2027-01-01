@@ -442,7 +442,7 @@ impl AdminService {
             return Ok(AdminReply::Health(Box::new(health)));
         }
         let about = match &request {
-            AdminRequest::SuspendMember(asked) => Some(asked.member),
+            AdminRequest::SuspendMember(asked) => Some(*asked),
             _ => None,
         };
         let goes_on = matches!(request, AdminRequest::OpenSinkRecords { goes_on: true, .. });
@@ -486,9 +486,10 @@ impl AdminService {
         let audited = &audited;
         let event = match about {
             // It did not come to its end, so nothing shows whose passphrase it was.
-            Some(about) => Event::CommandAbout {
-                about,
-                by: None,
+            Some(asked) => Event::CommandAbout {
+                about: asked.member,
+                by: asked.by,
+                is_theirs: false,
                 audited,
                 standing,
                 outcome,
@@ -672,7 +673,8 @@ impl AdminService {
                 let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
                 let owed = self.trail.made(Event::CommandAbout {
                     about: asked.member,
-                    by: Some(asked.by),
+                    by: asked.by,
+                    is_theirs: true,
                     audited,
                     standing,
                     outcome: AuditOutcome::Done,

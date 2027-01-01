@@ -1,5 +1,7 @@
 //! Story 9.10: a member is suspended at the host, all at once (AC1 to AC5).
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use vilicus_proto::admin::{AdminReply, AdminRequest, HostMember, MemberToSuspend};
 use vilicus_proto::health::InstanceHealth;
 
@@ -202,7 +204,7 @@ fn everything_ends_at_once_and_the_keys_stay() {
 }
 
 /// AC1: another adult suspends a member, and nobody is without the right passphrase. Each try has its entry, which
-/// names whom it was about and not who typed it.
+/// names whom it was about and whose passphrase it was to be, and is nobody's until one is right.
 #[test]
 fn an_adult_suspends_another_with_their_passphrase_alone() {
     let _alone = alone();
@@ -226,8 +228,9 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
         .iter()
         .map(|one| (one.member, one.identifiers.as_slice().to_vec()))
         .collect();
-    let about = |one| (None, vec![one]);
-    assert_eq!(of, [about(noe()), about(noe()), about(member)]);
+    let tried = |about, by| (None, vec![about, by]);
+    let of_ella = tried(noe(), member);
+    assert_eq!(of, [of_ella.clone(), of_ella, tried(member, noe())]);
     assert!(entries.iter().all(|one| one.outcome != AuditOutcome::Done));
 
     home.core().access.pass_delays_for_tests(LONG * 60);
@@ -371,14 +374,9 @@ fn a_suspended_member_comes_in_nowhere() {
     let _alone = alone();
     let (home, _) = Home::of_two("suspend-after");
     let (core, member) = (home.core(), home.ella.member);
-    // As a page that was open has them, and a device that somebody put back into the file.
+    // As a page that was open has them, and the devices as they were.
     let admitted = core.admitted(&home.session).expect("let in");
-    let own = home.wizard.read(move |tables| {
-        let devices = tables.devices()?.into_iter();
-        Ok(devices
-            .filter(|row| row.member == member)
-            .collect::<Vec<_>>())
-    });
+    let before = home.wizard.read(Known::read);
     assert_eq!(home.suspend(by(member, member), PASSPHRASE), Ok(()));
     let login = || {
         let device = core.proof_of(&home.ella.device);
@@ -392,13 +390,7 @@ fn a_suspended_member_comes_in_nowhere() {
     assert!(unlocked.is_err());
     assert_eq!(home.wizard.rooms.are_open(member), [false, false]);
 
-    home.wizard.read(move |tables| {
-        for row in &own {
-            assert!(tables.insert_device(row)?);
-        }
-        Ok(())
-    });
-    *core.wait(core.access.known()).expect("read") = home.wizard.read(Known::read);
+    *core.wait(core.access.known()).expect("read") = before;
     assert_eq!(login(), Err(ApiError::LoginRefused));
     assert_eq!(home.refusal_of("member.login"), Some(member));
 }
@@ -494,6 +486,151 @@ fn another_adult_with_keys_of_their_own_suspends_the_first_member() {
     let last = home.audited("member.suspend").pop().expect("recorded");
     assert_eq!(last.member, Some(noe()));
     assert_eq!(last.identifiers.as_slice(), [member]);
+}
+
+/// Review F2: the passphrase of a member who does not have the key of the household suspends nobody.
+#[test]
+fn somebody_without_the_key_of_the_household_suspends_nobody() {
+    let _alone = alone();
+    let mut home = Home::locked("suspend-not-admitted");
+    home.has_noe_who(false);
+    home.core().register(noe(), OF_NOE);
+    let refused = home.suspend(by(home.ella.member, noe()), NOES);
+    assert_eq!(refused, Err(AdminRefused::KeysRefused));
+    assert_eq!(home.suspended(), []);
+}
+
+/// Review F1: whoever has the account and the passphrase unlocks again and again in a browser, and keeps neither the
+/// suspension nor an unlock at the host out.
+#[test]
+fn a_browser_that_unlocks_in_a_loop_keeps_root_out_of_nothing() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("suspend-loop");
+    let (core, member) = (home.core(), home.ella.member);
+    let by_them = core.admitted(&home.session).expect("let in");
+    let (access, count) = (core.access.clone(), Arc::new(AtomicU32::new(0)));
+    let counted = Arc::clone(&count);
+    // It ends with the session, which the suspension ends.
+    let looping = core.runtime.spawn(async move {
+        while access
+            .unlock(&by_them, asked(PASSPHRASE, HOUR))
+            .await
+            .is_ok()
+        {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let deadline = std::time::Instant::now() + LONG;
+    while count.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < deadline, "no unlock");
+        std::thread::sleep(MOMENT);
+    }
+    for _ in 0..3 {
+        let unlocked = home.at_host(PASSPHRASE, HOUR);
+        assert!(unlocked.is_ok(), "{unlocked:?}");
+    }
+    assert_eq!(home.suspend(by(member, member), PASSPHRASE), Ok(()));
+    core.wait(looping).expect("ran");
+    assert_eq!(home.wizard.rooms.are_open(member), [false, false]);
+}
+
+/// Hostile test of the review: a login, an unlock, a passkey and a device beside a suspension at varying moments. What is
+/// stored first is ended, and what comes second is refused.
+#[test]
+fn nothing_is_left_of_what_runs_beside_a_suspension() {
+    let _alone = alone();
+    for round in 0..8_u64 {
+        let (home, _) = Home::of_two(&format!("suspend-beside-{round}"));
+        let (core, member) = (home.core(), home.ella.member);
+        if round % 2 == 0 {
+            home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+        }
+        let by_them = core.admitted(&home.session).expect("let in");
+        let device = core.pair(member).expect("paired");
+        let login = login_for(&core.begin_login(), &home.ella.soft, core.proof_of(&device));
+        let mut soft = SoftPasskey::new(INSTANCE, 9);
+        let prompt = core
+            .wait(core.access.begin_registration(member))
+            .expect("begun");
+        soft.user_handle = prompt.user_handle;
+        let created = soft.create(prompt.challenge.as_bytes());
+        let third = SoftDevice::new();
+        let proof = third.sign(&possession_bytes(CONTEXT, third.public_key()));
+        let [a, b, c, d] = [(); 4].map(|()| core.access.clone());
+        let suspension = home.stores(by(member, member));
+        let suspended = core.wait(async move {
+            let tasks = [
+                tokio::spawn(async move { drop(a.login(&login).await) }),
+                tokio::spawn(async move {
+                    drop(b.unlock(&by_them, asked(PASSPHRASE, HOUR)).await);
+                }),
+                tokio::spawn(async move {
+                    let (data, object) = (&created.client_data, &created.attestation_object);
+                    let _ = c.finish_registration(&prompt.id, data, object).await;
+                }),
+                tokio::spawn(async move {
+                    let key = third.public_key();
+                    let _ = d.register_device(member, CONTEXT, key, &proof).await;
+                }),
+            ];
+            tokio::time::sleep(std::time::Duration::from_millis(round * round * 5)).await;
+            let suspended = suspension.await;
+            for task in tasks {
+                task.await.expect("ran");
+            }
+            suspended
+        });
+        assert_eq!(suspended, Ok(()));
+        let sessions = core.access.state().sessions.times();
+        assert!(sessions.is_empty(), "a session in round {round}");
+        assert_eq!(home.wizard.rooms.are_open(member), [false, false]);
+        let is_left = home.wizard.read(move |tables| {
+            let has_device = tables.devices()?.iter().any(|row| row.member == member);
+            Ok(has_device || !tables.deadlines()?.is_empty())
+        });
+        assert!(!is_left, "round {round}");
+        let known = core.wait(core.access.known()).expect("read");
+        assert!(known.devices.iter().all(|one| one.member != member));
+    }
+}
+
+/// Hostile test of the review: of two adults who suspend each other at once, one is left.
+#[test]
+fn two_who_suspend_each_other_leave_one() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("suspend-mutual");
+    let member = home.ella.member;
+    let (one, two) = (
+        home.stores(by(member, noe())),
+        home.stores(by(noe(), member)),
+    );
+    let done = home.in_this_order(one, two);
+    assert_eq!(done, (Ok(()), Err(CannotSuspend::Suspended)));
+    assert_eq!(home.suspended(), [member]);
+}
+
+/// D208: the change that a member began goes on after their suspension, and their open pages are told that it is over.
+#[test]
+fn a_change_that_they_began_goes_on_and_their_pages_end() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("suspend-change");
+    let (core, member) = (home.core(), home.ella.member);
+    let by_them = core.admitted(&home.session).expect("let in");
+    let opened = core.access.open_stream(&by_them).expect("opened");
+    let change = new_id();
+    let veto = crate::deadlines::StartDeadline::AdultVeto { change, by: member };
+    let db = core.core_db.get().expect("open");
+    core.wait(db.start_deadline(veto)).expect("started");
+    assert_eq!(core.wait(home.stores(by(member, noe()))), Ok(()));
+    let streams = [held(opened.stream, 0)];
+    let access = core.access.clone();
+    let news = core.wait(async move { access.changes(&streams).await });
+    assert!(is_over(&news), "{news:?}");
+    let left = home.wizard.read(|tables| tables.deadlines());
+    assert!(
+        left.iter()
+            .any(|row| row.deadline.subject == change && !row.is_over)
+    );
 }
 
 /// AC3: nor does the host unlock a suspended member, with the right passphrase, and root is told why. One whose

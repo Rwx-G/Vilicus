@@ -391,6 +391,7 @@ impl Access {
             proof_minutes: proof_minutes(),
             setup,
             enrollment: None,
+            enrollment_seconds_left: None,
             notices,
         })
     }
@@ -790,7 +791,7 @@ impl Access {
         let (at, entry) = (self.0.clocks.read().wall, owed.clone());
         let (access, session) = (self.clone(), by.handle);
         let along = Box::new(move |tables: &CoreTables<'_>| {
-            if !access.lasts(session) {
+            if !access.may_change(tables, member, session)? {
                 let ended = std::io::Error::other("the session that asked is over");
                 return Err(vilicus_storage::Error::Io(ended));
             }

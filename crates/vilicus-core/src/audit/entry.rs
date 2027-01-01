@@ -10,6 +10,7 @@ use vilicus_proto::audit::{
 use vilicus_proto::canonical::CanonicalBytes;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::profile::Rejection;
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_proto::{Wire, wire};
 use vilicus_types::{
     ActionName, Id, IdError, Principal, SHA256_LEN, Source, Taint, Tier, UtcMillis,
@@ -17,8 +18,10 @@ use vilicus_types::{
 
 use super::outcome;
 use crate::alert::{Intruder, SocketName};
+use crate::instances::Instance;
 use crate::record::{Call, RecordChange, call_member};
 use crate::sockets::PeerUnit;
+use crate::tokens::{Ask, Caller, Scope, TokenRefused};
 
 /// The SHA-256 of the canonical encoding of an action's parameters (AD-13). Whoever has it can try likely
 /// values against it, so it is not shown, and an entry has it only under the key of [`ParameterHashes`].
@@ -97,13 +100,19 @@ pub struct Audited {
     says: Said,
 }
 
-/// What the entry of an action that a person confirmed says of its parameters, beside their hash.
+/// What the entry of an action that a person confirmed, or root, says of its parameters, beside their hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     /// The private destination or the audit sink it names or takes back.
     pub(crate) destination: Option<AuditDestination>,
     /// For the acknowledgement of a clock jump: whether a delay that was held up is for a change of their own.
     pub(crate) own_delay: Option<bool>,
+    /// For the acknowledgement of swap that is not encrypted: what root accepted.
+    pub(crate) accepted_swap: Option<AcceptedSwap>,
+    /// What a command of the host names by its id, which the operator has to find again in the log.
+    pub(crate) named: Option<Id>,
+    /// The capability token an AI process or a plugin asked with, by the id the log has for it.
+    pub(crate) token: Option<Id>,
 }
 
 impl Audited {
@@ -129,6 +138,12 @@ impl Audited {
         })
     }
 
+    /// The same, whose entry says what root accepted of the swap.
+    pub(crate) fn with_accepted_swap(mut self, accepted: AcceptedSwap) -> Self {
+        self.says.accepted_swap = Some(accepted);
+        self
+    }
+
     /// The action `action` that a person confirmed, whose parameters are the bytes `canonical` they signed for. What
     /// they say beside that is in the entry as it is.
     pub(crate) fn of_canonical(action: ActionName, canonical: &[u8], says: Said) -> Self {
@@ -138,6 +153,18 @@ impl Audited {
             parameters: Digest(vilicus_crypto::sha256(canonical)),
             says,
         }
+    }
+
+    /// The same, whose entry names `id` in clear, beside the hash.
+    pub(crate) fn naming(mut self, id: Id) -> Self {
+        self.says.named = Some(id);
+        self
+    }
+
+    /// The same, asked with the token that the log calls `token`.
+    pub(crate) fn under_token(mut self, token: Id) -> Self {
+        self.says.token = Some(token);
+        self
     }
 
     /// The action.
@@ -192,8 +219,12 @@ pub(crate) enum Origin<'a> {
 pub(crate) enum Authentication {
     /// They showed who they are, with their passphrase.
     Unlock,
+    /// The same, and it was typed at the terminal of root (D203): they can tell it from what they did in a browser.
+    UnlockAtHost,
     /// They chose another end for what they had unlocked, with their passphrase.
     Extended,
+    /// The same at the terminal of root.
+    ExtendedAtHost,
     /// They locked what they had unlocked.
     Lock,
     /// What they had unlocked was locked by the Core: its time was over, the clocks were in doubt, its files did not
@@ -224,11 +255,14 @@ pub(crate) enum Authentication {
     Enrolled,
     /// They did, and root had it begun at the host (D200).
     EnrolledFromHost,
-    /// An enrollment token was given, which lets a browser make the passkey of the first member. Nobody is a member yet.
+    /// An enrollment token was given, which lets a browser make the passkey of the first member, or of an adult who is
+    /// added. They are no member yet.
     EnrollmentOpened,
     /// They tried to have another passphrase, and were refused; or they have it, and the Core ended before it could say
     /// what became of what they confirmed. Otherwise it is an [`Event::Confirmed`].
     PassphraseChanged,
+    /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
+    AuthorizedAddition,
     /// A device was paired with them.
     DeviceAdded,
     /// A device of theirs was removed.
@@ -239,7 +273,9 @@ impl Authentication {
     /// Every one.
     pub(crate) const ALL: &'static [Self] = &[
         Self::Unlock,
+        Self::UnlockAtHost,
         Self::Extended,
+        Self::ExtendedAtHost,
         Self::Lock,
         Self::WindowEnded,
         Self::Recovery,
@@ -256,6 +292,7 @@ impl Authentication {
         Self::EnrolledFromHost,
         Self::EnrollmentOpened,
         Self::PassphraseChanged,
+        Self::AuthorizedAddition,
         Self::DeviceAdded,
         Self::DeviceRemoved,
     ];
@@ -263,7 +300,9 @@ impl Authentication {
     fn action(self) -> ActionName {
         ActionName::from_static(match self {
             Self::Unlock => "member.unlock",
+            Self::UnlockAtHost => "member.unlock_from_host",
             Self::Extended => "member.extend_unlock",
+            Self::ExtendedAtHost => "member.extend_unlock_from_host",
             Self::Lock => "member.lock",
             Self::WindowEnded => "member.unlock_ended",
             Self::Recovery => "member.recover",
@@ -280,6 +319,7 @@ impl Authentication {
             Self::EnrolledFromHost => "member.enroll_from_host",
             Self::EnrollmentOpened => "member.open_enrollment",
             Self::PassphraseChanged => "member.change_passphrase",
+            Self::AuthorizedAddition => "member.authorize_addition",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceRemoved => "member.remove_device",
         })
@@ -292,7 +332,9 @@ impl Authentication {
     pub(crate) const fn standing(self) -> Standing {
         match self {
             Self::Unlock
+            | Self::UnlockAtHost
             | Self::Extended
+            | Self::ExtendedAtHost
             | Self::Lock
             | Self::WindowEnded
             | Self::Login
@@ -306,6 +348,7 @@ impl Authentication {
             | Self::EnrolledFromHost
             | Self::EnrollmentOpened
             | Self::PassphraseChanged
+            | Self::AuthorizedAddition
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck
@@ -313,6 +356,16 @@ impl Authentication {
             | Self::DeviceAdded => Standing::Ordinary,
         }
     }
+}
+
+/// A request that was refused for its capability token.
+pub(crate) struct RefusedCall {
+    /// The instance that asked.
+    pub(crate) by: Arc<Instance>,
+    /// The token it showed, if the Core knows it, with whose it is.
+    pub(crate) token: Option<Caller>,
+    pub(crate) ask: Ask,
+    pub(crate) why: TokenRefused,
 }
 
 /// Something the Core records, each kind with all its entry needs.
@@ -327,6 +380,17 @@ pub(crate) enum Event<'a> {
     },
     /// A command of root on the host.
     Command {
+        audited: &'a Audited,
+        standing: Standing,
+        outcome: AuditOutcome,
+    },
+    /// A command of root on the host about the member `about`, for which a passphrase was typed as that of the member `by`.
+    CommandAbout {
+        about: Id,
+        by: Id,
+        /// Whether it was theirs. If not, they did nothing, and somebody may have guessed: the entry says whose it was to
+        /// be, and is not theirs.
+        is_theirs: bool,
         audited: &'a Audited,
         standing: Standing,
         outcome: AuditOutcome,
@@ -368,6 +432,13 @@ pub(crate) enum Event<'a> {
         audited: &'a Audited,
         outcome: AuditOutcome,
     },
+    /// A request of an instance was refused for its capability token. What it asked for is not here: whoever has no
+    /// token could write in the log with it.
+    TokenRefused {
+        refused: &'a RefusedCall,
+        /// The instance.
+        audited: &'a Audited,
+    },
     /// The egress proxy did not open a connection that `caller` asked for.
     EgressRefused {
         caller: &'a PeerUnit,
@@ -384,13 +455,19 @@ impl Event<'_> {
             Self::Call { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Command {
                 standing, outcome, ..
+            }
+            | Self::CommandAbout {
+                standing, outcome, ..
             } => (*standing, outcome),
             Self::Confirmed { outcome, .. }
             | Self::SetupStep { outcome, .. }
             | Self::ChainChecked { outcome, .. } => (Standing::Ordinary, outcome),
             Self::Authentication { how, outcome, .. } => (how.standing(), outcome),
             // A refusal, which nothing waits for.
-            Self::Intrusion { .. } | Self::NotificationHeld { .. } | Self::EgressRefused { .. } => {
+            Self::Intrusion { .. }
+            | Self::NotificationHeld { .. }
+            | Self::TokenRefused { .. }
+            | Self::EgressRefused { .. } => {
                 return Standing::Ordinary;
             }
         };
@@ -430,6 +507,23 @@ impl Event<'_> {
             Self::Command {
                 audited, outcome, ..
             } => plain(id, at, audited, outcome, hashes)?,
+            Self::CommandAbout {
+                about,
+                by,
+                is_theirs,
+                audited,
+                outcome,
+                ..
+            } => AuditEntry {
+                member: is_theirs.then_some(by),
+                identifiers: AuditIdentifiers::new(if is_theirs || by == about {
+                    vec![about]
+                } else {
+                    vec![about, by]
+                })
+                .unwrap_or_default(),
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::Confirmed {
                 member,
                 audited,
@@ -469,6 +563,7 @@ impl Event<'_> {
                     .map_err(NotMade::Parameters)?,
                 destination: None,
                 own_delay: None,
+                accepted_swap: None,
                 taint: Taint::Trusted,
                 outcome,
             },
@@ -490,6 +585,28 @@ impl Event<'_> {
                 principal: Principal::Event,
                 ..plain(id, at, audited, outcome, hashes)?
             },
+            Self::TokenRefused { refused, audited } => {
+                let RefusedCall { by, token, why, .. } = refused;
+                let process = by.process();
+                // The scope of a token that is somebody else's says nothing of who asks.
+                let own = token
+                    .as_ref()
+                    .filter(|token| *token.instance() == **by)
+                    .map(Caller::scope);
+                AuditEntry {
+                    principal: match process {
+                        Some(_) => Principal::AiTask,
+                        None => Principal::Plugin,
+                    },
+                    member: process
+                        .map(|process| process.member)
+                        .or(own.map(Scope::member)),
+                    task: own.map(Scope::task),
+                    capability_token: token.as_ref().map(Caller::token),
+                    taint: Taint::External,
+                    ..plain(id, at, audited, outcome::refused(why.audited()), hashes)?
+                }
+            }
             Self::EgressRefused {
                 caller,
                 reason,
@@ -537,6 +654,7 @@ fn plain(
     let parameters = hashes
         .of(id, audited.parameters)
         .map_err(NotMade::Parameters)?;
+    let named = audited.says.named.into_iter().collect();
     Ok(AuditEntry {
         id,
         at,
@@ -544,13 +662,14 @@ fn plain(
         member: None,
         assistant: None,
         task: None,
-        capability_token: None,
+        capability_token: audited.says.token,
         action: audited.action.clone(),
         tier: audited.tier,
-        identifiers: AuditIdentifiers::default(),
+        identifiers: AuditIdentifiers::new(named).unwrap_or_default(),
         parameters,
         destination: audited.says.destination.clone(),
         own_delay: audited.says.own_delay,
+        accepted_swap: audited.says.accepted_swap,
         taint: Taint::Trusted,
         outcome,
     })

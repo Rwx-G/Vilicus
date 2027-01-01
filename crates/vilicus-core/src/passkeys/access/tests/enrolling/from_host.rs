@@ -1,6 +1,7 @@
 //! Story 9.2: the first member is enrolled on the word of root, who has the admin recovery code, and of nobody else.
 
 use vilicus_proto::admin::HostEnrollment;
+use vilicus_proto::client::NamedMember;
 use vilicus_proto::gateway::NewHostEnrollment;
 use vilicus_proto::health::CoreDbState;
 use vilicus_proto::session::SESSION_SECRET_LEN;
@@ -8,7 +9,7 @@ use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE};
 
 use super::*;
 use crate::keys::tests::secret_text;
-use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
+use crate::passkeys::access::from_host::{CannotEnroll, NotDue, Word};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 
 /// The refusal of a browser that has no token, or none any more.
@@ -25,7 +26,7 @@ impl Wizard {
         self.core().wait(self.core().access.first_member_due(None))
     }
 
-    fn token(&self) -> SetupCode {
+    pub(super) fn token(&self) -> SetupCode {
         match self.enroll_first(ella_by_name(), &self.code) {
             Ok(Redeemed::Token(given)) => {
                 assert_eq!(given.seconds_left, ONE_TIME_TOKEN_LIFETIME.as_secs());
@@ -37,7 +38,7 @@ impl Wizard {
         }
     }
 
-    fn bring(&self, token: &SetupCode) -> Result<NewHostEnrollment, ApiError> {
+    pub(super) fn bring(&self, token: &SetupCode) -> Result<NewHostEnrollment, ApiError> {
         let access = &self.core().access;
         self.core().wait(access.open_host_enrollment(token))
     }
@@ -47,7 +48,10 @@ impl Wizard {
         self.bring(&self.token()).expect("opened").secret
     }
 
-    fn passkey_on(&self, held: &SessionSecret) -> Result<(RegistrationPrompt, Id), ApiError> {
+    pub(super) fn passkey_on(
+        &self,
+        held: &SessionSecret,
+    ) -> Result<(RegistrationPrompt, Id), ApiError> {
         let core = self.core();
         let told = core.wait(core.access.begin_host_enrollment(held))?;
         let state = core.access.state();
@@ -55,13 +59,21 @@ impl Wizard {
         Ok((prompt.expect("one is under way"), told.device))
     }
 
-    fn send(&self, held: &SessionSecret, made: MadePasskey) -> Result<NewSession, ApiError> {
+    pub(super) fn send(
+        &self,
+        held: &SessionSecret,
+        made: MadePasskey,
+    ) -> Result<NewSession, ApiError> {
         let access = &self.core().access;
         self.core().wait(access.enroll_from_host(held, made))
     }
 
     /// The passkey `number` and the key of the browser of `held`, up to where they are sent.
-    fn make(&self, held: &SessionSecret, number: u8) -> (MadePasskey, SoftPasskey, SoftDevice) {
+    pub(super) fn make(
+        &self,
+        held: &SessionSecret,
+        number: u8,
+    ) -> (MadePasskey, SoftPasskey, SoftDevice) {
         let (prompt, id) = self.passkey_on(held).expect("begun");
         let (soft, device) = (first::soft_for(&prompt, number), SoftDevice::new());
         let made = first::made(&prompt, &soft, &device);
@@ -69,7 +81,7 @@ impl Wizard {
     }
 
     /// The member whom root named, in the session of their enrollment.
-    fn newcomer_on(&self, held: &SessionSecret, number: u8) -> Newcomer {
+    pub(super) fn newcomer_on(&self, held: &SessionSecret, number: u8) -> Newcomer {
         let (made, soft, device) = self.make(held, number);
         let opened = self.send(held, made).expect("opened");
         let step = &opened.told.state.enrollment;
@@ -84,7 +96,7 @@ impl Wizard {
     }
 
     /// Has them do all but the last step.
-    fn goes_on(&self, newcomer: &Newcomer) {
+    pub(super) fn goes_on(&self, newcomer: &Newcomer) {
         self.passphrase(newcomer, PASSPHRASE).expect("taken");
         let shown = self.secret(newcomer).expect("shown");
         self.keep(newcomer, &copied(&shown)).expect("kept");
@@ -98,6 +110,24 @@ impl Wizard {
     }
 }
 
+/// Story 9.9, D207, point 9: root checks the passkey that the first member made, so it stays as it is until they did.
+#[test]
+fn the_first_member_keeps_their_passkey_until_root_checked() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-passkeys");
+    let core = wizard.core();
+    let ella = wizard.newcomer_on(&wizard.brought(), 2);
+    wizard.goes_on(&ella);
+    wizard.ends(&ella);
+    let secret = core.login_on(&ella.device, &ella.soft);
+    let by = core.admitted(&secret).expect("let in");
+    let begun = || core.wait(core.access.begin_passkey(&by)).map(drop);
+    assert_eq!(begun(), Err(ApiError::PasskeyBeingChecked));
+    let checked = core.access.first_member_is_checked(wizard.made.entry());
+    assert_eq!(core.wait(checked), Ok(true));
+    assert_eq!(begun(), Ok(()));
+}
+
 /// AC2: the enrollment is that of Story 9.1 from the passkey on. The audit log and the alerts say that root began it, and
 /// the administrator needs no session.
 #[test]
@@ -107,10 +137,14 @@ fn the_first_member_is_enrolled_from_the_host() {
     let admin = wizard.made.login();
     let opened = wizard.bring(&wizard.token()).expect("opened");
     assert_eq!(
-        opened.member,
-        NewMember {
-            name: "Ella".to_owned(),
-            language: Language::French
+        opened.named,
+        NamedMember {
+            member: NewMember {
+                name: "Ella".to_owned(),
+                language: Language::French
+            },
+            // Their enrollment has no end of its own but that of its session.
+            seconds_left: None,
         }
     );
     let ella = wizard.newcomer_on(&opened.secret, 2);
@@ -233,6 +267,26 @@ fn an_enrollment_token_is_good_once_and_for_its_time() {
     assert_eq!(wizard.passkey_on(&held).map(drop), Err(ENDED));
     wizard.goes_on(&ella);
     wizard.ends(&ella);
+}
+
+/// Root may have another token made while a passkey is being stored. The browser of the first opens no session then, and
+/// takes nothing of the second.
+#[test]
+fn the_word_of_a_browser_is_looked_at_again_as_the_session_opens() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-word");
+    let access = &wizard.core().access;
+    let used_up = |held: &SessionSecret| {
+        let word = Word::AtHost(SetupSession::of(held));
+        word.ends(&mut access.state(), access.now())
+    };
+    let first = wizard.brought();
+    let next = wizard.token();
+    assert_eq!(used_up(&first), Err(ENDED));
+    let second = wizard.bring(&next).expect("still good").secret;
+    assert_eq!(used_up(&first), Err(ENDED));
+    assert_eq!(used_up(&second), Ok(()));
+    assert_eq!(used_up(&second), Err(ENDED));
 }
 
 /// The token of one command does nothing of the other, and a browser that did not bring it does nothing.

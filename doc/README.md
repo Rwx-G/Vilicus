@@ -16,12 +16,12 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R208 (with gaps) | Revision 2 |
-| [`threat-model.md`](threat-model.md) | Threats T1 to T202 (with gaps) against adversaries A1 to A20 | Revision 2 |
+| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R259 (with gaps) | Revision 2 |
+| [`threat-model.md`](threat-model.md) | Threats T1 to T258 (with gaps) against adversaries A1 to A20 | Revision 2 |
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D197 | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D211 (with gaps) | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -56,7 +56,7 @@ Terms are used with one meaning across all documents.
 | **Researcher** | The AI role that reads the open web for a member's question and writes a report that only a human reads; it has no network of its own and its requests are made by the trusted fetcher (see D63, D73) |
 | **Alignment controller** | A small local model that answers a constrained question on structured state, to reduce tier 1 friction. Never for tier 2 |
 | **MemoryStore** | The interface to the assistant's memory (episodes, entities, dated facts) |
-| **Capability token** | A short-lived Core-issued token scoped to a task, member, module, partition, actions and budget |
+| **Capability token** | A short-lived random reference that the Core issues to one peer over one connection, for a task, member, modules, partitions, actions and budget that the Core alone knows (see D210) |
 | **Tier** | Class of action: 0 read, 1 reversible write, 2 irreversible or third-party effect, H human-only |
 | **Reversible** | Reversible without effect on a third party |
 | **Elevated** | A tier 1 action in a tainted session, or a household write from a session that read personal free text (see D104): needs controller approval, a light confirmation or, in a voice conversation, a spoken confirmation (see D68). Once the member approves it, its structured fields are stored `trusted`, while free text drafted in a tainted session is stored `approved_draft` (see D70, D99, D147) |
@@ -92,7 +92,7 @@ Terms are used with one meaning across all documents.
 | **Household context** | Everything the household partition holds, shared by every member |
 | **Member context** | Everything a member's personal partition holds (preferences, journal, conversations, assistant memory), private to that member |
 | **Segmented answer** | An output built from the household context plus the requesting member's context, and from nothing in another member's personal partition |
-| **Enrollment token** | A one-time secret printed by the CLI that lets a member complete an enrollment or re-enrollment in a browser; `vilicus member reenroll` issues one for a lost passkey, after a rename or after a restore, with that member's own passphrase (see D77) |
+| **Enrollment token** | A one-time secret printed by the CLI that lets a member complete an enrollment or re-enrollment in a browser; `vilicus member enroll-first` issues one for the first member, with the admin recovery code (see D200), `vilicus member add` one for another adult, with the passphrase of an adult there is (see D34, D204), and `vilicus member reenroll` one for a lost passkey, after a rename or after a restore, with that member's own passphrase (see D77) |
 | **Security delay** | A waiting period that gives people time to object: the adult veto and the recovery wait with its cap. It ends only when the wall clock and the accumulated uptime agree, and a doubt on the clocks suspends it until an acknowledgement; an expiry (a request, an unlock window) is not one (see D165) |
 | **Suspension of the security delays** | From a doubt on the clocks to its acknowledgement: no security delay ends meanwhile, and none ends early for it (see D165, D194). Not a member suspension |
 | **Member suspension** | `vilicus member suspend`: revokes a member's sessions, devices, channel bindings and unlock window and blocks login, keeping keys and data, with no household key rotation (see D77); a member may suspend their own account with their own passphrase (see D101); lifting it follows D87 |

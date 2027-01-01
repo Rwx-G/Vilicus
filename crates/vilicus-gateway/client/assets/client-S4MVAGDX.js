@@ -621,8 +621,9 @@ var routes = {
    */
   recover: { method: "POST", path: "/api/v1/admin/recovery", takesId: false, changesState: true, inSession: false },
   /**
-   * Gives the enrollment token, which root is given for the admin recovery code, and lets this browser alone make the
-   * passkey of the first member. It is told whom root named.
+   * Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+   * lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+   * named. The token is looked at before anything is asked of that person.
    */
   openHostEnrollment: { method: "POST", path: "/api/v1/enrollment/host/open", takesId: false, changesState: true, inSession: false },
   /** Has this browser make that passkey. It can be asked again when none was made. */
@@ -972,6 +973,14 @@ async function ownDevices() {
     return unkept(error);
   }
 }
+async function memberHere() {
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  const { member } = own.devices;
+  return { kind: member === void 0 ? "none" : member.isUnsettled ? "unsettled" : "enrolled" };
+}
 async function ownSession() {
   try {
     return await kept.session() ?? null;
@@ -1217,7 +1226,7 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && Array.isArray(value["notices"]) && value["notices"].every(isAccountNotice);
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && isOptionalNumber(value["enrollment_seconds_left"]) && Array.isArray(value["notices"]) && value["notices"].every(isAccountNotice);
 }
 var NOTICE_KINDS = {
   one_passkey: null,
@@ -1231,7 +1240,7 @@ function isAccount(value) {
   return value["kind"] === "administrator" || value["kind"] === "member" && isMemberAccount(value["value"]);
 }
 function isMemberAccount(value) {
-  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && typeof value["window_minutes"] === "number" && (value["unlocked_minutes"] === void 0 || typeof value["unlocked_minutes"] === "number");
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && typeof value["window_minutes"] === "number" && typeof value["has_household"] === "boolean" && isOptionalNumber(value["unlocked_minutes"]);
 }
 var ENROLLMENT_KINDS = {
   passphrase: null,
@@ -1260,6 +1269,7 @@ function isSetupStep(value) {
   }
   return value["kind"] !== "server" || hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean";
 }
+var isOptionalNumber = (value) => value === void 0 || typeof value === "number";
 var isOptionalText = (value) => value === void 0 || typeof value === "string";
 function isShownSecret(value) {
   return hasFields(value) && typeof value["secret"] === "string" && Array.isArray(value["groups"]) && value["groups"].every((group) => typeof group === "number");
@@ -1295,8 +1305,11 @@ function isRecoveryStep(value) {
 function isNewMember(value) {
   return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string";
 }
+function isNamedMember(value) {
+  return hasFields(value) && isNewMember(value["member"]) && isOptionalNumber(value["seconds_left"]);
+}
 function isNewPasskey(value) {
-  return isToMake(value) && typeof value["device"] === "string" && ["string", "undefined"].includes(typeof value["name"]);
+  return isToMake(value) && typeof value["device"] === "string" && isOptionalText(value["name"]) && isOptionalNumber(value["seconds_left"]);
 }
 function isAnotherPasskey(value) {
   return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one) => typeof one === "string");
@@ -1771,6 +1784,7 @@ var en = {
   "setup.proxy_silent": "Your reverse proxy does not say where a visitor comes from, so Vilicus cannot turn away those from the internet. Keep the proxy closed to the internet until Vilicus has its administrator.",
   "setup.admin_needed": "Create your passkey",
   "setup.admin_needed.explanation": "You become the administrator with it. This browser alone can go on with the setup. Your device now makes a passkey, which you sign in with from now on. There is no password.",
+  "setup.swap_accepted": "This host has swap that is not encrypted, or not known to be. Somebody accepted at the server that Vilicus starts with it, so keys and open data can end up readable on its disk. At the server, “sudo vilicus status” says what was accepted.",
   "setup.admin.before": "Before you go on",
   "setup.admin.browser": "Use the browser you will administer Vilicus with, and no private window. Vilicus will know this browser, and no other yet.",
   "setup.admin.device": "Your device asks for your fingerprint, your face or its PIN.",
@@ -2027,6 +2041,8 @@ var en = {
   },
   "profile.passphrase": "It unlocks your data. If somebody may know it, change it now.",
   "profile.passphrase.locked": "To change it, unlock your data first, on the home page.",
+  "profile.passphrase.not_admitted": "You cannot change it yet. It will be possible once another adult has let you into what the household shares.",
+  "profile.passphrase.not_admitted.meanwhile": "If you fear that somebody knows it, have another adult suspend your account on the server. Then nobody can sign in as you, and neither can you. Your data stays. This version of Vilicus cannot end a suspension yet.",
   "profile.destination": "Your alerts",
   "profile.destination.none": "There is no place where Vilicus can alert you.",
   "profile.destination.server": "Vilicus alerts you through this server:",
@@ -2064,6 +2080,7 @@ var en = {
   "passphrase.known.no.keys": "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -2092,7 +2109,7 @@ var en = {
   "window.in_doubt": "Vilicus did not answer. Your data may still be unlocked: try again.",
   "setup.other_household": "The files on the server do not belong together",
   "setup.other_household.explanation": "They have the keys of a household that Vilicus does not know. This happens when only a part of a backup was put back. Nothing was lost, and nobody can be added now. Put back all files of one backup together, then restart Vilicus.",
-  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. Open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, the member is there: sign in with the other button.",
+  "sign_in.unsettled": "A member was being added in this browser, and Vilicus has not said yet that it ended well. If you administer Vilicus, open the administration first: it shows how to go on. If it offers to add the first member again, throw away the paper with the member’s recovery secret and delete the passkey that begins with “Member”: both are good for nothing. If it does not offer that, or if somebody else administers Vilicus, sign in with the other button. If Vilicus refuses your passkey there, nothing was stored, and the same goes for both.",
   "sign_in.unsettled_alone": "Vilicus has not told this browser that adding you as a member ended well. Try to sign in. If Vilicus refuses your passkey, nothing of yours was stored. If somebody at the server is checking this with you, tell them that it was refused. Then throw away the paper with the recovery secret, if you wrote one, and delete the passkey that begins with “Member”: both are good for nothing.",
   "enroll.start": "Add the first member",
   "enroll.not_now": "Not now",
@@ -2125,23 +2142,36 @@ var en = {
   "enroll.make": "Create this member’s passkey",
   "enroll.leave": "Stop adding this member",
   "enroll.leave.explanation": "Nothing is stored before the last step. If you stop, start again the way you began, from the administration or with a new token from the server, and delete the new passkey from your device.",
-  "enroll_host.title": "Become the first member",
-  "enroll_host.explanation": "This page is for the person who becomes the first member of the household, with a token from the server. If that is not you, close it.",
-  "enroll_host.command": "sudo vilicus member enroll-first",
-  "enroll_host.step.code": "There, whoever has the paper with the admin recovery code types that code.",
+  "enroll_host.title": "Join the household",
+  "enroll_host.explanation": "This page is for the person who joins the household, with a token from the server. If that is not you, close it.",
+  "enroll_host.command": "sudo vilicus member add",
+  "enroll_host.step.code": "There, an adult of the household types their own passphrase. Is there no member yet? Then the command is “sudo vilicus member enroll-first”, and the admin recovery code is typed there. Neither the passphrase nor the code is ever typed on this page.",
   "enroll_host.step.token": "The server then shows an enrollment token. Type that token here.",
   "enroll_host.token": "Enrollment token",
   "enroll_host.token.mistyped": "This is not an enrollment token: a character is wrong, missing or too many. Compare it with the one the server shows.",
-  "enroll_host.token.refused": "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member enroll-first” gives you one.",
-  "enroll_host.token.expired": "This token no longer works. On the server, “sudo vilicus member enroll-first” gives you a new one.",
-  "enroll_host.token.used": "This token was already used, and each works only once. On the server, “sudo vilicus member enroll-first” gives you a new one. If somebody else used this one, that also shuts them out.",
-  "enroll_host.ended": "This browser can no longer make the passkey: it waited too long, its last answer was lost, or a new token was made. If you made a passkey that begins with “Member”, delete it. On the server, “sudo vilicus member enroll-first” gives you a new token.",
+  "enroll_host.token.refused": "This is not a token Vilicus is waiting for. The command on the server gives you one.",
+  "enroll_host.token.expired": "This token no longer works. Start the command on the server again: it gives you a new one.",
+  "enroll_host.token.used": "This token was already used, and each works only once. End the command on the server and start it again: it gives you a new one. If somebody else used this one, that also shuts them out.",
+  "enroll_host.taken": "A member signs in with this browser, and a browser is for one of them. Use another browser or your own device: the token still works.",
+  "enroll_host.ended": "This browser can no longer make the passkey: the time is over, its last answer was lost, or it was ended on the server. If you made a passkey that begins with “Member”, delete it. The command on the server gives you a new token.",
   "enroll_host.other_name": "The server has named somebody else since then. The name above is the one that counts now. If it is yours, press the button again. If not, close this page.",
-  "enroll_host.not_due": "Vilicus is not waiting for its first member now. On the server, “sudo vilicus status” says how the setup stands.",
+  "enroll_host.not_due": "Vilicus is not waiting for a new member now. On the server, “sudo vilicus status” says how things stand.",
   "enroll_host.passkey": "Create your passkey, {name:text}",
   "enroll_host.passkey.self": "This account becomes yours alone. If the name above is not yours, close this page. Whoever sits at the server gives you the token, and does nothing here for you.",
   "enroll_host.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
+  "enroll_host.passkey.unsettled": "Somebody already began to join in this browser, and Vilicus has not said here that it ended well. If that was not you and they are a member now, stop here and use another browser or your own device: your passkey would take the place of what signs them in here.",
+  "enroll_host.time_over": "The time should be over. If this was not finished in another tab, whoever adds you starts again on the server.",
   "enroll_host.make": "Create my passkey",
+  "enroll.time_left": {
+    by: "minutes",
+    cases: {
+      one: "There is {minutes:number} minute left for all the steps.",
+      other: "There are {minutes:number} minutes left for all the steps."
+    }
+  },
+  "enroll.time_over": "The time should be over. Reload this page: it says how things stand.",
+  "enroll.too_late": "The time ran out, and nothing was stored. Whoever adds you starts again on the server.",
+  "enroll.elsewhere": "This enrollment does not go on here. Reload this page: it says how things stand.",
   "enroll.in_doubt": "Vilicus did not answer. Reload this page: it says how to go on.",
   "enroll.passphrase": "Choose your passphrase",
   "enroll.passphrase.explanation": "It unlocks your data. Your passkey signs you in, and the passphrase opens what is yours: you need both.",
@@ -2160,7 +2190,7 @@ var en = {
   "enroll.papers.new": "This paper",
   "enroll.papers.new.head": "At the top, write:",
   "enroll.papers.new.title": "Vilicus - recovery - {name:text}",
-  "enroll.papers.new.opens": "It is yours alone. Whoever has it can open your data and that of the household: show it to nobody, not even to whoever administers Vilicus.",
+  "enroll.papers.new.opens": "It is yours alone. Whoever has it can open your data and, once you are let in, that of the household: show it to nobody, not even to whoever administers Vilicus.",
   "enroll.papers.new.place": "Keep it at home, where you keep your own papers, and never with the backup secret.",
   "enroll.papers.before": "The papers from the setup",
   "enroll.papers.before.explanation": "If you set Vilicus up, you have two others. Look at the first letter of the code, and write at the top what is missing:",
@@ -2436,6 +2466,7 @@ var en = {
   "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
   "error.passkey.last": "This is your only passkey. Add another one first.",
   "error.passkey.confirms_itself": "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.not_admitted": "You can only change your passphrase once another adult has let you into what the household shares. Nothing has changed.",
   "error.passphrase.no_room": "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
   "error.passkey.being_checked": "Your passkey is about to be checked at the server. Finish that first, then come back.",
   "error.passphrase.too_long": "This passphrase is too long.",
@@ -2486,6 +2517,7 @@ var fr = {
   "setup.proxy_silent": "Ton proxy inverse ne dit pas d’où viennent les visiteurs, donc Vilicus ne peut pas refuser ceux d’internet. Garde le proxy fermé à internet tant que Vilicus n’a pas d’administrateur.",
   "setup.admin_needed": "Crée ta clé d’accès",
   "setup.admin_needed.explanation": "Avec elle, tu deviens l’administrateur. Seul ce navigateur peut continuer la configuration. Ton appareil crée maintenant une clé d’accès, avec laquelle tu te connecteras désormais. Il n’y a pas de mot de passe.",
+  "setup.swap_accepted": "Cette machine a un swap qui n’est pas chiffré, ou dont on ne le sait pas. Quelqu’un a accepté sur le serveur que Vilicus démarre avec : des clés et des données ouvertes peuvent donc se retrouver en clair sur son disque. Sur le serveur, « sudo vilicus status » dit ce qui a été accepté.",
   "setup.admin.before": "Avant de continuer",
   "setup.admin.browser": "Prends le navigateur avec lequel tu administreras Vilicus, et pas une fenêtre privée. Vilicus connaîtra ce navigateur, et aucun autre pour l’instant.",
   "setup.admin.device": "Ton appareil te demande ton empreinte, ton visage ou son code.",
@@ -2744,6 +2776,8 @@ var fr = {
   },
   "profile.passphrase": "Elle déverrouille tes données. Si quelqu’un peut la connaître, change-la maintenant.",
   "profile.passphrase.locked": "Pour la changer, déverrouille d’abord tes données, sur la page d’accueil.",
+  "profile.passphrase.not_admitted": "Tu ne peux pas encore la changer. Ce sera possible quand un autre adulte t’aura ouvert ce que le foyer partage.",
+  "profile.passphrase.not_admitted.meanwhile": "Si tu crains que quelqu’un la connaisse, demande à un autre adulte de suspendre ton compte sur le serveur. Plus personne ne pourra alors se connecter à ta place, et toi non plus. Tes données restent. Cette version de Vilicus ne sait pas encore mettre fin à une suspension.",
   "profile.destination": "Tes alertes",
   "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
   "profile.destination.server": "Vilicus t’alerte par ce serveur :",
@@ -2781,6 +2815,7 @@ var fr = {
   "passphrase.known.no.keys": "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert : cette version de Vilicus ne sait pas encore le faire.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -2817,7 +2852,7 @@ var fr = {
   "window.in_doubt": "Vilicus n’a pas répondu. Tes données sont peut-être encore déverrouillées : réessaie.",
   "setup.other_household": "Les fichiers du serveur ne vont pas ensemble",
   "setup.other_household.explanation": "Ils ont les clés d’un foyer que Vilicus ne connaît pas. Cela arrive quand une partie seulement d’une sauvegarde a été remise en place. Rien n’est perdu, et personne ne peut être ajouté pour l’instant. Remets en place tous les fichiers d’une même sauvegarde, puis redémarre Vilicus.",
-  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, le membre existe : connecte-toi avec l’autre bouton.",
+  "sign_in.unsettled": "Un membre était en cours d’ajout dans ce navigateur, et Vilicus n’a pas encore dit que c’était allé au bout. Si c’est toi qui administres Vilicus, ouvre d’abord l’administration : elle montre comment continuer. Si elle propose encore d’ajouter le premier membre, jette le papier avec le secret de récupération du membre et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien. Si elle ne le propose pas, ou si quelqu’un d’autre administre Vilicus, connecte-toi avec l’autre bouton. Si Vilicus y refuse ta clé d’accès, rien n’a été gardé, et il en va de même pour les deux.",
   "sign_in.unsettled_alone": "Vilicus n’a pas dit à ce navigateur que ton ajout était allé au bout. Essaie de te connecter. Si Vilicus refuse ta clé d’accès, rien de ce qui est à toi n’a été gardé. Si quelqu’un vérifie cela avec toi au serveur, dis-lui que ta clé d’accès a été refusée. Ensuite, jette le papier avec le secret de récupération, si tu en as écrit un, et supprime la clé d’accès qui commence par « Membre » : ils ne servent à rien.",
   "enroll.start": "Ajouter le premier membre",
   "enroll.not_now": "Pas maintenant",
@@ -2851,23 +2886,37 @@ var fr = {
   "enroll.make": "Créer la clé d’accès de ce membre",
   "enroll.leave": "Ne plus ajouter ce membre",
   "enroll.leave.explanation": "Rien n’est enregistré avant la dernière étape. Si tu arrêtes, recommence comme tu as commencé, depuis l’administration ou avec un nouveau jeton du serveur, et supprime la nouvelle clé d’accès de ton appareil.",
-  "enroll_host.title": "Devenir le premier membre",
-  "enroll_host.explanation": "Cette page sert à la personne qui devient le premier membre du foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
-  "enroll_host.command": "sudo vilicus member enroll-first",
-  "enroll_host.step.code": "Là-bas, la personne qui a le papier avec le code de secours de l’administrateur tape ce code.",
+  "enroll_host.title": "Rejoindre le foyer",
+  "enroll_host.explanation": "Cette page sert à la personne qui rejoint le foyer, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "enroll_host.command": "sudo vilicus member add",
+  "enroll_host.step.code": "Là-bas, un adulte du foyer tape sa propre phrase secrète. Il n’y a encore aucun membre ? Alors la commande est « sudo vilicus member enroll-first », et c’est le code de secours de l’administrateur qu’on y tape. Ni la phrase secrète ni le code ne se tapent jamais sur cette page.",
   "enroll_host.step.token": "Le serveur montre alors un jeton d’inscription. C’est ce jeton que tu tapes ici.",
   "enroll_host.token": "Jeton d’inscription",
   "enroll_host.token.mistyped": "Ce n’est pas un jeton d’inscription : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
-  "enroll_host.token.refused": "Vilicus n’attend pas ce jeton. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un.",
-  "enroll_host.token.expired": "Ce jeton n’est plus valable. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un nouveau.",
-  "enroll_host.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus member enroll-first » t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
-  "enroll_host.ended": "Ce navigateur ne peut plus créer la clé d’accès : il a trop attendu, sa dernière réponse s’est perdue, ou un nouveau jeton a été fait. Si tu as créé une clé d’accès qui commence par « Membre », supprime-la. Sur le serveur, « sudo vilicus member enroll-first » te donne un nouveau jeton.",
+  "enroll_host.token.refused": "Vilicus n’attend pas ce jeton. La commande sur le serveur t’en donne un.",
+  "enroll_host.token.expired": "Ce jeton n’est plus valable. Relance la commande sur le serveur : elle t’en donne un nouveau.",
+  "enroll_host.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Arrête la commande sur le serveur et relance-la : elle t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "enroll_host.taken": "Un membre se connecte avec ce navigateur, et un navigateur ne sert qu’à un seul membre. Prends un autre navigateur ou ton propre appareil : le jeton est toujours valable.",
+  "enroll_host.ended": "Ce navigateur ne peut plus créer la clé d’accès : le temps est écoulé, sa dernière réponse s’est perdue, ou on y a mis fin sur le serveur. Si tu as créé une clé d’accès qui commence par « Membre », supprime-la. La commande sur le serveur te donne un nouveau jeton.",
   "enroll_host.other_name": "Le serveur a nommé quelqu’un d’autre depuis. Le nom ci-dessus est celui qui compte maintenant. Si c’est le tien, appuie encore sur le bouton. Sinon, ferme cette page.",
-  "enroll_host.not_due": "Vilicus n’attend pas son premier membre pour l’instant. Sur le serveur, « sudo vilicus status » dit où en est l’installation.",
+  "enroll_host.not_due": "Vilicus n’attend pas de nouveau membre pour l’instant. Sur le serveur, « sudo vilicus status » dit où on en est.",
   "enroll_host.passkey": "Crée ta clé d’accès, {name:text}",
   "enroll_host.passkey.self": "Ce compte devient le tien, et celui de personne d’autre. Si le nom ci-dessus n’est pas le tien, ferme cette page. La personne au serveur te donne le jeton, et ne fait rien ici à ta place.",
   "enroll_host.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
+  "enroll_host.passkey.unsettled": "Quelqu’un a déjà commencé à rejoindre le foyer dans ce navigateur, et Vilicus n’a pas dit ici que c’était allé au bout. Si ce n’était pas toi et que cette personne est maintenant membre, arrête-toi là et prends un autre navigateur ou ton propre appareil : ta clé d’accès prendrait la place de ce qui la connecte ici.",
+  "enroll_host.time_over": "Le temps devrait être écoulé. Si rien n’a été terminé dans un autre onglet, la personne qui t’ajoute recommence sur le serveur.",
   "enroll_host.make": "Créer ma clé d’accès",
+  "enroll.time_left": {
+    by: "minutes",
+    cases: {
+      one: "Il reste {minutes:number} minute pour toutes les étapes.",
+      many: "Il reste {minutes:number} de minutes pour toutes les étapes.",
+      other: "Il reste {minutes:number} minutes pour toutes les étapes."
+    }
+  },
+  "enroll.time_over": "Le temps devrait être écoulé. Recharge cette page : elle dit où tu en es.",
+  "enroll.too_late": "Le temps a manqué, et rien n’a été gardé. La personne qui t’ajoute recommence sur le serveur.",
+  "enroll.elsewhere": "Cette inscription ne continue pas ici. Recharge cette page : elle dit où tu en es.",
   "enroll.in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit comment continuer.",
   "enroll.passphrase": "Choisis ta phrase secrète",
   "enroll.passphrase.explanation": "Elle déverrouille tes données. Ta clé d’accès te connecte, et la phrase secrète ouvre ce qui est à toi : il te faut les deux.",
@@ -2886,7 +2935,7 @@ var fr = {
   "enroll.papers.new": "Ce papier",
   "enroll.papers.new.head": "En haut, écris :",
   "enroll.papers.new.title": "Vilicus - secours - {name:text}",
-  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et celles du foyer : ne le montre à personne, pas même à qui administre Vilicus.",
+  "enroll.papers.new.opens": "Il n’est qu’à toi. Qui l’a peut ouvrir tes données et, une fois que tu y as accès, celles du foyer : ne le montre à personne, pas même à qui administre Vilicus.",
   "enroll.papers.new.place": "Garde-le à la maison, avec tes papiers à toi, et jamais avec le secret de sauvegarde.",
   "enroll.papers.before": "Les papiers de la configuration",
   "enroll.papers.before.explanation": "Si c’est toi qui as configuré Vilicus, tu en as deux autres. Regarde la première lettre du code, et écris en haut ce qui manque :",
@@ -3167,6 +3216,7 @@ var fr = {
   "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
   "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
   "error.passkey.confirms_itself": "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre : c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.not_admitted": "Tu ne peux changer ta phrase secrète que quand un autre adulte t’a ouvert ce que le foyer partage. Rien n’a changé.",
   "error.passphrase.no_room": "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
   "error.passkey.being_checked": "Ta clé d’accès va être vérifiée sur le serveur. Termine d’abord cela, puis reviens.",
   "error.passphrase.too_long": "Ta phrase secrète est trop longue.",
@@ -3685,13 +3735,13 @@ async function enrollFromHost(shown) {
       if (begun.kind !== "answered" || begun.answer.name === void 0 || begun.answer.name === shown) {
         return begun;
       }
-      found.name = begun.answer.name;
+      found.other = { kind: "other_name", name: begun.answer.name, secondsLeft: begun.answer.seconds_left };
       return { kind: "not_given" };
     },
     (asked) => text("passkey.name.member", { name: asked.name ?? "", host: asked.rp_id })
   );
-  if (found.name !== void 0) {
-    return { kind: "other_name", name: found.name };
+  if (found.other !== void 0) {
+    return found.other;
   }
   if (made.kind !== "made") {
     return made;
@@ -4201,18 +4251,20 @@ var signedOut = {
   offer: "sign_in",
   language: "of_browser"
 };
-function signedIn({ member: own, account, proof_minutes, setup, enrollment, notices }) {
+function signedIn(state) {
+  const { member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left, notices } = state;
   if (account.kind === "member") {
     const member = account.value;
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view2 = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view2, member, own, notices, language: spoken };
+    return { ...view2, member, own, notices, language: spoken, ...left !== void 0 && { overAt: Date.now() + left * 1e3 } };
   }
   const view = setup ? stepView(setup, proof_minutes) : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
   return { ...view, own, notices, language: "of_browser" };
 }
-function memberView({ unlocked_minutes }, proofMinutes) {
-  const view = { again: "when_seen", proofMinutes };
+function memberView({ unlocked_minutes, has_household }, proofMinutes) {
+  const advice = has_household ? {} : { advice: "member.no_household" };
+  const view = { again: "when_seen", proofMinutes, ...advice };
   return unlocked_minutes === void 0 ? { ...view, title: "member.locked", explanation: "member.locked.explanation", offer: "unlock" } : {
     ...view,
     title: "session.signed_in",
@@ -4454,7 +4506,10 @@ function setupView(outcome) {
         chosen: answer.value
       };
     case "named":
-      return isAtName() ? adminNeeded : named(answer.value.name);
+      if (!isAtName()) {
+        return named(answer.value.name);
+      }
+      return answer.value.is_swap_accepted === true ? { ...adminNeeded, warning: "setup.swap_accepted" } : adminNeeded;
   }
 }
 function named(host) {
@@ -4494,6 +4549,14 @@ function mayHaveOpened(outcome) {
   return isUsed || isInDoubt(outcome);
 }
 var secretErrorKey = (outcome) => refusedKey(outcome);
+function enrollStepErrorKey(outcome) {
+  const isRefused = (code) => outcome.kind === "refused" && outcome.error.code === code;
+  if (isRefused("setup.code_expired")) {
+    return "enroll.too_late";
+  }
+  const isElsewhere = isRefused("session.ended") || outcome.kind === "unsigned" && outcome.why === "no_session";
+  return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
+}
 var passphraseErrorKey = (outcome) => refusedKey(outcome);
 var unlockErrorKey = (outcome) => refusedKey(outcome);
 function enrollErrorKey(failure) {
@@ -4554,6 +4617,251 @@ function refusedKey(outcome) {
       return "error.unknown_outcome";
   }
 }
+
+// src/private-destinations.ts
+function portOf(value) {
+  if (typeof value !== "bigint") {
+    throw new RangeError("no port");
+  }
+  return value.toString();
+}
+var PlaceOf = class extends Component {
+  static properties = {
+    place: { attribute: false }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+        margin-bottom: 0.75rem;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+    `
+  ];
+  render() {
+    const { place } = this;
+    if (place === void 0) {
+      return b2``;
+    }
+    return b2`
+      <p class="part">${text("private.host")}</p>
+      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port: place.port })}</p>
+      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
+            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
+    `;
+  }
+};
+customElements.define("vilicus-private-place", PlaceOf);
+var ConfirmPlace = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    named: { attribute: false }
+  };
+  constructor() {
+    super();
+    this.named = void 0;
+  }
+  rangeNow({ host, port }) {
+    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
+    return now === void 0 ? void 0 : { foreign: now.range };
+  }
+};
+var ConfirmNaming = class extends ConfirmPlace {
+  actionName = "instance.name_private_destination";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port", "range"]);
+    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
+  }
+  describe(what) {
+    const now = this.rangeNow(what);
+    return b2`<p>${text("private.confirm.name")}</p>
+      <vilicus-private-place .place=${what}></vilicus-private-place>
+      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
+            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
+var ConfirmRemoval = class extends ConfirmPlace {
+  actionName = "instance.remove_private_destination";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["host", "port"]);
+    return { host: textOf(field("host")), port: portOf(field("port")) };
+  }
+  describe(what) {
+    const range = this.rangeNow(what);
+    return b2`<p>${text("private.confirm.remove")}</p>
+      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
+      <p>${text("private.confirm.told")}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval);
+function reasonOf(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var PrivateDestinations = class extends Component {
+  static properties = {
+    named: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.25rem;
+      }
+      label {
+        display: block;
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.named = null;
+    this.asked = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.readThem();
+  }
+  readThem = async () => {
+    const outcome = await read(routes.privateDestinations, isNamedDestinations);
+    if (outcome.kind === "answered") {
+      this.named = outcome.answer.destinations;
+      this.error = null;
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  };
+  /** Shows what there is to confirm, once the Core says what that is. */
+  async begin(asking2, isRemoval) {
+    this.isTrying = true;
+    const outcome = await asking2;
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.error = null;
+      this.asked = { given: outcome.answer, isRemoval };
+    } else {
+      this.error = reasonOf(outcome);
+    }
+  }
+  beginNaming = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
+    const port = typed("port");
+    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
+    if (destination.port > 65535) {
+      this.error = "error.private_destination.port";
+      return;
+    }
+    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
+  };
+  beginRemoval = async ({ host, port }) => {
+    if (!this.isTrying) {
+      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
+    }
+  };
+  /** Goes back to the list, which says what there is now. */
+  goBack = async () => {
+    this.asked = null;
+    await this.readThem();
+  };
+  render() {
+    if (this.asked !== null) {
+      const { given, isRemoval } = this.asked;
+      const named2 = this.named ?? void 0;
+      return b2`
+        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
+        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
+      `;
+    }
+    return b2`
+      <h1 tabindex="-1">${text("private.title")}</h1>
+      <p>${text("private.explanation")}</p>
+      ${this.named === null ? A : this.listed(this.named)}
+      <form @submit=${this.beginNaming}>
+        ${this.field("host", "private.host", "private.host.hint")}
+        ${this.field("port", "private.port", "private.port.hint")}
+        ${this.field("range", "private.range", "private.range.hint")}
+        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
+        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
+      </form>
+    `;
+  }
+  field(id, label, hint) {
+    return b2`
+      <label for=${id}>${text(label)}</label>
+      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
+      <p id="${id}-hint" class="quiet">${text(hint)}</p>
+    `;
+  }
+  listed(named2) {
+    if (named2.length === 0) {
+      return b2`<p>${text("private.none")}</p>`;
+    }
+    return b2`<ul>
+      ${named2.map(
+      (one) => b2`<li>
+          <vilicus-private-place
+            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
+          ></vilicus-private-place>
+          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
+          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
+        </li>`
+    )}
+    </ul>`;
+  }
+};
+customElements.define("vilicus-private-destinations", PrivateDestinations);
 
 // src/setup-style.ts
 var steps = i`
@@ -4647,6 +4955,369 @@ var steps = i`
     color: var(--accent-text);
   }
 `;
+
+// src/setup-destination.ts
+var HOST = "ntfy.sh";
+var PORT = 443;
+var TOPICS = { administrator: "vilicus-topic", member: "vilicus-topic-member" };
+var SENT = { administrator: "vilicus-test-sent", member: "vilicus-test-sent-member" };
+var ELSEWHERE = "";
+var THERE = "there";
+function keptTopic(owner) {
+  const kept2 = sessionStorage.getItem(TOPICS[owner]);
+  if (kept2 !== null) {
+    return kept2;
+  }
+  const topic = newTopic();
+  sessionStorage.setItem(TOPICS[owner], topic);
+  return topic;
+}
+function forgetTest(owner) {
+  sessionStorage.removeItem(TOPICS[owner]);
+  sessionStorage.removeItem(SENT[owner]);
+}
+var ConfirmDestination = class extends Confirm {
+  actionName = "administrator.change_destination";
+  understand(parameters) {
+    const hasToken = parameters instanceof Map && parameters.has("token");
+    const field = fieldsOf(parameters, ["host", "port", "topic", "language", ...hasToken ? ["token"] : []]);
+    const port = field("port");
+    if (typeof port !== "bigint") {
+      throw new RangeError("no port");
+    }
+    textOf(field("language"));
+    return { host: textOf(field("host")), port: port.toString(), topic: textOf(field("topic")), hasToken };
+  }
+  describe({ host, port, topic, hasToken }) {
+    return b2`
+      <p>${text("alerts.confirm")}</p>
+      <p>${text("alerts.host")}</p>
+      <vilicus-foreign-text .foreign=${host}></vilicus-foreign-text>
+      <p>${text("private.port.is", { port })}</p>
+      <p>${text("alerts.topic")}</p>
+      <vilicus-foreign-text .foreign=${topic}></vilicus-foreign-text>
+      ${hasToken ? b2`<p>${text("alerts.confirm.token")}</p>` : A}
+    `;
+  }
+};
+customElements.define("vilicus-confirm-destination", ConfirmDestination);
+var ConfirmOwnDestination = class extends ConfirmDestination {
+  actionName = "member.change_destination";
+};
+customElements.define("vilicus-confirm-own-destination", ConfirmOwnDestination);
+var SetupDestination = class extends Component {
+  static properties = {
+    isEnrolling: {},
+    ofMember: { attribute: false },
+    isOnAccount: { attribute: false },
+    offered: {},
+    isAgain: { attribute: false },
+    isElsewhere: { state: true },
+    isSent: { state: true },
+    asked: { state: true },
+    isNaming: { state: true },
+    server: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [controls, steps];
+  topic = "";
+  constructor() {
+    super();
+    this.isEnrolling = false;
+    this.ofMember = false;
+    this.isOnAccount = false;
+    this.isAgain = false;
+    this.isElsewhere = false;
+    this.isSent = false;
+    this.asked = null;
+    this.isNaming = false;
+    this.server = null;
+    this.error = null;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.topic = keptTopic(this.owner());
+    const sent = sessionStorage.getItem(SENT[this.owner()]);
+    this.isSent = sent !== null;
+    this.isElsewhere = sent === ELSEWHERE;
+  }
+  owner() {
+    return this.isEnrolling || this.ofMember ? "member" : "administrator";
+  }
+  typed(id) {
+    return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
+  }
+  /** What is typed, or that of the app. A port that is none is refused as one that there is not. */
+  place() {
+    const common = { topic: this.topic, language: language() };
+    if (this.server === "app") {
+      return { host: HOST, port: PORT, ...common };
+    }
+    if (this.server === "offered" && this.offered !== void 0) {
+      return { host: this.offered.host, port: this.offered.port, ...common, ...this.token() };
+    }
+    const host = understood(this.typed("host"));
+    const port = Number(this.typed("port") || PORT);
+    return {
+      // What is no name goes as it is typed, and the Core says so.
+      host: host.kind === "name" ? host.host : this.typed("host"),
+      port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0,
+      ...common,
+      ...this.token()
+    };
+  }
+  token() {
+    const token = this.typed("token");
+    return token === "" ? {} : { token };
+  }
+  sendTest = async (submit) => {
+    submit.preventDefault();
+    const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
+    await this.test(() => change(route, this.place(), isDestinationNext));
+  };
+  sendThere = async () => {
+    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+  };
+  async test(send) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const outcome = await send();
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      if (outcome.answer.kind === "confirmed") {
+        this.asked = outcome.answer.value;
+        await this.updateComplete;
+        const step = this.renderRoot.querySelector("vilicus-confirm-own-destination, vilicus-confirm-destination");
+        await step?.focusTitle();
+      } else {
+        await this.testWent();
+      }
+      return;
+    }
+    if (isInDoubt(outcome)) {
+      this.error = "alerts.sent_in_doubt";
+      await this.testWent();
+      return;
+    }
+    this.error = this.errorKey(outcome);
+  }
+  errorKey(outcome) {
+    return this.isEnrolling ? enrollStepErrorKey(outcome) : alertsErrorKey(outcome);
+  }
+  testWent = async () => {
+    sessionStorage.setItem(SENT[this.owner()], this.asksWhere() ? THERE : ELSEWHERE);
+    this.asked = null;
+    this.isSent = true;
+    await this.showFrom("input");
+  };
+  startAgain = async () => {
+    sessionStorage.removeItem(SENT[this.owner()]);
+    this.asked = null;
+    this.isNaming = false;
+    this.isSent = false;
+    this.error = null;
+    this.isElsewhere = false;
+    await this.showFrom("h2");
+  };
+  chooseAnother = async () => {
+    this.error = null;
+    this.isElsewhere = true;
+    await this.showFrom("h2");
+  };
+  nameServers = () => {
+    this.isNaming = true;
+  };
+  takeOffered = () => {
+    this.server = "offered";
+  };
+  takeHome = () => {
+    this.server = "home";
+  };
+  takeOwn = () => {
+    this.server = "own";
+  };
+  takeApp = () => {
+    this.server = "app";
+  };
+  async showFrom(selector) {
+    await this.updateComplete;
+    this.renderRoot.querySelector(selector)?.focus();
+  }
+  giveReference = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
+    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      forgetTest(this.owner());
+      this.dispatchEvent(new Event("kept"));
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "push.over") {
+      await this.startAgain();
+    }
+    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
+    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
+    await this.showFrom("input");
+  };
+  render() {
+    if (this.isNaming) {
+      return b2`
+        <vilicus-private-destinations></vilicus-private-destinations>
+        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
+      `;
+    }
+    if (this.asked !== null) {
+      return b2`
+        ${this.ofMember ? b2`<vilicus-confirm-own-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-own-destination>` : b2`<vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>`}
+        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
+      `;
+    }
+    return b2`
+      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
+      <div class="said" role="status">${this.said()}</div>
+      ${this.isSent ? this.nothingCame() : A}
+    `;
+  }
+  asksWhere() {
+    return this.isAgain && !this.isElsewhere;
+  }
+  /** The place there is, for who came back. */
+  there() {
+    return b2`
+      <h2 tabindex="-1">${text("alerts.there")}</h2>
+      <p>${text("alerts.there.explanation")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
+        ${text("alerts.there.other")}
+      </button>
+    `;
+  }
+  given() {
+    return b2`
+      <form @submit=${this.sendTest}>
+        <h2 tabindex="-1">${text("alerts.server")}</h2>
+        <fieldset>
+          <legend>${text("alerts.server.explanation")}</legend>
+          ${this.offered === void 0 || this.offered.host === HOST ? A : this.asAdministrator(this.offered)}
+          <label class="choice" for="home">
+            <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
+            <span>${text("alerts.server.home")}</span>
+          </label>
+          <label class="choice" for="own">
+            <input id="own" type="radio" name="server" ?checked=${this.server === "own"} @change=${this.takeOwn} />
+            <span>${text("alerts.server.own")}</span>
+          </label>
+          <p class="quiet">${text("alerts.server.own.explanation")}</p>
+          <label class="choice" for="app">
+            <input id="app" type="radio" name="server" ?checked=${this.server === "app"} @change=${this.takeApp} />
+            <span>${text("alerts.server.app")}</span>
+          </label>
+          <p class="quiet">${text("alerts.server.app.explanation")}</p>
+        </fieldset>
+        ${this.server === "home" ? this.owner() === "member" ? this.namedByAdministrator() : this.home() : A}
+        ${this.server === null ? A : this.onPhone(this.server !== "app")}
+      </form>
+      ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
+    `;
+  }
+  onPhone(isOwn) {
+    return b2`
+      ${isOwn ? this.own(this.server === "offered") : A}
+      <h2>${text("alerts.app")}</h2>
+      <ol>
+        <li>${text("alerts.app.install")}</li>
+        <li>
+          ${text(isOwn ? "alerts.app.subscribe.own" : "alerts.app.subscribe")}
+          <code translate="no">${text("alerts.topic.words", { topic: this.topic })}</code>
+        </li>
+        <li>${text("alerts.app.allow")}</li>
+      </ol>
+      <p>${text("alerts.topic.secret")}</p>
+      <button ?disabled=${this.isTrying}>${text("alerts.send")}</button>
+    `;
+  }
+  /** The server that the administrator uses, which a new member need not type. */
+  asAdministrator({ host }) {
+    return b2`
+      <label class="choice" for="offered">
+        <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
+        <span>${text("alerts.server.offered")}</span>
+      </label>
+      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
+    `;
+  }
+  namedByAdministrator() {
+    return b2`<p>${text("alerts.home.by_administrator")}</p>`;
+  }
+  address() {
+    return b2`
+      <p>
+        <label for="host">${text("alerts.host")}</label>
+        <input id="host" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" />
+      </p>
+      <p>
+        <label for="port">${text("private.port")}</label>
+        <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
+      </p>
+      <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
+    `;
+  }
+  own(isKnown) {
+    return b2`
+      ${isKnown ? A : this.address()}
+      <p>
+        <label for="token">${text("alerts.token")}</label>
+        <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
+      </p>
+    `;
+  }
+  /** What comes before all else for a server at home. */
+  home() {
+    return b2`
+      <h2>${text("alerts.home")}</h2>
+      <p>${text("alerts.home.explanation")}</p>
+      <button type="button" class="other" @click=${this.nameServers}>${text("alerts.home.name")}</button>
+    `;
+  }
+  received() {
+    return b2`
+      <form @submit=${this.giveReference}>
+        <h2>${text("alerts.arrived")}</h2>
+        <p>${text("alerts.arrived.explanation")}</p>
+        <p>
+          <label for="reference">${text("alerts.reference")}</label>
+          <input id="reference" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+        </p>
+        <button ?disabled=${this.isTrying}>${text("alerts.check")}</button>
+      </form>
+    `;
+  }
+  nothingCame() {
+    return b2`
+      <h2>${text("alerts.nothing")}</h2>
+      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
+      <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("alerts.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-destination", SetupDestination);
 
 // src/enroll.ts
 var LANGUAGES = { fr: "enroll.language.french", en: "enroll.language.english" };
@@ -4759,6 +5430,7 @@ var Enroll = class extends Component {
     const made = await beginMember();
     this.isMaking = false;
     if (made.kind === "answered") {
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     }
@@ -4995,6 +5667,93 @@ var ByToken = class extends Component {
   }
 };
 
+// src/window.ts
+var WINDOWS = [60, 240, 720, 1440];
+function windowsBeside(proposed) {
+  const all = WINDOWS.some((minutes) => minutes === proposed) ? [...WINDOWS] : [...WINDOWS, proposed];
+  return all.sort((one, other) => one - other);
+}
+function leftUntil(until, now) {
+  const minutes = Math.ceil((until - now) / 6e4);
+  return minutes > 0 ? { hours: Math.trunc(minutes / 60), minutes: minutes % 60 } : null;
+}
+function nextChange(until, now) {
+  return (until - now) % 6e4 || 6e4;
+}
+
+// src/time-left.ts
+var READ_OUT = [5, 1];
+var LATER_MS = 2e3;
+var TimeLeft = class extends Component {
+  static properties = {
+    overAt: { attribute: false },
+    overKey: { attribute: false },
+    now: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      p {
+        margin: 0 0 1rem;
+        font-weight: 600;
+      }
+      /* Seen by nobody, and read out as it changes. */
+      .read-out {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+    `
+  ];
+  next;
+  constructor() {
+    super();
+    this.overAt = Date.now();
+    this.overKey = "enroll.time_over";
+    this.now = this.overAt;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.tick();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearTimeout(this.next);
+  }
+  willUpdate(changed) {
+    if (changed.has("overAt")) {
+      this.tick();
+    }
+  }
+  tick = () => {
+    clearTimeout(this.next);
+    this.now = Date.now();
+    if (!this.isConnected) {
+      return;
+    }
+    this.next = leftUntil(this.overAt, this.now) === null ? setTimeout(this.isOver, LATER_MS) : setTimeout(this.tick, nextChange(this.overAt, this.now));
+  };
+  isOver = () => {
+    this.dispatchEvent(new Event("over"));
+  };
+  render() {
+    const left = leftUntil(this.overAt, this.now);
+    const minutes = left === null ? 0 : left.hours * 60 + left.minutes;
+    return b2`
+      <p>${this.said(minutes, left === null)}</p>
+      <div class="read-out" role="status">
+        ${left === null || READ_OUT.includes(minutes) ? this.said(minutes, left === null) : A}
+      </div>
+    `;
+  }
+  said(minutes, isOver) {
+    return b2`${isOver ? text(this.overKey) : text("enroll.time_left", { minutes })}`;
+  }
+};
+customElements.define("vilicus-time-left", TimeLeft);
+
 // src/enroll-from-host.ts
 var EnrollFromHost = class extends ByToken {
   words = {
@@ -5007,17 +5766,36 @@ var EnrollFromHost = class extends ByToken {
   };
   /** Whom root named; not known when the answer to the token was lost. */
   named;
+  /**
+   * When the time for the whole enrollment is over, by the clock of this device. `null` for the first member, who has none
+   * but that of their session.
+   */
+  overAt = null;
+  /** Somebody made a passkey here before, and this browser does not know whether they are a member. */
+  isUnsettled = false;
+  isFor(called, secondsLeft) {
+    this.named = called;
+    this.overAt = secondsLeft === void 0 ? null : Date.now() + secondsLeft * 1e3;
+  }
   async whatKeptShut(code) {
-    const outcome = await change(routes.openHostEnrollment, { code }, isNewMember);
+    const here = await memberHere();
+    if (here.kind === "unsigned") {
+      return unsignedTextKey(here);
+    }
+    if (here.kind === "enrolled") {
+      return "enroll_host.taken";
+    }
+    this.isUnsettled = here.kind === "unsettled";
+    const outcome = await change(routes.openHostEnrollment, { code }, isNamedMember);
     if (outcome.kind === "answered") {
-      this.named = outcome.answer.name;
+      this.isFor(outcome.answer.member.name, outcome.answer.seconds_left);
       return null;
     }
     const begun = mayHaveOpened(outcome) ? await read(routes.beginHostEnrollment, isNewPasskey) : outcome;
     if (begun.kind !== "answered") {
       return hostErrorKey(keptShut(outcome, begun));
     }
-    this.named = begun.answer.name;
+    this.isFor(begun.answer.name, begun.answer.seconds_left);
     return null;
   }
   make = async () => {
@@ -5029,11 +5807,12 @@ var EnrollFromHost = class extends ByToken {
     const made = await enrollFromHost(this.named);
     this.isBusy = false;
     if (made.kind === "answered") {
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     }
     if (made.kind === "other_name") {
-      this.named = made.name;
+      this.isFor(made.name, made.secondsLeft);
       this.error = "enroll_host.other_name";
       return;
     }
@@ -5041,12 +5820,15 @@ var EnrollFromHost = class extends ByToken {
     this.isOpen = !(made.kind === "refused" && made.error.code === "setup.session_ended");
   };
   beforehand() {
+    const { overAt } = this;
     return b2`
       <h2 tabindex="-1">${text("enroll_host.passkey", { name: this.named ?? "" })}</h2>
+      ${overAt === null ? A : b2`<vilicus-time-left .overAt=${overAt} .overKey=${"enroll_host.time_over"}></vilicus-time-left>`}
+      ${this.isUnsettled ? b2`<p>${text("enroll_host.passkey.unsettled")}</p>` : A}
       <ul>
         <li>${text("enroll_host.passkey.self")}</li>
         <li>${text("enroll.before.time")}</li>
-        <li>${text("enroll.before.ends", enrollmentMinutes)}</li>
+        ${overAt === null ? b2`<li>${text("enroll.before.ends", enrollmentMinutes)}</li>` : A}
         <li>${text("enroll_host.passkey.browser")}</li>
       </ul>
     `;
@@ -5110,7 +5892,7 @@ var EnrollPassphrase = class extends Component {
       this.dispatchEvent(new Event("kept"));
       return;
     }
-    this.error = isInDoubt(outcome) ? "enroll.in_doubt" : passphraseErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? "enroll.in_doubt" : enrollStepErrorKey(outcome);
     await this.updateComplete;
     fields[0]?.focus();
   };
@@ -5218,7 +6000,7 @@ var ConfirmSetting = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-audit-sink", ConfirmSetting);
-var ConfirmRemoval = class extends Confirm {
+var ConfirmRemoval2 = class extends Confirm {
   actionName = "instance.remove_audit_sink";
   understand(parameters) {
     const field = fieldsOf(parameters, ["host", "port"]);
@@ -5235,8 +6017,8 @@ var ConfirmRemoval = class extends Confirm {
       <p>${text("private.confirm.told")}</p>`;
   }
 };
-customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval);
-function reasonOf(outcome) {
+customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval2);
+function reasonOf2(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -5307,7 +6089,7 @@ var AuditSink = class extends Component {
       this.sink = outcome.answer.sink;
       this.error = null;
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -5319,7 +6101,7 @@ var AuditSink = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   }
   beginSetting = async (submit) => {
@@ -5465,251 +6247,6 @@ var PasskeyCheck = class extends Component {
 };
 customElements.define("vilicus-passkey-check", PasskeyCheck);
 
-// src/private-destinations.ts
-function portOf(value) {
-  if (typeof value !== "bigint") {
-    throw new RangeError("no port");
-  }
-  return value.toString();
-}
-var PlaceOf = class extends Component {
-  static properties = {
-    place: { attribute: false }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-        margin-bottom: 0.75rem;
-      }
-      .part {
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-    `
-  ];
-  render() {
-    const { place } = this;
-    if (place === void 0) {
-      return b2``;
-    }
-    return b2`
-      <p class="part">${text("private.host")}</p>
-      <vilicus-foreign-text .foreign=${place.host}></vilicus-foreign-text>
-      <p>${text("private.port.is", { port: place.port })}</p>
-      ${place.range === void 0 ? A : b2`<p class="part">${text("private.range")}</p>
-            <vilicus-foreign-text .foreign=${place.range}></vilicus-foreign-text>`}
-    `;
-  }
-};
-customElements.define("vilicus-private-place", PlaceOf);
-var ConfirmPlace = class extends Confirm {
-  static properties = {
-    ...Confirm.properties,
-    named: { attribute: false }
-  };
-  constructor() {
-    super();
-    this.named = void 0;
-  }
-  rangeNow({ host, port }) {
-    const now = this.named?.find((one) => one.host === host.foreign && one.port.toString() === port);
-    return now === void 0 ? void 0 : { foreign: now.range };
-  }
-};
-var ConfirmNaming = class extends ConfirmPlace {
-  actionName = "instance.name_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port", "range"]);
-    return { host: textOf(field("host")), port: portOf(field("port")), range: textOf(field("range")) };
-  }
-  describe(what) {
-    const now = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.name")}</p>
-      <vilicus-private-place .place=${what}></vilicus-private-place>
-      ${now === void 0 || now.foreign === what.range?.foreign ? A : b2`<p>${text("private.confirm.replaces")}</p>
-            <vilicus-foreign-text .foreign=${now}></vilicus-foreign-text>`}
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination", ConfirmNaming);
-var ConfirmRemoval2 = class extends ConfirmPlace {
-  actionName = "instance.remove_private_destination";
-  understand(parameters) {
-    const field = fieldsOf(parameters, ["host", "port"]);
-    return { host: textOf(field("host")), port: portOf(field("port")) };
-  }
-  describe(what) {
-    const range = this.rangeNow(what);
-    return b2`<p>${text("private.confirm.remove")}</p>
-      <vilicus-private-place .place=${range === void 0 ? what : { ...what, range }}></vilicus-private-place>
-      <p>${text("private.confirm.told")}</p>`;
-  }
-};
-customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval2);
-function reasonOf2(outcome) {
-  switch (outcome.kind) {
-    case "refused":
-      return errorTextKey(outcome.error);
-    case "unsigned":
-      return unsignedTextKey(outcome);
-    case "no_answer":
-      return "error.retryable";
-  }
-}
-var PrivateDestinations = class extends Component {
-  static properties = {
-    named: { state: true },
-    asked: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [
-    controls,
-    i`
-      :host {
-        display: block;
-      }
-      ul {
-        margin: 1.25rem 0;
-        padding: 0;
-        list-style: none;
-      }
-      li {
-        margin-bottom: 1.25rem;
-      }
-      label {
-        display: block;
-        margin: 0.75rem 0 0;
-        font-weight: 600;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 2.75rem;
-        margin-top: 0.375rem;
-        padding: 0.5rem 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        color: var(--ink);
-        font: 1.0625rem / 1.5 ui-monospace, monospace;
-      }
-      input:focus-visible {
-        outline: 0.1875rem solid var(--focus);
-        outline-offset: 0.1875rem;
-      }
-      .wrong {
-        margin: 0.75rem 0 0;
-        color: var(--accent-text);
-      }
-    `
-  ];
-  constructor() {
-    super();
-    this.named = null;
-    this.asked = null;
-    this.error = null;
-    this.isTrying = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    void this.readThem();
-  }
-  readThem = async () => {
-    const outcome = await read(routes.privateDestinations, isNamedDestinations);
-    if (outcome.kind === "answered") {
-      this.named = outcome.answer.destinations;
-      this.error = null;
-    } else {
-      this.error = reasonOf2(outcome);
-    }
-  };
-  /** Shows what there is to confirm, once the Core says what that is. */
-  async begin(asking2, isRemoval) {
-    this.isTrying = true;
-    const outcome = await asking2;
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.error = null;
-      this.asked = { given: outcome.answer, isRemoval };
-    } else {
-      this.error = reasonOf2(outcome);
-    }
-  }
-  beginNaming = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    const typed = (id) => this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
-    const port = typed("port");
-    const destination = { host: typed("host"), port: /^\d{1,5}$/.test(port) ? Number(port) : 0, range: typed("range") };
-    if (destination.port > 65535) {
-      this.error = "error.private_destination.port";
-      return;
-    }
-    await this.begin(change(routes.namePrivateDestination, destination, isStepUpPrompt), false);
-  };
-  beginRemoval = async ({ host, port }) => {
-    if (!this.isTrying) {
-      await this.begin(change(routes.removePrivateDestination, { host, port }, isStepUpPrompt), true);
-    }
-  };
-  /** Goes back to the list, which says what there is now. */
-  goBack = async () => {
-    this.asked = null;
-    await this.readThem();
-  };
-  render() {
-    if (this.asked !== null) {
-      const { given, isRemoval } = this.asked;
-      const named2 = this.named ?? void 0;
-      return b2`
-        ${isRemoval ? b2`<vilicus-confirm-private-destination-removal .asked=${given} .named=${named2}></vilicus-confirm-private-destination-removal>` : b2`<vilicus-confirm-private-destination .asked=${given} .named=${named2}></vilicus-confirm-private-destination>`}
-        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
-      `;
-    }
-    return b2`
-      <h1 tabindex="-1">${text("private.title")}</h1>
-      <p>${text("private.explanation")}</p>
-      ${this.named === null ? A : this.listed(this.named)}
-      <form @submit=${this.beginNaming}>
-        ${this.field("host", "private.host", "private.host.hint")}
-        ${this.field("port", "private.port", "private.port.hint")}
-        ${this.field("range", "private.range", "private.range.hint")}
-        <div role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>
-        <button type="submit" ?disabled=${this.isTrying}>${text("private.name_it")}</button>
-      </form>
-    `;
-  }
-  field(id, label, hint) {
-    return b2`
-      <label for=${id}>${text(label)}</label>
-      <input id=${id} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${id}-hint" />
-      <p id="${id}-hint" class="quiet">${text(hint)}</p>
-    `;
-  }
-  listed(named2) {
-    if (named2.length === 0) {
-      return b2`<p>${text("private.none")}</p>`;
-    }
-    return b2`<ul>
-      ${named2.map(
-      (one) => b2`<li>
-          <vilicus-private-place
-            .place=${{ host: { foreign: one.host }, port: one.port.toString(), range: { foreign: one.range } }}
-          ></vilicus-private-place>
-          <p class="quiet">${text("private.since", { when: new Date(one.named_at) })}</p>
-          <button type="button" ?disabled=${this.isTrying} @click=${() => this.beginRemoval(one)}>${text("private.remove")}</button>
-        </li>`
-    )}
-    </ul>`;
-  }
-};
-customElements.define("vilicus-private-destinations", PrivateDestinations);
-
 // src/setup-secret.ts
 var TEXTS2 = {
   backup: {
@@ -5789,8 +6326,11 @@ var SetupSecret = class extends Component {
       await this.showFrom("h2");
       return;
     }
-    this.error = isInDoubt(outcome) ? "error.retryable" : secretErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? "error.retryable" : this.errorKey(outcome);
   };
+  errorKey(outcome) {
+    return this.member === void 0 ? secretErrorKey(outcome) : enrollStepErrorKey(outcome);
+  }
   putOnPaper = () => this.turn(true);
   showAgain = () => this.turn(false);
   turn(isWritten) {
@@ -5825,7 +6365,7 @@ var SetupSecret = class extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
       this.shown = null;
     }
-    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : this.errorKey(outcome);
     await this.showFrom("input");
   };
   async giveOfNext(groups) {
@@ -5984,7 +6524,7 @@ var ConfirmPassphrase = class extends Confirm {
 customElements.define("vilicus-confirm-passphrase", ConfirmPassphrase);
 var LOCKED = ["unlock.needed", "unlock.locked_meanwhile"];
 function fieldOf(code) {
-  if (code === "passphrase.no_room") {
+  if (code === "passphrase.no_room" || code === "passphrase.not_admitted") {
     return null;
   }
   return code === "unlock.passphrase" ? "current" : code.startsWith("passphrase.") ? "chosen" : null;
@@ -6192,363 +6732,6 @@ var ChangePassphrase = class extends Component {
   }
 };
 customElements.define("vilicus-change-passphrase", ChangePassphrase);
-
-// src/setup-destination.ts
-var HOST = "ntfy.sh";
-var PORT = 443;
-var TOPICS = { administrator: "vilicus-topic", member: "vilicus-topic-member" };
-var SENT = { administrator: "vilicus-test-sent", member: "vilicus-test-sent-member" };
-var ELSEWHERE = "";
-var THERE = "there";
-function keptTopic(owner) {
-  const kept2 = sessionStorage.getItem(TOPICS[owner]);
-  if (kept2 !== null) {
-    return kept2;
-  }
-  const topic = newTopic();
-  sessionStorage.setItem(TOPICS[owner], topic);
-  return topic;
-}
-var ConfirmDestination = class extends Confirm {
-  actionName = "administrator.change_destination";
-  understand(parameters) {
-    const hasToken = parameters instanceof Map && parameters.has("token");
-    const field = fieldsOf(parameters, ["host", "port", "topic", "language", ...hasToken ? ["token"] : []]);
-    const port = field("port");
-    if (typeof port !== "bigint") {
-      throw new RangeError("no port");
-    }
-    textOf(field("language"));
-    return { host: textOf(field("host")), port: port.toString(), topic: textOf(field("topic")), hasToken };
-  }
-  describe({ host, port, topic, hasToken }) {
-    return b2`
-      <p>${text("alerts.confirm")}</p>
-      <p>${text("alerts.host")}</p>
-      <vilicus-foreign-text .foreign=${host}></vilicus-foreign-text>
-      <p>${text("private.port.is", { port })}</p>
-      <p>${text("alerts.topic")}</p>
-      <vilicus-foreign-text .foreign=${topic}></vilicus-foreign-text>
-      ${hasToken ? b2`<p>${text("alerts.confirm.token")}</p>` : A}
-    `;
-  }
-};
-customElements.define("vilicus-confirm-destination", ConfirmDestination);
-var ConfirmOwnDestination = class extends ConfirmDestination {
-  actionName = "member.change_destination";
-};
-customElements.define("vilicus-confirm-own-destination", ConfirmOwnDestination);
-var SetupDestination = class extends Component {
-  static properties = {
-    isEnrolling: {},
-    ofMember: { attribute: false },
-    isOnAccount: { attribute: false },
-    offered: {},
-    isAgain: { attribute: false },
-    isElsewhere: { state: true },
-    isSent: { state: true },
-    asked: { state: true },
-    isNaming: { state: true },
-    server: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [controls, steps];
-  topic = "";
-  constructor() {
-    super();
-    this.isEnrolling = false;
-    this.ofMember = false;
-    this.isOnAccount = false;
-    this.isAgain = false;
-    this.isElsewhere = false;
-    this.isSent = false;
-    this.asked = null;
-    this.isNaming = false;
-    this.server = null;
-    this.error = null;
-    this.isTrying = false;
-  }
-  connectedCallback() {
-    super.connectedCallback();
-    this.topic = keptTopic(this.owner());
-    const sent = sessionStorage.getItem(SENT[this.owner()]);
-    this.isSent = sent !== null;
-    this.isElsewhere = sent === ELSEWHERE;
-  }
-  owner() {
-    return this.isEnrolling || this.ofMember ? "member" : "administrator";
-  }
-  typed(id) {
-    return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
-  }
-  /** What is typed, or that of the app. A port that is none is refused as one that there is not. */
-  place() {
-    const common = { topic: this.topic, language: language() };
-    if (this.server === "app") {
-      return { host: HOST, port: PORT, ...common };
-    }
-    if (this.server === "offered" && this.offered !== void 0) {
-      return { host: this.offered.host, port: this.offered.port, ...common, ...this.token() };
-    }
-    const host = understood(this.typed("host"));
-    const port = Number(this.typed("port") || PORT);
-    return {
-      // What is no name goes as it is typed, and the Core says so.
-      host: host.kind === "name" ? host.host : this.typed("host"),
-      port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0,
-      ...common,
-      ...this.token()
-    };
-  }
-  token() {
-    const token = this.typed("token");
-    return token === "" ? {} : { token };
-  }
-  sendTest = async (submit) => {
-    submit.preventDefault();
-    const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
-    await this.test(() => change(route, this.place(), isDestinationNext));
-  };
-  sendThere = async () => {
-    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
-  };
-  async test(send) {
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const outcome = await send();
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      if (outcome.answer.kind === "confirmed") {
-        this.asked = outcome.answer.value;
-        await this.updateComplete;
-        const step = this.renderRoot.querySelector("vilicus-confirm-own-destination, vilicus-confirm-destination");
-        await step?.focusTitle();
-      } else {
-        await this.testWent();
-      }
-      return;
-    }
-    if (isInDoubt(outcome)) {
-      this.error = "alerts.sent_in_doubt";
-      await this.testWent();
-      return;
-    }
-    this.error = alertsErrorKey(outcome);
-  }
-  testWent = async () => {
-    sessionStorage.setItem(SENT[this.owner()], this.asksWhere() ? THERE : ELSEWHERE);
-    this.asked = null;
-    this.isSent = true;
-    await this.showFrom("input");
-  };
-  startAgain = async () => {
-    sessionStorage.removeItem(SENT[this.owner()]);
-    this.asked = null;
-    this.isNaming = false;
-    this.isSent = false;
-    this.error = null;
-    this.isElsewhere = false;
-    await this.showFrom("h2");
-  };
-  chooseAnother = async () => {
-    this.error = null;
-    this.isElsewhere = true;
-    await this.showFrom("h2");
-  };
-  nameServers = () => {
-    this.isNaming = true;
-  };
-  takeOffered = () => {
-    this.server = "offered";
-  };
-  takeHome = () => {
-    this.server = "home";
-  };
-  takeOwn = () => {
-    this.server = "own";
-  };
-  takeApp = () => {
-    this.server = "app";
-  };
-  async showFrom(selector) {
-    await this.updateComplete;
-    this.renderRoot.querySelector(selector)?.focus();
-  }
-  giveReference = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
-    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      sessionStorage.removeItem(TOPICS[this.owner()]);
-      sessionStorage.removeItem(SENT[this.owner()]);
-      this.dispatchEvent(new Event("kept"));
-      return;
-    }
-    if (outcome.kind === "refused" && outcome.error.code === "push.over") {
-      await this.startAgain();
-    }
-    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
-    this.error = isInDoubt(outcome) ? inDoubt : alertsErrorKey(outcome);
-    await this.showFrom("input");
-  };
-  render() {
-    if (this.isNaming) {
-      return b2`
-        <vilicus-private-destinations></vilicus-private-destinations>
-        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
-      `;
-    }
-    if (this.asked !== null) {
-      return b2`
-        ${this.ofMember ? b2`<vilicus-confirm-own-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-own-destination>` : b2`<vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>`}
-        <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
-      `;
-    }
-    return b2`
-      ${this.isSent ? this.received() : this.asksWhere() ? this.there() : this.given()}
-      <div class="said" role="status">${this.said()}</div>
-      ${this.isSent ? this.nothingCame() : A}
-    `;
-  }
-  asksWhere() {
-    return this.isAgain && !this.isElsewhere;
-  }
-  /** The place there is, for who came back. */
-  there() {
-    return b2`
-      <h2 tabindex="-1">${text("alerts.there")}</h2>
-      <p>${text("alerts.there.explanation")}</p>
-      <button type="button" ?disabled=${this.isTrying} @click=${this.sendThere}>${text("alerts.there.send")}</button>
-      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.chooseAnother}>
-        ${text("alerts.there.other")}
-      </button>
-    `;
-  }
-  given() {
-    return b2`
-      <form @submit=${this.sendTest}>
-        <h2 tabindex="-1">${text("alerts.server")}</h2>
-        <fieldset>
-          <legend>${text("alerts.server.explanation")}</legend>
-          ${this.offered === void 0 || this.offered.host === HOST ? A : this.asAdministrator(this.offered)}
-          <label class="choice" for="home">
-            <input id="home" type="radio" name="server" ?checked=${this.server === "home"} @change=${this.takeHome} />
-            <span>${text("alerts.server.home")}</span>
-          </label>
-          <label class="choice" for="own">
-            <input id="own" type="radio" name="server" ?checked=${this.server === "own"} @change=${this.takeOwn} />
-            <span>${text("alerts.server.own")}</span>
-          </label>
-          <p class="quiet">${text("alerts.server.own.explanation")}</p>
-          <label class="choice" for="app">
-            <input id="app" type="radio" name="server" ?checked=${this.server === "app"} @change=${this.takeApp} />
-            <span>${text("alerts.server.app")}</span>
-          </label>
-          <p class="quiet">${text("alerts.server.app.explanation")}</p>
-        </fieldset>
-        ${this.server === "home" ? this.owner() === "member" ? this.namedByAdministrator() : this.home() : A}
-        ${this.server === null ? A : this.onPhone(this.server !== "app")}
-      </form>
-      ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
-    `;
-  }
-  onPhone(isOwn) {
-    return b2`
-      ${isOwn ? this.own(this.server === "offered") : A}
-      <h2>${text("alerts.app")}</h2>
-      <ol>
-        <li>${text("alerts.app.install")}</li>
-        <li>
-          ${text(isOwn ? "alerts.app.subscribe.own" : "alerts.app.subscribe")}
-          <code translate="no">${text("alerts.topic.words", { topic: this.topic })}</code>
-        </li>
-        <li>${text("alerts.app.allow")}</li>
-      </ol>
-      <p>${text("alerts.topic.secret")}</p>
-      <button ?disabled=${this.isTrying}>${text("alerts.send")}</button>
-    `;
-  }
-  /** The server that the administrator uses, which a new member need not type. */
-  asAdministrator({ host }) {
-    return b2`
-      <label class="choice" for="offered">
-        <input id="offered" type="radio" name="server" ?checked=${this.server === "offered"} @change=${this.takeOffered} />
-        <span>${text("alerts.server.offered")}</span>
-      </label>
-      <p class="quiet">${text("alerts.server.offered.explanation", { host })}</p>
-    `;
-  }
-  namedByAdministrator() {
-    return b2`<p>${text("alerts.home.by_administrator")}</p>`;
-  }
-  address() {
-    return b2`
-      <p>
-        <label for="host">${text("alerts.host")}</label>
-        <input id="host" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" />
-      </p>
-      <p>
-        <label for="port">${text("private.port")}</label>
-        <input id="port" type="text" autocomplete="off" aria-describedby="port-hint" />
-      </p>
-      <p id="port-hint" class="quiet">${text("private.port.hint")}</p>
-    `;
-  }
-  own(isKnown) {
-    return b2`
-      ${isKnown ? A : this.address()}
-      <p>
-        <label for="token">${text("alerts.token")}</label>
-        <input id="token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
-      </p>
-    `;
-  }
-  /** What comes before all else for a server at home. */
-  home() {
-    return b2`
-      <h2>${text("alerts.home")}</h2>
-      <p>${text("alerts.home.explanation")}</p>
-      <button type="button" class="other" @click=${this.nameServers}>${text("alerts.home.name")}</button>
-    `;
-  }
-  received() {
-    return b2`
-      <form @submit=${this.giveReference}>
-        <h2>${text("alerts.arrived")}</h2>
-        <p>${text("alerts.arrived.explanation")}</p>
-        <p>
-          <label for="reference">${text("alerts.reference")}</label>
-          <input id="reference" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
-        </p>
-        <button ?disabled=${this.isTrying}>${text("alerts.check")}</button>
-      </form>
-    `;
-  }
-  nothingCame() {
-    return b2`
-      <h2>${text("alerts.nothing")}</h2>
-      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
-      <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
-    `;
-  }
-  said() {
-    if (this.isTrying) {
-      return b2`<p class="quiet">${text("alerts.trying")}</p>`;
-    }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
-  }
-};
-customElements.define("vilicus-setup-destination", SetupDestination);
 
 // src/profile.ts
 var LANGUAGES2 = { fr: "enroll.language.french", en: "enroll.language.english" };
@@ -6900,7 +7083,14 @@ var OwnAccount = class extends Component {
       <p class="quiet">${text("profile.devices", { devices })}</p>
     `;
   }
-  passphrase({ unlocked_minutes }) {
+  passphrase({ unlocked_minutes, has_household }) {
+    if (!has_household) {
+      return b2`
+        <h2>${text("enroll.passphrase.field")}</h2>
+        <p>${text("profile.passphrase.not_admitted")}</p>
+        <p>${text("profile.passphrase.not_admitted.meanwhile")}</p>
+      `;
+    }
     return b2`
       <h2>${text("enroll.passphrase.field")}</h2>
       ${unlocked_minutes === void 0 ? b2`<p>${text("profile.passphrase.locked")}</p>` : b2`<p>${text("profile.passphrase")}</p>
@@ -7462,20 +7652,6 @@ function setLanguage(chosen) {
   document.documentElement.lang = chosen ?? served;
 }
 
-// src/window.ts
-var WINDOWS = [60, 240, 720, 1440];
-function windowsBeside(proposed) {
-  const all = WINDOWS.some((minutes) => minutes === proposed) ? [...WINDOWS] : [...WINDOWS, proposed];
-  return all.sort((one, other) => one - other);
-}
-function leftUntil(until, now) {
-  const minutes = Math.ceil((until - now) / 6e4);
-  return minutes > 0 ? { hours: Math.trunc(minutes / 60), minutes: minutes % 60 } : null;
-}
-function nextChange(until, now) {
-  return (until - now) % 6e4 || 6e4;
-}
-
 // src/unlock.ts
 var PASSKEY_DUE = /* @__PURE__ */ new Map([
   ["unlock.tries_used", "exhausted"],
@@ -7952,7 +8128,7 @@ var Shell = class extends Component {
   readSessionAgain() {
     return readAgain(this.gone.signal, routes.session, isSessionState);
   }
-  /** What is unlocked is over, or may be, as far as the page knows. */
+  /** What is unlocked is over, or may be, as far as the page knows. The same for an enrollment, which stays when it is not. */
   timeIsOver = () => {
     void this.lookAgain({ everything: true, records: [] });
   };
@@ -8073,7 +8249,7 @@ var Shell = class extends Component {
     this.page = "home";
     return this.showSetup(async () => administratorBack);
   };
-  /** The passkey of the first member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, and their session says what comes next. */
   memberIsHere = () => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -8288,7 +8464,7 @@ var Shell = class extends Component {
     if (this.isSilent) {
       return b2`<div role="status"></div>`;
     }
-    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil } = this.instance;
+    const { title, explanation, again, offer, proofMinutes, number, advice, unlockedUntil, overAt } = this.instance;
     return b2`
       <div role="status">
         <h1 tabindex="-1">${text(title)}</h1>
@@ -8296,9 +8472,11 @@ var Shell = class extends Component {
         ${number === void 0 ? A : b2`<p class="number">${text("setup.number.words", { number })}</p>`}
         ${unlockedUntil === void 0 ? A : b2`<p>${text("member.unlocked.until", { until: unlockedUntil })}</p>`}
         ${advice === void 0 ? A : b2`<p>${text(advice)}</p>`}
+        ${this.instance.warning === void 0 ? A : b2`<p>${text(this.instance.warning)}</p>`}
         ${proofMinutes === void 0 ? A : b2`<p class="quiet">${proofMinutes % 60 === 0 ? text("session.proof_every.hours", { hours: proofMinutes / 60 }) : text("session.proof_every", { minutes: proofMinutes })}</p>`}
         ${this.isSigning || this.isTrying || again === "by_itself" ? this.following() : A}
       </div>
+      ${overAt === void 0 ? A : b2`<vilicus-time-left .overAt=${overAt} @over=${this.timeIsOver}></vilicus-time-left>`}
       ${offer ? this.offered(offer) : A}
       ${again === "never" || again === "when_seen" ? A : b2`<button type="button" @click=${this.tryAgain}>
             ${text("action.again")}

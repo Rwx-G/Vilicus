@@ -198,6 +198,9 @@ sudo systemctl stop vilicus.target $audit
 sudo cp -p $logs/audit.db "$held/new"
 starts
 verifies "the new log" 0
+# The Core takes an entry for the end it knows only once it compared the log on that connection, which it does right
+# after its start. A stop before that, in the same second as here, leaves it with the end of before (R94).
+sleep 3
 sudo systemctl stop vilicus.target $audit
 sudo cp -p "$held/new" $logs/audit.db
 starts

@@ -2,7 +2,7 @@
 title: 'Unlock and unlock window in the web client'
 epic: 9
 story: 3
-status: draft
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-11, FR-12, AD-30, AD-54, D36, D113, UX-DR4, UJ-3, NFR-4, UJ-1, D121, D128, DC-80]
@@ -121,6 +121,29 @@ No key is on the disk but wrapped, so every start leaves everybody locked (AC6).
 - **AC8, "a backoff":** for each device of the member (D198).
 - **AC8, the texts:** they say that the wait can be up to five minutes, and not how long it is.
 - **The browser and the passphrase:** the form does not ask the browser to keep the passphrase or to fill it in. A browser may offer both all the same (T208, R206).
+
+## Results
+
+2026-12-31, on `d6ada915`, with Story 11.1 merged in:
+
+| Criterion | Result | Tests |
+|---|---|---|
+| AC1 | **Open** for the reference host. The rest passes | `the_time_of_an_unlock` (run by `ci/unlock_time.py`), `an_unlock_opens_the_files_that_are_there_and_makes_those_that_are_not`, `administrator.sh` |
+| AC2 | **Pass** | `an_unlock_makes_the_files_and_opens_them_until_its_time_is_over`, `a_window_is_over_by_whichever_clock_went_further`, `a_clock_that_jumps_back_ends_the_windows` |
+| AC3 | **Pass** | "a member locks and unlocks their data" in `setup.test.mjs`, `a_member_unlocks_after_a_restart_and_locks` |
+| AC4 | **Pass** | `a_member_who_is_unlocked_sets_another_end`, `a_member_locks_from_another_browser`, `a_lock_that_comes_as_an_unlock_is_stored_wins`, `a_lock_that_comes_as_another_end_is_stored_wins` |
+| AC5 | **Pass** | `the_pages_of_the_member_learn_of_every_change`, and the browser tests of `client.test.mjs` |
+| AC6 | **Pass** | `a_restart_locks_everybody`, `administrator.sh` with a Core that is killed |
+| AC7 | **Pass** | `administrator.sh`, and "the administrator becomes the first member too" in `setup.test.mjs` |
+| AC8 | **Pass** | `one_request_in_flight_per_member`, `a_wrong_passphrase_waits_and_the_fifth_asks_for_the_passkey`, `the_delay_goes_on_over_a_passkey`, `a_wrong_passphrase_holds_no_other_browser_back` |
+| AC9 | **Pass** | `an_unlock_keeps_the_version_it_confirmed`, `keys_that_were_put_back_open_nothing` |
+
+- **The time of an unlock (AC1):** 20 unlocks over HTTPS, with the shipped package in the Debian 13 guest of the gates: median 665 ms, shortest 588 ms, longest 773 ms. The guest is a virtual machine on a development PC that did other work at the time. On the reference host, `python3 ci/unlock_time.py` measures the same step of the Core and prints nothing of the host.
+- The 14 checks of the CI pass, with 2773 tests of the workspace, and so do the release build and 300 seconds of fuzzing of the requests of the client.
+- `run.sh` and `external.sh` of `web/browser/` pass in the four browsers, but for one test on the first run: that no page of another origin holds the client in a frame. It gave the frame it compares with 1.5 seconds, and the PC was loaded. It waits for that frame now, and the client file passed again as a whole.
+- In a guest with a TPM, nine gates of `ci/release_gates.toml` pass on the release build of `5f2db6bf`, which has the same product code: those of the setup, the start, the units, the Gateway, the secret of the host, the CLI and the stop. The others were not run for this story.
+- Under load, 100 times each without a failure: the tests of the windows that a lock, an end or a `core.db` that hangs meets, `the_pages_learn_of_files_that_do_not_open` and `what_ends_while_the_passphrase_is_looked_at_stays_ended`. A first run of the last two had failures while the disk of the test machine was full, and was repeated as a whole.
+- Each of 50 changes that break a rule of this story in the Core makes a test fail. They were tried before Story 11.1 was merged in, which left the code they change as it was. Those of the web client are still to be tried.
 
 ## Known limits
 

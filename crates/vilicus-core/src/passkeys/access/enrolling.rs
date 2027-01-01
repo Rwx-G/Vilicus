@@ -10,6 +10,9 @@
 //! the name that was typed ([`EnrollFirst`]), and only then the browser makes the passkey of the member. Root can begin it
 //! at the host instead ([`super::from_host`]).
 //!
+//! Another adult comes by the host alone, on the word of one there is ([`super::adding`]). What they do in the browser is
+//! the same. They found nothing: what is written at the end is their own, and no key of the household is.
+//!
 //! All of it is in memory until the last step. An enrollment that is left, by a page that is closed, a time that is over
 //! or a Core that stops, leaves nothing. The passphrase and the recovery secret are made into wrappers of the member's
 //! key as they come, and are gone then.
@@ -34,7 +37,9 @@
 
 use std::io;
 
-use vilicus_crypto::{MemberDek, Recovery, SecretText, ShownRecoverySecret, admit_derivation};
+use vilicus_crypto::{
+    HouseholdKey, MemberDek, Recovery, SecretText, ShownRecoverySecret, admit_derivation,
+};
 use vilicus_proto::admin::HostEnrollment;
 use vilicus_proto::client::{
     Account, DestinationNext, DestinationStep, EnrollmentStep, MemberAccount, NewMember,
@@ -48,8 +53,9 @@ use vilicus_storage::{
     EnrollmentIntentRow, KekKind, Moment, Partition, PushDestinationRow, WipedText, WrapperChange,
     WrapperCounterRow,
 };
-use vilicus_types::Language;
+use vilicus_types::{Language, UtcMillis};
 
+use super::adding::seconds;
 use super::finishing::{
     confirmed, destination_of, open_step, proof_minutes, told, told_of, told_of_destination,
 };
@@ -197,6 +203,17 @@ impl Enrolling {
             Stage::Open(open) if open.session == session => Some((one, open)),
             _ => None,
         }
+    }
+
+    /// Whether `member` made their passkey, and goes on.
+    pub(super) fn is_of(&self, member: Id) -> bool {
+        let one = self.0.as_ref();
+        one.is_some_and(|one| one.member == member && matches!(one.stage, Stage::Open(_)))
+    }
+
+    /// Forgets the enrollment if it is that of `member`.
+    pub(super) fn end_of(&mut self, member: Id) {
+        self.0.take_if(|one| one.member == member);
     }
 
     /// Whether somebody goes on who made their passkey with a token of root.
@@ -372,6 +389,34 @@ fn has_keys(data: &std::path::Path, member: Id) -> Result<bool, KeyError> {
     Ok(own.is_some())
 }
 
+/// What an account that was stored came with.
+pub(super) enum StoredNow {
+    /// The household, which it founded.
+    Founded(HouseholdKey),
+    /// No key of the household: the member was added to it.
+    Added,
+    /// It was stored before, and the answer was lost.
+    Before,
+}
+
+/// Why `intent` is not to be stored, whoever it is of, if something is against it.
+pub(super) fn told_of_unstorable(
+    tables: &CoreTables<'_>,
+    intent: &EnrollmentIntentRow,
+) -> vilicus_storage::Result<Option<ApiError>> {
+    // The server may have been taken off the list of the private ones since the test.
+    let named = tables.private_destinations()?;
+    if let Err(refused) = push::check(intent.destination(), &named) {
+        return Ok(Some(told_of_destination(refused)));
+    }
+    let is_of_another = |row: &PasskeyRow| {
+        row.credential_id == intent.passkey().credential_id
+            || row.user_handle == intent.passkey().user_handle
+    };
+    let is_known = tables.passkeys()?.iter().any(is_of_another);
+    Ok(is_known.then_some(ApiError::RegistrationRefused))
+}
+
 /// Forgets the account that was to be stored, and what `core.db` says of keys that were never written.
 fn undo(tables: &CoreTables<'_>, intent: &EnrollmentIntentRow) -> vilicus_storage::Result<()> {
     let counter = tables.wrapper_counter()?;
@@ -384,11 +429,12 @@ fn undo(tables: &CoreTables<'_>, intent: &EnrollmentIntentRow) -> vilicus_storag
 }
 
 /// Makes the account of `intent`, whose keys are written, with the entries `owed` and what the members and the
-/// administrator are told.
+/// administrator are told, `now`.
 fn make_account(
     tables: &CoreTables<'_>,
     intent: &EnrollmentIntentRow,
     owed: &[OwedEntry],
+    now: UtcMillis,
 ) -> vilicus_storage::Result<()> {
     let (member, at) = (intent.member().id, intent.member().enrolled_at);
     let is_new = tables.insert_member(intent.member())?
@@ -411,10 +457,26 @@ fn make_account(
     let count = |of: usize| u32::try_from(of).unwrap_or(u32::MAX);
     let passkeys = tables.passkeys()?;
     let devices = tables.devices()?;
+    let passkeys = count(passkeys.iter().filter(|row| row.member == member).count());
+    let devices = count(devices.iter().filter(|row| row.member == member).count());
+    let additions = tables.additions()?;
+    if let Some(addition) = additions.iter().find(|row| row.member == member) {
+        // The delay before they are admitted counts from now on, as the adults are told now (Story 9.6).
+        let registered = intent.passkey().registered_at;
+        tables.set_addition_enrolled(member, registered, tables.moment(now)?)?;
+        let added = AdultsAlert::AdultAdded {
+            member,
+            by: addition.added_by,
+            passkeys,
+            devices,
+        };
+        queue::raise(tables, &added.into(), 1, at)?;
+        return tables.remove_enrollment_intent();
+    }
     let enrolled = AdultsAlert::MemberEnrolled {
         member,
-        passkeys: count(passkeys.iter().filter(|row| row.member == member).count()),
-        devices: count(devices.iter().filter(|row| row.member == member).count()),
+        passkeys,
+        devices,
         from_host: intent.is_from_host(),
     };
     queue::raise(tables, &enrolled.into(), 1, at)?;
@@ -429,7 +491,7 @@ fn make_account(
     tables.remove_enrollment_intent()
 }
 
-fn minutes_of(window: UnlockWindowLength) -> u16 {
+pub(super) fn minutes_of(window: UnlockWindowLength) -> u16 {
     u16::try_from(window.as_duration().as_secs().div_ceil(60)).unwrap_or(u16::MAX)
 }
 
@@ -461,6 +523,7 @@ impl Access {
             language,
             unlocked_minutes: minutes.map(|minutes| u16::try_from(minutes).unwrap_or(u16::MAX)),
             window_minutes: minutes_of(proposed),
+            has_household: !known.is_waiting(member),
         })
     }
 
@@ -474,8 +537,12 @@ impl Access {
         }
         let proposed = self.proposed_window().await?;
         let (state, due) = {
+            let now = self.now();
             let mut state = self.state();
-            let Some((one, open)) = state.enrolling.open(session) else {
+            let State {
+                enrolling, adding, ..
+            } = &mut *state;
+            let Some((one, open)) = enrolling.open(session) else {
                 return Ok(None);
             };
             let told = SessionState {
@@ -485,10 +552,12 @@ impl Access {
                     language: one.language,
                     unlocked_minutes: None,
                     window_minutes: minutes_of(proposed),
+                    has_household: !adding.is_of(one.member),
                 }),
                 proof_minutes: proof_minutes(),
                 setup: None,
                 enrollment: None,
+                enrollment_seconds_left: adding.left(one.member, now).map(seconds),
                 notices: Vec::new(),
             };
             (told, open.due())
@@ -971,7 +1040,7 @@ impl Access {
                 open.destination = Some(row);
             })?;
         }
-        let founded = self.store_enrolled(by).await?;
+        let stored = self.store_enrolled(by).await?;
         let now = self.now();
         let one = {
             let mut state = self.state();
@@ -982,8 +1051,13 @@ impl Access {
             Stage::Open(open) => open.keys.dek,
             Stage::Confirmed { .. } | Stage::Passkey { .. } => None,
         });
+        let household_key = match stored {
+            StoredNow::Founded(household_key) => Some(Some(household_key)),
+            StoredNow::Added => Some(None),
+            StoredNow::Before => None,
+        };
         // A member whose keys are written and who is not unlocked now unlocks with the passphrase (Story 9.3).
-        if let Some((dek, household_key)) = dek.zip(founded)
+        if let Some((dek, household_key)) = dek.zip(household_key)
             && let Ok(length) = self.proposed_window().await
             && let unlocked = self.household().unlock(dek, household_key, length, since)
             && let Ok(Some(openings)) = unlocked.await
@@ -993,20 +1067,23 @@ impl Access {
         self.state_in(by.handle, member).await
     }
 
-    /// Stores who is enrolled in the session `by` was let into, or nothing of them. The household key is of this try
-    /// alone: `None` when an earlier one, whose answer was lost, had written the keys.
-    pub(super) async fn store_enrolled(
-        &self,
-        by: &Admitted,
-    ) -> Result<Option<vilicus_crypto::HouseholdKey>, ApiError> {
+    /// Stores who is enrolled in the session `by` was let into, or nothing of them.
+    pub(super) async fn store_enrolled(&self, by: &Admitted) -> Result<StoredNow, ApiError> {
         let unavailable = || ApiError::StorageUnavailable;
         let member = by.member;
         self.may_be_recorded().await.map_err(|failed| failed.told)?;
         if self.is_stored(member).await? {
-            return Ok(None);
+            return Ok(StoredNow::Before);
         }
+        // The time of an addition may have ended since the request was let in: it is over with what the session had then.
+        self.look_at_addition();
+        self.lasting(by)?;
         let at = self.moment().await?;
         let (intent, dek, changes) = self.whole(by, at)?;
+        if self.state().adding.is_of(member) {
+            let added = self.store_added(intent, dek, changes).await;
+            return added.map(|()| StoredNow::Added);
+        }
         let at = at.wall;
         let data = self.household().data().ok_or_else(unavailable)?.to_owned();
         let log_it = |why: &dyn std::fmt::Display| {
@@ -1042,7 +1119,7 @@ impl Access {
         });
         // What the file has decides, and not how the write says that it ended.
         if self.is_stored(member).await? {
-            Ok(founded.ok())
+            Ok(founded.map_or(StoredNow::Before, StoredNow::Founded))
         } else {
             Err(ApiError::StorageUnavailable)
         }
@@ -1085,7 +1162,7 @@ impl Access {
         read.await.map_err(|_| ApiError::StorageUnavailable)
     }
 
-    async fn is_stored(&self, member: Id) -> Result<bool, ApiError> {
+    pub(super) async fn is_stored(&self, member: Id) -> Result<bool, ApiError> {
         let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(ApiError::StorageUnavailable);
@@ -1106,17 +1183,10 @@ impl Access {
             if own.is_none_or(|own| open_step(&own).is_some()) {
                 return Ok(Err(ApiError::NotFound));
             }
-            // The server may have been taken off the list of the private ones since the test.
-            let named = tables.private_destinations()?;
-            if let Err(refused) = push::check(intent.destination(), &named) {
-                return Ok(Err(told_of_destination(refused)));
+            if let Some(refused) = told_of_unstorable(tables, &intent)? {
+                return Ok(Err(refused));
             }
-            let passkeys = tables.passkeys()?;
-            let is_apart = !passkeys.iter().any(|row| {
-                row.credential_id == intent.passkey().credential_id
-                    || row.user_handle == intent.passkey().user_handle
-            });
-            if !tables.members()?.is_empty() || !is_apart {
+            if !tables.members()?.is_empty() {
                 return Ok(Err(ApiError::RegistrationRefused));
             }
             let counter = tables.wrapper_counter()?;
@@ -1172,10 +1242,10 @@ impl Access {
                 owed.push(made.map_err(|_| ApiError::NotRecorded)?);
             }
         }
-        let kept = owed.clone();
+        let (kept, clocks) = (owed.clone(), Arc::clone(&self.0.clocks));
         let settled = core_db.passkeys(move |tables| {
             if has_keys {
-                make_account(tables, &intent, &kept)
+                make_account(tables, &intent, &kept, clocks.read().wall)
             } else {
                 undo(tables, &intent)
             }
@@ -1187,11 +1257,19 @@ impl Access {
         Ok(())
     }
 
-    /// Forgets the enrollment that was left, and locks the members whose time is over. The main loop of the Core calls it
-    /// at each of its turns.
+    /// Forgets the enrollment that was left, with what an addition that is over had, and locks the members whose time is
+    /// over. The main loop of the Core calls it at each of its turns.
     pub(crate) fn turn(&self, runtime: &tokio::runtime::Handle) {
         let now = self.now();
         self.state().forget_ended(now);
+        self.look_at_addition();
+        if self.has_ended_additions() {
+            let access = self.clone();
+            runtime.spawn(async move {
+                let _alone = access.0.step.lock().await;
+                access.forget_ended_additions().await;
+            });
+        }
         if self.household().has_windows() {
             let access = self.clone();
             runtime.spawn(async move {

@@ -4,7 +4,7 @@ import { routes } from "./api/client-api.generated.ts";
 import { change, isSessionState } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
-import { isInDoubt, passphraseErrorKey } from "./setup.ts";
+import { enrollStepErrorKey, isInDoubt } from "./setup.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -76,7 +76,7 @@ class EnrollPassphrase extends Component {
       this.dispatchEvent(new Event("kept"));
       return;
     }
-    this.error = isInDoubt(outcome) ? "enroll.in_doubt" : passphraseErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? "enroll.in_doubt" : enrollStepErrorKey(outcome);
     await this.updateComplete;
     fields[0]?.focus();
   };

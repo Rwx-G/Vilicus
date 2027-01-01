@@ -49,8 +49,11 @@ So that I get my partition back while a thief of my secret is slowed down and se
 - [x] Settled by FR-50: the member concerned cancels a pending recovery in the member web with an authenticated session.
 
 **Dependencies:**
+- Story 9.10: `CoreTables::is_suspended(member)` in the transaction that stores what lets the member in, with a test that holds it at the writer while the suspension is stored; the refusal is audited, and before the waiting period begins
 - Story 9.12 (re-enrollment flow and revocation machinery)
 - Story 4.5 (recovery secret and recovery KEK)
+- Story 9.3 (once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
+- Story 9.2 (`unchecked_member` in the row of the administrator in `core.db` names a first member whom nobody checked yet. Whatever takes a member away clears it in the same transaction, or `vilicus status` asks for the check of somebody who is gone)
 
 **References:**
 - `doc/prd.md` FR-14, FR-50, FR-56

@@ -1,8 +1,10 @@
 //! The outcome an entry states, from the closed errors of the Core: a code for each, never their text,
 //! which may name what a client sent. The compiler refuses an error that has no code here.
 
+use vilicus_module_api::WriteError;
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_types::{ClientFacingError, ErrorCode};
 
 use crate::alert::Intruder;
@@ -40,9 +42,12 @@ pub(crate) fn of_egress(reason: EgressRefusalReason) -> AuditOutcome {
 /// Of a command of the CLI that gave no result.
 pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {
-        AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-            AuditOutcome::Failed(error.code())
-        }
+        AdminRefused::CoreDbFailed
+        | AdminRefused::NoAdminCode
+        | AdminRefused::EventMalformed
+        | AdminRefused::ReplayFailed
+        | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(error.code()),
+        AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
         AdminRefused::CoreDbNotOpen
         | AdminRefused::Busy
         | AdminRefused::NotSuspended
@@ -58,18 +63,55 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::NeverHadCode
         | AdminRefused::CodeMistyped
         | AdminRefused::NoSecret
+        | AdminRefused::NoSuchMember
+        | AdminRefused::SeveralMembers
+        | AdminRefused::WrongPassphrase
+        | AdminRefused::PassphraseTooSoon
+        | AdminRefused::UnlockInFlight
+        | AdminRefused::UnlockBusy
+        | AdminRefused::LockedMeanwhile
+        | AdminRefused::WindowRefused
+        | AdminRefused::KeysRefused
         | AdminRefused::FinishNotBegun
         | AdminRefused::OtherNumber
         | AdminRefused::CheckRefused
         | AdminRefused::SomebodySignedIn
         | AdminRefused::CodeNotCopied
+        | AdminRefused::DeadLetterUnknown
+        | AdminRefused::DeadLetterLocked
+        | AdminRefused::DeadLetterNotLookedAt
+        | AdminRefused::AlreadyReplayed
+        | AdminRefused::NoConsumer
+        | AdminRefused::ConsumerNotReady
+        | AdminRefused::PublicAddress
         | AdminRefused::HasMember
         | AdminRefused::FirstUnchecked
         | AdminRefused::SetupOpen
         | AdminRefused::OtherHousehold
         | AdminRefused::NameRefused
         | AdminRefused::NoFirstMember
+        | AdminRefused::NoMember
+        | AdminRefused::AddedUnchecked
+        | AdminRefused::AdditionUnderWay
+        | AdminRefused::NoAddition
+        | AdminRefused::NotAMember
+        | AdminRefused::NotAdmitted
+        | AdminRefused::NameTaken
+        | AdminRefused::AdultLocked
+        | AdminRefused::MemberSuspended
+        | AdminRefused::LastAdult
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
+    }
+}
+
+/// Of the end of a change of where the Gateway listens. One that nobody could look at is in doubt, whatever the CLI makes
+/// of it.
+pub(crate) const fn of_exposure(end: ListenEnd, listening: Option<Listening>) -> AuditOutcome {
+    match (end, listening) {
+        (ListenEnd::Refused, _) => refused("exposure.refused_on_host"),
+        (ListenEnd::Held, Some(_)) => AuditOutcome::Done,
+        (ListenEnd::PutBack, Some(_)) => failed("exposure.put_back"),
+        (ListenEnd::InDoubt, _) | (_, None) => failed("exposure.in_doubt"),
     }
 }
 
@@ -121,15 +163,18 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::InvalidEffect => "record.invalid_effect",
         RecordError::EffectConflict => "record.effect_conflict",
         RecordError::CallIdReused => "call.id_reused",
+        RecordError::NeedsApproval => "approval.needed",
         RecordError::UnknownTopic => "event.unknown_topic",
         RecordError::ForeignTopic => "event.foreign_topic",
         RecordError::UnchangedRecord => "record.unchanged",
         RecordError::PayloadTooLong => "event.payload_too_long",
         RecordError::InvalidLink => "record.invalid_link",
         RecordError::NotInConsumer => "event.not_in_consumer",
+        RecordError::NotRead => "record.not_read",
         RecordError::UnknownQuery => "query.unknown",
         RecordError::QueryNotAllowed { .. } => "query.not_allowed",
         RecordError::Unavailable(unavailable) => return AuditOutcome::Refused(unavailable.code()),
+        RecordError::Aborted(WriteError::NotDeclared) => "tool.not_declared",
         RecordError::Aborted(_) => "module.aborted",
         RecordError::InvalidJournal => return failed("storage.invalid_journal"),
         RecordError::InvalidEvent => return failed("storage.invalid_event"),
@@ -164,9 +209,9 @@ pub(crate) fn of_unlock<T>(unlock: &Result<T, UnlockRefused>) -> AuditOutcome {
 /// Of a household key that a member did not receive at their unlock.
 pub(crate) fn of_household_key(refused: &MemberKeyRefused) -> AuditOutcome {
     match refused {
-        MemberKeyRefused::Tampering { .. } | MemberKeyRefused::NoHouseholdAccess => {
-            failed("household_key.refused")
-        }
+        MemberKeyRefused::Tampering { .. }
+        | MemberKeyRefused::NoHouseholdAccess
+        | MemberKeyRefused::HouseholdKeyNotWrapped => failed("household_key.refused"),
         _ => failed("household_key.failed"),
     }
 }

@@ -8,6 +8,8 @@ use vilicus_types::{
     PASSPHRASE_BACKOFF_MAX, UNLOCK_WINDOW_DEFAULT,
 };
 
+mod at_host;
+
 use super::enrolling::{Newcomer, PASSPHRASE, Wizard, name_and_language};
 use super::finishing::alone;
 use super::streams::{held, is_over};
@@ -17,6 +19,8 @@ use crate::execution::tests::begun;
 use crate::household::tests::openings_that_fail;
 use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
+
+mod suspending;
 
 const WRONG: &str = "quartz umbrella ninety candle";
 
@@ -117,7 +121,9 @@ impl Home {
         });
         happens();
         drop(slots);
-        self.wizard.rooms.runtime.block_on(unlocked)
+        let unlocked = self.wizard.rooms.runtime.block_on(unlocked);
+        core.records_all();
+        unlocked
     }
 
     pub(super) fn lock_in(&self, session: &SessionSecret) -> Option<u16> {

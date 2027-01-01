@@ -10,7 +10,7 @@ import type { Owner } from "./device.ts";
 import "./foreign.ts";
 import { language } from "./language.ts";
 import "./private-destinations.ts";
-import { alertsErrorKey, isInDoubt, newTopic, understood } from "./setup.ts";
+import { alertsErrorKey, enrollStepErrorKey, type Failure, isInDoubt, newTopic, understood } from "./setup.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -36,6 +36,15 @@ function keptTopic(owner: Owner): string {
   const topic = newTopic();
   sessionStorage.setItem(TOPICS[owner], topic);
   return topic;
+}
+
+/**
+ * Forgets the topic of `owner` and the test that went there. Whoever begins an enrollment may not be the one who stopped
+ * here before, whose phone has that topic.
+ */
+export function forgetTest(owner: Owner): void {
+  sessionStorage.removeItem(TOPICS[owner]);
+  sessionStorage.removeItem(SENT[owner]);
 }
 
 /** Where the alerts would go, as the Core has it. */
@@ -221,7 +230,11 @@ class SetupDestination extends Component {
       await this.testWent();
       return;
     }
-    this.error = alertsErrorKey(outcome);
+    this.error = this.errorKey(outcome);
+  }
+
+  private errorKey(outcome: Failure): TextKey {
+    return this.isEnrolling ? enrollStepErrorKey(outcome) : alertsErrorKey(outcome);
   }
 
   private readonly testWent = async (): Promise<void> => {
@@ -283,8 +296,7 @@ class SetupDestination extends Component {
     const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
-      sessionStorage.removeItem(TOPICS[this.owner()]);
-      sessionStorage.removeItem(SENT[this.owner()]);
+      forgetTest(this.owner());
       this.dispatchEvent(new Event("kept"));
       return;
     }
@@ -292,7 +304,7 @@ class SetupDestination extends Component {
       await this.startAgain();
     }
     const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
-    this.error = isInDoubt(outcome) ? inDoubt : alertsErrorKey(outcome);
+    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
     await this.showFrom("input");
   };
 

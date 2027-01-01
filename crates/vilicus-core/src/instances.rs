@@ -24,9 +24,10 @@ use vilicus_types::Id;
 
 use crate::log;
 use crate::sockets::{
-    Change, Changed, Limits, PeerGreeting, PeerUnit, Running, SocketError, Sockets, Tools,
-    UnitCgroups, UnitsHelper,
+    Change, Changed, Limits, PeerUnit, Running, SocketError, Sockets, Tools, UnitCgroups,
+    UnitsHelper,
 };
+use crate::tokens::Tokens;
 
 /// Longest name of an instance, which the units helper refuses beyond: systemd runs each under a user named
 /// after it.
@@ -118,7 +119,8 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Ai(AiProcess),
-    Plugin,
+    /// By the id that what it writes has as its source.
+    Plugin(Id),
 }
 
 impl Instance {
@@ -133,9 +135,9 @@ impl Instance {
         Self::named(AI, &process.name(), Kind::Ai(process))
     }
 
-    /// The plugin `name`, `vilicus-plugin@<name>.service`; `None` for a name the units helper refuses.
-    pub fn plugin(name: &str) -> Option<Self> {
-        Self::named(PLUGIN, name, Kind::Plugin)
+    /// The plugin `name`, `vilicus-plugin@<name>.service`, whose id is `id`; `None` for a name the units helper refuses.
+    pub fn plugin(name: &str, id: Id) -> Option<Self> {
+        Self::named(PLUGIN, name, Kind::Plugin(id))
     }
 
     fn named(template: &str, name: &str, kind: Kind) -> Option<Self> {
@@ -148,6 +150,22 @@ impl Instance {
     /// Its unit.
     pub fn unit(&self) -> &PeerUnit {
         &self.unit
+    }
+
+    /// The AI process it is; `None` for a plugin.
+    pub fn process(&self) -> Option<&AiProcess> {
+        match &self.kind {
+            Kind::Ai(process) => Some(process),
+            Kind::Plugin(_) => None,
+        }
+    }
+
+    /// The id of the plugin it is; `None` for an AI process.
+    pub fn plugin_id(&self) -> Option<Id> {
+        match self.kind {
+            Kind::Ai(_) => None,
+            Kind::Plugin(id) => Some(id),
+        }
     }
 }
 
@@ -285,6 +303,7 @@ struct Changes<T> {
     sockets: Arc<Sockets>,
     helper: Arc<UnitsHelper>,
     tools: Arc<T>,
+    tokens: Tokens,
     /// The instances that are served. Locked for as long as a change lasts.
     served: Mutex<HashMap<PeerUnit, Served>>,
     bounds: Bounds,
@@ -300,15 +319,22 @@ struct Served {
 }
 
 impl<T: Tools> Instances<T> {
-    /// With the sockets of the Core, the units helper of the host, and the tools of the AI processes.
-    pub fn new(sockets: Arc<Sockets>, helper: Arc<UnitsHelper>, tools: Arc<T>) -> Self {
-        Self::within(sockets, helper, tools, Bounds::CORE)
+    /// With the sockets of the Core, the units helper of the host, the tools of the instances, and the tokens they
+    /// call them with.
+    pub fn new(
+        sockets: Arc<Sockets>,
+        helper: Arc<UnitsHelper>,
+        tools: Arc<T>,
+        tokens: Tokens,
+    ) -> Self {
+        Self::within(sockets, helper, tools, tokens, Bounds::CORE)
     }
 
     fn within(
         sockets: Arc<Sockets>,
         helper: Arc<UnitsHelper>,
         tools: Arc<T>,
+        tokens: Tokens,
         bounds: Bounds,
     ) -> Self {
         let runtime = sockets.runtime().clone();
@@ -316,6 +342,7 @@ impl<T: Tools> Instances<T> {
             sockets,
             helper,
             tools,
+            tokens,
             served: Mutex::default(),
             bounds,
         });
@@ -493,17 +520,10 @@ impl<T: Tools> Changes<T> {
     }
 
     fn listen(&self, instance: &Instance) -> Result<(), SocketError> {
-        let unit = instance.unit.clone();
         let cgroups = Arc::clone(&self.helper) as Arc<dyn UnitCgroups>;
-        match &instance.kind {
-            Kind::Ai(process) => {
-                self.sockets
-                    .listen_ai(unit, process.clone(), cgroups, Arc::clone(&self.tools))
-            }
-            Kind::Plugin => self
-                .sockets
-                .listen_peer(unit, cgroups, Arc::new(PeerGreeting)),
-        }
+        let (tools, tokens) = (Arc::clone(&self.tools), self.tokens.clone());
+        self.sockets
+            .listen_instance(instance.clone(), cgroups, tools, tokens)
     }
 
     async fn ask(&self, change: Change, unit: &PeerUnit) -> Changed {

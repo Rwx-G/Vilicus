@@ -48,6 +48,7 @@ pub(crate) fn new_passkey(prompt: RegistrationPrompt, device: Id) -> NewPasskey 
         algorithms: passkey_algorithms(),
         device,
         name: None,
+        seconds_left: None,
         timeout_seconds: u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX),
     }
 }

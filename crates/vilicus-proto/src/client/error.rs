@@ -224,6 +224,8 @@ client_errors! {
         CheckOfMember: "check.of_member", NotRetryable;
         /// The passkey is that of the administrator, and its counter did not go up: there may be a copy of it.
         CheckPasskeyCopied: "check.passkey_copied", NotRetryable;
+        /// Nobody admitted the member to the household yet, so their keys cannot be written. Nothing changed.
+        NotAdmitted: "passphrase.not_admitted", NotRetryable;
         /// The disk has no room for the files of the member under another key. Nothing changed.
         NoRoomForKeys: "passphrase.no_room", NotRetryable;
         /// The registration is over, or was ended before.

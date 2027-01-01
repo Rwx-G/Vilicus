@@ -13,12 +13,13 @@ use crate::execution::threads::tests::Joined;
 use crate::passkeys::access::tests::Core;
 use crate::record::tests::noon;
 use crate::record::tests_call::{ella, noe};
+use crate::testing::key_of;
 
 /// The execution model of a Core with two modules.
 pub(crate) struct Rooms {
     pub(crate) execution: Arc<Execution>,
     pub(crate) runtime: Runtime,
-    _writer: Writer,
+    pub(crate) writer: Writer,
     _threads: Joined,
 }
 
@@ -42,7 +43,7 @@ impl Rooms {
             _threads: Joined::of(&execution.threads_for_tests()),
             execution: Arc::new(execution),
             runtime,
-            _writer: writer,
+            writer,
         }
     }
 
@@ -68,30 +69,28 @@ fn length(time: Duration) -> UnlockWindowLength {
     UnlockWindowLength::new(time).expect("in bounds")
 }
 
-/// The household key, as an unlock has it from what is stored.
-fn key_of(founded: &FoundedHousehold, key_pairs: &MemberKeyPairs, dek: &MemberDek) -> HouseholdKey {
-    let opened = key_pairs.member_key();
-    let opened = opened.open_household_key(&founded.wrapped, &founded.permanent_mac);
-    let confirmed = opened
-        .expect("opened")
-        .confirm_commitment(dek, &founded.commitment);
-    confirmed.expect("confirmed")
-}
-
 /// A household of two, whose keys are at hand.
-struct Home {
+pub(crate) struct Home {
     /// Dropped before the Core, which waits for the thread of the `core.db` that this has.
-    household: Household,
-    core: Core,
+    pub(crate) household: Household,
+    pub(crate) core: Core,
     key_pairs: MemberKeyPairs,
-    dek: Arc<MemberDek>,
+    pub(crate) dek: Arc<MemberDek>,
     founded: FoundedHousehold,
     /// Dropped last: tasks of the Core keep its threads.
-    rooms: Rooms,
+    pub(crate) rooms: Rooms,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.core.records_all();
+        }
+    }
 }
 
 impl Home {
-    fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let rooms = Rooms::new();
         let core = Core::pending(&format!("household-{label}"));
         let household = core.access.household().clone();
@@ -125,21 +124,32 @@ impl Home {
         time: Duration,
         asked: Asked,
     ) -> Result<Option<Openings>, StaysLocked> {
-        let unlocked = self
-            .household
-            .unlock(Arc::clone(dek), self.key(), length(time), asked);
+        let unlocked =
+            self.household
+                .unlock(Arc::clone(dek), Some(self.key()), length(time), asked);
         self.core.wait(unlocked)
     }
 
+    /// Unlocks the member of `dek`, whom nobody admitted to the household, until the files serve.
+    pub(crate) fn unlock_alone(&self, dek: &Arc<MemberDek>, time: Duration) {
+        let asked = self.household.asked(dek.member());
+        let unlocked = self
+            .household
+            .unlock(Arc::clone(dek), None, length(time), asked);
+        if let Some(openings) = self.core.wait(unlocked).expect("unlocked") {
+            assert!(self.core.wait(self.household.open(openings)));
+        }
+    }
+
     /// The unlock, until the files serve.
-    fn unlock(&self, dek: &Arc<MemberDek>, time: Duration) {
+    pub(crate) fn unlock(&self, dek: &Arc<MemberDek>, time: Duration) {
         if let Some(openings) = self.begin(dek, time).expect("unlocked") {
             assert!(self.core.wait(self.household.open(openings)));
         }
     }
 
     /// Locks `member`, as they ask.
-    fn lock(&self, member: Id) -> bool {
+    pub(crate) fn lock(&self, member: Id) -> bool {
         let closing = self.household.begin_to_lock(member);
         let is_locked = closing.is_some();
         if let Some(closing) = closing {
@@ -269,6 +279,31 @@ fn the_household_closes_after_the_last_member() {
     assert!(home.lock(noe()));
     assert_eq!(home.rooms.are_open(noe()), [false, false]);
     assert_eq!(home.entries(noe(), 2), ["member.lock", "member.unlock"]);
+}
+
+/// Story 9.5: a member whom no adult admitted has their own partition, and neither opens that of the household nor keeps
+/// it open, whoever else is unlocked.
+#[test]
+fn a_member_without_the_household_key_opens_their_own_partition_alone() {
+    let home = Home::new("alone");
+    let of_noe = Arc::new(MemberDek::generate(noe(), 1).expect("a key"));
+    home.unlock_alone(&of_noe, 60 * MINUTE);
+    assert_eq!(home.rooms.are_open(noe()), [false, true]);
+    let of_household = |data: &Path| {
+        let files = std::fs::read_dir(data).expect("read");
+        let mut names = files.map(|file| file.expect("read").file_name());
+        names.any(|name| name.to_string_lossy().ends_with(".household.db"))
+    };
+    assert!(!of_household(&home.core.data), "none was made");
+
+    home.unlock(&home.dek, 60 * MINUTE);
+    assert_eq!(home.rooms.are_open(ella()), [true, true]);
+    // Another end to the window gives nothing more.
+    home.unlock(&of_noe, 61 * MINUTE);
+    assert!(home.lock(ella()));
+    assert_eq!(home.rooms.are_open(noe()), [false, true]);
+    assert!(home.lock(noe()));
+    assert_eq!(home.rooms.are_open(noe()), [false, false]);
 }
 
 /// Nothing is open when the files cannot be made, and nobody unlocked.
@@ -451,9 +486,9 @@ pub(crate) async fn openings_that_fail(household: &Household, member: Id) -> Ope
     let founded = FoundedHousehold::create(1, &key_pairs, &dek, noon()).expect("founded");
     let key = key_of(&founded, &key_pairs, &dek);
     let asked = household.asked(member);
-    let unlocked = household.unlock(dek, key, length(UNLOCK_WINDOW_DEFAULT), asked);
+    let unlocked = household.unlock(dek, Some(key), length(UNLOCK_WINDOW_DEFAULT), asked);
     let mut openings = unlocked.await.expect("unlocked").expect("to open");
-    openings.own.clone_from(&openings.household);
+    openings.own = openings.household.clone().expect("with the household");
     openings
 }
 
@@ -464,7 +499,7 @@ fn the_household_closes_when_the_member_s_own_files_do_not_open() {
     let openings = home.begin(&home.dek, UNLOCK_WINDOW_DEFAULT);
     let mut openings = openings.expect("unlocked").expect("to open");
     // Files of another partition: this one refuses them, and that of the household is open by then.
-    openings.own.clone_from(&openings.household);
+    openings.own = openings.household.clone().expect("with the household");
     assert!(!home.core.wait(home.household.open(openings)));
     assert_eq!(home.household.left(ella()), None);
     assert_eq!(home.rooms.are_open(ella()), [false, false]);
@@ -482,7 +517,9 @@ fn a_lock_that_comes_as_another_end_is_stored_wins() {
     let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
     let asked = home.household.asked(ella());
     let extended = begun(&home.rooms.runtime, async move {
-        household.unlock(dek, key, length(60 * MINUTE), asked).await
+        household
+            .unlock(dek, Some(key), length(60 * MINUTE), asked)
+            .await
     });
     let closing = home.household.begin_to_lock(ella()).expect("unlocked");
     drop(held);
@@ -512,7 +549,9 @@ fn a_window_that_ends_as_another_end_is_stored_stays_ended() {
     let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
     let asked = home.household.asked(ella());
     let extended = begun(&home.rooms.runtime, async move {
-        household.unlock(dek, key, length(60 * MINUTE), asked).await
+        household
+            .unlock(dek, Some(key), length(60 * MINUTE), asked)
+            .await
     });
     home.core.clocks.pass(MINUTE);
     drop(held);
@@ -532,7 +571,9 @@ fn a_lock_that_comes_as_an_unlock_is_stored_wins() {
     let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
     let asked = home.household.asked(ella());
     let unlocked = begun(&home.rooms.runtime, async move {
-        household.unlock(dek, key, length(60 * MINUTE), asked).await
+        household
+            .unlock(dek, Some(key), length(60 * MINUTE), asked)
+            .await
     });
     assert!(home.household.begin_to_lock(ella()).is_none());
     drop(held);
@@ -545,6 +586,32 @@ fn a_lock_that_comes_as_an_unlock_is_stored_wins() {
     // The next one is not held back.
     home.unlock(&home.dek, MINUTE);
     assert_eq!(home.rooms.are_open(ella()), [true, true]);
+}
+
+/// D208: a browser and the host that have the key at once begin one window. The second finds it, and sets its end alone.
+#[test]
+fn two_unlocks_at_once_begin_one_window() {
+    let home = Home::new("two-at-once");
+    let held = home.core.core_db.get().expect("open").hold();
+    let asked = home.household.asked(ella());
+    let [first, second] = [(); 2].map(|()| {
+        let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
+        begun(&home.rooms.runtime, async move {
+            household
+                .unlock(dek, Some(key), length(60 * MINUTE), asked)
+                .await
+        })
+    });
+    drop(held);
+    let first = home.rooms.runtime.block_on(first).expect("unlocked");
+    let second = home.rooms.runtime.block_on(second).expect("unlocked");
+    assert!(second.is_none(), "a second window");
+    let openings = first.expect("the files of the window");
+    assert!(home.core.wait(home.household.open(openings)));
+    assert_eq!(home.stored(), [(ella(), false)]);
+    assert!(home.lock(ella()));
+    assert_eq!(home.stored(), []);
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
 }
 
 /// What was asked for before a lock, or before the window ended, opens nothing: the passphrase was looked at meanwhile.
@@ -654,6 +721,27 @@ fn an_unlock_from_during_a_change_opens_nothing_after_it() {
     assert_eq!(home.rooms.are_open(ella()), [true, true]);
 }
 
+/// Story 9.5: whoever has no key of the household has files of their own, whose copies take their place as well.
+#[test]
+fn copies_take_their_place_without_the_key_of_the_household() {
+    let home = Home::new("rekeying-alone");
+    home.unlock_alone(&home.dek, 60 * MINUTE);
+    let begun = home
+        .household
+        .begin_to_rekey(ella(), home.household.asked(ella()));
+    let (closing, mut rekeying) = begun.expect("unlocked");
+    let done = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(home.core.wait(done));
+    let next = Arc::new(MemberDek::generate(ella(), 2).expect("a key"));
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    // The Core ended before the exchange.
+    drop(rekeying);
+    home.unlock_alone(&next, MINUTE);
+    assert!(!home.core.data.join(format!("{}.rekeyed", ella())).exists());
+    assert_eq!(home.rooms.are_open(ella()), [false, true]);
+}
+
 /// An unlock that waited for another one looks once more as its turn comes.
 #[test]
 fn an_unlock_that_waited_leaves_the_copies_alone() {
@@ -667,10 +755,11 @@ fn an_unlock_that_waited_leaves_the_copies_alone() {
     let held = home.core.wait(Arc::clone(&making).lock_owned());
     let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
     let asked = household.asked(ella());
-    let waits = home
-        .core
-        .runtime
-        .spawn(async move { household.unlock(dek, key, length(MINUTE), asked).await });
+    let waits = home.core.runtime.spawn(async move {
+        household
+            .unlock(dek, Some(key), length(MINUTE), asked)
+            .await
+    });
     let deadline = std::time::Instant::now() + LONG;
     // The household has one, and so have this test, what it holds, and who waits.
     while Arc::strong_count(&making) < 4 {

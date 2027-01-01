@@ -42,8 +42,8 @@ of_core() { sudo -u vilicus-core -g vilicus-core "$@" 2>/dev/null; }
 
 # --- AC1: started by the Core
 sudo mkdir -p $gate
-# `stop` lies outside what the Core sees of /run.
-override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --instances $gate/stop double" BindReadOnlyPaths=$gate
+# Both files lie outside what the Core sees of /run.
+override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --instances $gate/unlock $gate/stop double" BindReadOnlyPaths=$gate
 override $ai ExecStart= "ExecStart=$opt/vilicus-double-ai stay $peers/core.sock"
 sudo systemctl start vilicus.target
 wait_for "the Core started the plugin" said $core "^vilicus core: $plugin: started\$"
@@ -59,16 +59,31 @@ is "the modes" "$(cd / && sudo stat -c '%a %U %G' $peers $peers/$plugin $peers/$
 # --- AC2 and AC5
 wait_for "the plugin is served" said $plugin '^served$'
 echo "ok: the plugin is greeted and served"
+# Story 10.3: nothing is done for a member who is locked, and both go on once they are unlocked.
+wait_for "the plugin is refused before the unlock" said $plugin '^before the unlock: module_unavailable$'
+wait_for "and so is the AI process" said $ai '^before the unlock: "module_unavailable"$'
+sudo touch $gate/unlock
 wait_for "the AI process is served" said $ai '^served$'
 # The numbers are those the protocol gives.
 is "what the AI process is answered" "$(journal_of $ai | sed -n '/^discover: /,/^an unknown method: /p')" 'discover: "2026-07-28"
 another version: -32022
-tools: "repeat"
-call: "milk"
+tools: "reference.list_items"
+call: []
+another tool: "scope.action"
+no tool: -32602
 an unknown argument: -32602
 an argument twice: -32602
 an unknown parameter: -32602
 an unknown method: -32601'
+# Story 10.2: each is given a token as it connects, and nothing is done without it.
+is "the tokens of the AI process" "$(journal_of $ai | sed -n '/^a token: /p; /^without a token: /p; /^another token: /p')" \
+  'a token: 32 digits
+without a token: "token.missing"
+another token: "token.unknown"'
+wait_for "the plugin calls a tool" said $plugin '^call: {"more":false,"read":\[\],"records":\[\]}$'
+wait_for "and none its token is not for" said $plugin '^another tool: scope.action$'
+wait_for "nor one there is not" said $plugin '^no tool: call.invalid$'
+wait_for "and none without its token" said $plugin '^without a token: token.missing$'
 group=$(systemctl show --property=ControlGroup --value $plugin)
 is "the plugin is in the slice" "$group" "/vilicus.slice/$slice/$plugin"
 is "the AI process is in the slice" "$(systemctl show --property=ControlGroup --value $ai)" "/vilicus.slice/$slice/$ai"

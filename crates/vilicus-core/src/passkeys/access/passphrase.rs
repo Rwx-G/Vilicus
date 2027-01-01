@@ -41,6 +41,11 @@
 //! With another passphrase alone the sessions, the window and the delays of the member stay as they are: it was shown that it
 //! is them, and nothing says that anybody else is there. With other keys every other session ends, and they unlock
 //! again. The former recovery secret opens nothing then.
+//!
+//! # Who cannot
+//!
+//! Whoever was added and is not admitted to the household yet. `wrappers.db` is sealed under a key that is derived from the
+//! one of the household (D155), which they have not ([`Access::may_write_keys`]).
 
 use std::collections::HashMap;
 
@@ -273,6 +278,7 @@ impl Access {
         if !is_member {
             return Err(ApiError::NotFound);
         }
+        self.may_write_keys(member).await?;
         if !since.is_unlocked() {
             return Err(ApiError::OwnDataLocked);
         }
@@ -305,6 +311,13 @@ impl Access {
                 Ok(PassphraseNext::Confirmed(prompt))
             }
         }
+    }
+
+    /// Refuses whatever a member asks for that writes `wrappers.db`, when they have no key to seal it with. It is asked
+    /// before a try of their passphrase is spent, and before anything is stored.
+    async fn may_write_keys(&self, member: Id) -> Result<(), ApiError> {
+        let is_waiting = self.known().await?.is_waiting(member);
+        (!is_waiting).then_some(()).ok_or(ApiError::NotAdmitted)
     }
 
     /// Keeps `prepared` until it is confirmed, unless its session ended or the member was locked meanwhile.
@@ -353,6 +366,7 @@ impl Access {
         let (wrappers, opened, _in_flight) = self.open_with_a_try(by, current).await?;
         let former = opened.row().clone();
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
+        let household_key = household_key.ok_or_else(|| Failed::new(ApiError::NotAdmitted))?;
         let dek = Arc::new(dek);
         let set_key = household_key.wrapper_set_key().map_err(|_| unavailable())?;
         let set_key = Arc::new(set_key);
@@ -434,6 +448,7 @@ impl Access {
         by: &Admitted,
         typed: &RetypedGroups,
     ) -> Result<StepUpPrompt, ApiError> {
+        self.may_write_keys(by.member).await?;
         let (wrapper, typed) = self.take_paper(by, typed)?;
         if let Some((dek, secret, previous)) = typed {
             // From here on the secret is over, and what fails has the member begin again.
@@ -518,8 +533,10 @@ impl Access {
             state.changing.take(member, by, &asked.wrapper.0)
         };
         let prepared = prepared.ok_or(ApiError::RegistrationExpired)?;
-        // No unlock with a passphrase begins until this is over, and so gets an answer that says why.
-        let in_flight = self.0.unlocks.begin_recovery(member);
+        self.may_write_keys(member).await?;
+        // No unlock with a passphrase begins until this is over, in a browser or at the host, and so gets an answer that
+        // says why.
+        let in_flight = self.0.unlocks.begin_change(member);
         let _in_flight = in_flight.ok_or(ApiError::UnlockInFlight)?;
         if !self.household().is_as_asked(member, prepared.since) {
             return Err(ApiError::LockedMeanwhile);
@@ -567,7 +584,7 @@ impl Access {
             Ok(None) => drop(rekeying),
         }
         if matches!(is_made, Ok(Some(true) | None)) {
-            self.end_other_sessions(member, by);
+            self.end_sessions(member, Some(by));
         }
         self.account_changed(member);
         made_or_not(is_made?)
@@ -601,13 +618,18 @@ impl Access {
             let are_copied = rekeying.are_copied().await;
             are_copied.map_err(|_| ApiError::StorageUnavailable)?;
         }
-        let stored = core_db.passkeys(move |tables| tables.insert_passphrase_intent(&intent));
-        let is_alone = stored.await.map_err(|_| ApiError::StorageUnavailable)?;
+        let stored = core_db.passkeys(move |tables| {
+            if tables.is_suspended(intent.member)? {
+                return Ok(Err(ApiError::SessionEnded));
+            }
+            tables.insert_passphrase_intent(&intent).map(Ok)
+        });
+        let is_alone = stored.await.map_err(|_| ApiError::StorageUnavailable)??;
         if !is_alone {
             // One that cannot be settled now.
             return Err(ApiError::StorageUnavailable);
         }
-        let written = self.write_wrappers(core_db, intent, set_key, changes);
+        let written = self.write_change(core_db, intent, set_key, changes);
         if let Err(why) = written.await {
             log::line(format_args!(
                 "wrappers.db takes no other passphrase of member {}: {why}",
@@ -620,7 +642,7 @@ impl Access {
 
     /// One write of `wrappers.db`, with its counter in `core.db`. What it gives says nothing of whether it was written:
     /// the file does.
-    async fn write_wrappers(
+    async fn write_change(
         &self,
         core_db: &CoreDb,
         intent: PassphraseIntentRow,

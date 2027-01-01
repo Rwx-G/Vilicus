@@ -11,6 +11,9 @@ use super::*;
 use crate::alert::AccountChange;
 use crate::execution::tests::{call as call_of, gate};
 use crate::keys::Wrappers;
+use crate::keys::tests::secret_text;
+use crate::passkeys::access::unlocking::NotUnlocked;
+use crate::unlock::FirstFactor;
 
 const NEXT: &str = "walnut harbor eleven feather";
 const HOUR: u16 = 60;
@@ -58,6 +61,12 @@ impl Home {
     fn asks_for_other_keys(&self) -> StepUpPrompt {
         let shown = self.asks_with_keys();
         self.writes_down(&copied(&shown)).expect("kept")
+    }
+
+    fn unlock_at_host(&self, passphrase: &str) -> Result<(), NotUnlocked> {
+        let (core, typed) = (self.core(), secret_text(passphrase));
+        let unlocked = core.access.unlock_at_host(self.ella.member, typed, HOUR);
+        core.wait(unlocked).map(drop)
     }
 
     /// Confirms `prompt`, and does `meanwhile` once the copies of the files are made and nothing is written yet.
@@ -211,6 +220,8 @@ fn a_member_who_fears_an_exposure_has_other_keys() {
     home.unlock(PASSPHRASE, HOUR).expect("unlocked");
     home.wizard.has_partitions(member, true);
     let (before, writes) = home.wrappers();
+    let tokens = home.core().access.tokens().clone();
+    let _acting = acting_for(&tokens, member);
     let shown = home.asks_with_keys();
     let refused = home.writes_down(&misread(&shown)).map(drop);
     assert_eq!(refused, Err(ApiError::SecretNotCopied));
@@ -232,6 +243,7 @@ fn a_member_who_fears_an_exposure_has_other_keys() {
     home.wizard.has_partitions(member, false);
     let ended = home.core().session(&elsewhere).map(drop);
     assert_eq!(ended, Err(ApiError::SessionEnded));
+    assert_eq!(tokens.revoke_all_of(member), 0);
     assert_eq!(home.changes_told(), [AccountChange::PassphraseAndKeys]);
     assert!(!home.opens(PASSPHRASE));
     // The household key is received with the next key, so the commitment is of it.
@@ -471,12 +483,59 @@ fn nobody_unlocks_while_the_keys_change() {
     let changed = home.confirms_while(&prompt, || {
         let beside = home.unlock(PASSPHRASE, HOUR);
         assert_eq!(beside, Err(ApiError::UnlockInFlight));
+        assert_eq!(
+            home.unlock_at_host(PASSPHRASE),
+            Err(ApiError::UnlockInFlight.into())
+        );
         assert!(home.copies().join(home.tasks().file_name()).exists());
     });
     changed.expect("changed");
     assert!(!home.opens(PASSPHRASE));
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(home.ella.member, true);
+}
+
+/// An unlock at the host that came first has the keys wait for another try: neither side is held up by half a mark.
+#[test]
+fn the_keys_do_not_change_while_the_host_unlocks() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-host-first");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    let before = home.wrappers();
+    let prompt = home.asks_plainly();
+    let gate = &home.core().access.0.unlocks;
+    let member = home.ella.member;
+    let now = std::time::Instant::now();
+    let at_host = gate.begin(member, Some(FirstFactor::at_host(member)), now);
+    let at_host = at_host.expect("begun");
+    home.confirms(&prompt).expect_err("the host unlocks");
+    assert_eq!(home.wrappers(), before);
+    drop(at_host);
+    assert!(!gate.is_in_flight_for_tests(member));
+    home.confirms(&home.asks_plainly()).expect("changed");
+    assert!(home.opens(NEXT));
+}
+
+/// D208: a suspension that is stored while the files are copied has nothing written after it.
+#[test]
+fn a_suspension_in_the_middle_keeps_the_keys() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-suspended");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let before = home.wrappers();
+    let prompt = home.asks_for_other_keys();
+    let changed = home.confirms_while(&prompt, || {
+        let (core, member) = (home.core(), home.ella.member);
+        let core_db = core.core_db.get().expect("open");
+        let now = core.clocks.read().wall;
+        let suspended = core_db.passkeys(move |tables| tables.suspend_member(member, now));
+        assert!(core.wait(suspended).expect("stored"));
+    });
+    changed.expect_err("suspended");
+    assert_eq!(home.wrappers(), before);
+    assert_eq!((home.intents(), home.changes_told()), (0, vec![]));
+    assert!(!home.copies().exists());
 }
 
 /// The key of the files is given up only while each has its copy, and is as it was copied.

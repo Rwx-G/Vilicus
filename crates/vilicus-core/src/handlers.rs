@@ -42,10 +42,11 @@
 use core::fmt;
 
 use vilicus_module_api::{
-    BindingError, Consumer, Event, ModuleCode, ModuleDeclaration, Records, ToolCall, UndoCall,
-    Value, WriteError,
+    BindingError, Consumer, Event, Found, ModuleCode, ModuleDeclaration, ReadRecord, Records, Tool,
+    ToolCall, UndoCall, Value, WriteError, Written,
 };
 use vilicus_storage::{Handle, Write};
+use vilicus_types::{Id, Rev, Tier};
 
 use crate::boundary::{Boundary, HandlerError};
 use crate::bus::ConsumerCode;
@@ -110,6 +111,99 @@ impl fmt::Display for HandlersError {
 }
 
 impl std::error::Error for HandlersError {}
+
+/// The records of a call of `tool`, held to what it declares: its tier decided what the call was asked for
+/// ([`crate::pipeline`]), so a read changes nothing, and a tool without an outbound effect asks for none. Only a read
+/// gives records: a write that is asked again is answered from the journal, which has nothing of what it read.
+struct Declared<'a> {
+    tool: &'static Tool,
+    records: &'a mut dyn Records,
+    is_broken: bool,
+}
+
+impl Declared<'_> {
+    fn held(&mut self, is_declared: bool) -> Result<&mut dyn Records, WriteError> {
+        if !is_declared {
+            self.is_broken = true;
+            return Err(WriteError::NotDeclared);
+        }
+        Ok(self.records)
+    }
+
+    fn writing(&mut self) -> Result<&mut dyn Records, WriteError> {
+        self.held(!self.is_read())
+    }
+
+    fn is_read(&self) -> bool {
+        matches!(self.tool.tier, Tier::Read)
+    }
+}
+
+impl Records for Declared<'_> {
+    fn insert(
+        &mut self,
+        table: &str,
+        fields: &[(&str, Value)],
+        inputs: &[Id],
+    ) -> Result<Written, WriteError> {
+        self.writing()?.insert(table, fields, inputs)
+    }
+
+    fn update(
+        &mut self,
+        table: &str,
+        id: Id,
+        expected: Rev,
+        fields: &[(&str, Value)],
+        inputs: &[Id],
+    ) -> Result<Written, WriteError> {
+        self.writing()?.update(table, id, expected, fields, inputs)
+    }
+
+    fn delete(&mut self, table: &str, id: Id) -> Result<(), WriteError> {
+        self.writing()?.delete(table, id)
+    }
+
+    fn request_effect(
+        &mut self,
+        effect: &str,
+        idempotency_key: &[u8],
+        payload: &[u8],
+    ) -> Result<Id, WriteError> {
+        self.held(self.tool.network_effect)?
+            .request_effect(effect, idempotency_key, payload)
+    }
+
+    fn emit(&mut self, topic: &str, record: Id, payload: &[u8]) -> Result<Id, WriteError> {
+        self.writing()?.emit(topic, record, payload)
+    }
+
+    fn request_link(
+        &mut self,
+        record: Id,
+        target_module: &str,
+        target: Id,
+    ) -> Result<Id, WriteError> {
+        self.writing()?.request_link(record, target_module, target)
+    }
+
+    fn read(&mut self, module: &str, query: &str, id: Id) -> Result<ReadRecord, WriteError> {
+        self.records.read(module, query, id)
+    }
+
+    fn find(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, WriteError> {
+        self.records.find(table, matching, after)
+    }
+
+    fn give(&mut self, record: Id) -> Result<(), WriteError> {
+        self.held(self.is_read())?.give(record)
+    }
+}
 
 impl Handlers {
     /// The handler table of `registry`'s modules from `code`: each code binds to the declaration
@@ -187,7 +281,8 @@ impl Handlers {
     /// Calls the tool `tool` of the module of `handle`'s file with `arguments`, which the pipeline
     /// validated against the tool's schema, as `call`, through `boundary` (AD-9): the tool's
     /// function runs in the call's transaction on the file, refused unless the file is ready, and
-    /// a panic or an overrun faults the module for the partition.
+    /// a panic or an overrun faults the module for the partition. What the tool does not declare, a change under tier 0,
+    /// a record given above it or an outbound effect, is refused and ends the call.
     #[allow(
         clippy::too_many_arguments,
         reason = "a call of module code is the boundary, the file, the handler, its input and the call"
@@ -203,11 +298,21 @@ impl Handlers {
         stamper: &mut dyn Stamper,
     ) -> Result<CallResult<()>, HandlerError> {
         let (module, code) = self.module_of(handle)?;
-        module.tool(tool).ok_or(HandlerError::UnknownHandler)?;
+        let declared = module.tool(tool).ok_or(HandlerError::UnknownHandler)?;
         let handler = code.tool(tool).ok_or(HandlerError::UnknownHandler)?;
         let input = ToolCall::new(arguments);
         boundary.run(handle, module, call, invocation, stamper, |records| {
-            (handler.run)(&input, records)
+            let mut records = Declared {
+                tool: declared,
+                records,
+                is_broken: false,
+            };
+            let done = (handler.run)(&input, &mut records);
+            // Whatever the code made of it.
+            if records.is_broken {
+                return Err(WriteError::NotDeclared);
+            }
+            done
         })
     }
 

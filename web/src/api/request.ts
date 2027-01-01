@@ -19,6 +19,7 @@ import type {
   NewMember,
   NewPasskey,
   NamedDestinations,
+  NamedMember,
   ClockStatus,
   PassphraseNext,
   Profile,
@@ -394,6 +395,7 @@ export function isSessionState(value: unknown): value is SessionState {
     isAccount(value["account"]) &&
     (value["setup"] === undefined || isSetupStep(value["setup"])) &&
     (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"])) &&
+    isOptionalNumber(value["enrollment_seconds_left"]) &&
     Array.isArray(value["notices"]) &&
     value["notices"].every(isAccountNotice)
   );
@@ -421,7 +423,8 @@ function isMemberAccount(value: unknown): value is MemberAccount {
     typeof value["name"] === "string" &&
     typeof value["language"] === "string" &&
     typeof value["window_minutes"] === "number" &&
-    (value["unlocked_minutes"] === undefined || typeof value["unlocked_minutes"] === "number")
+    typeof value["has_household"] === "boolean" &&
+    isOptionalNumber(value["unlocked_minutes"])
   );
 }
 
@@ -459,6 +462,8 @@ function isSetupStep(value: unknown): value is SetupStep {
   }
   return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean");
 }
+
+const isOptionalNumber = (value: unknown): value is number | undefined => value === undefined || typeof value === "number";
 
 const isOptionalText = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
 
@@ -509,15 +514,20 @@ export function isRecoveryStep(value: unknown): value is RecoveryStep {
   return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 
-export function isNewMember(value: unknown): value is NewMember {
+function isNewMember(value: unknown): value is NewMember {
   return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string";
+}
+
+export function isNamedMember(value: unknown): value is NamedMember {
+  return hasFields(value) && isNewMember(value["member"]) && isOptionalNumber(value["seconds_left"]);
 }
 
 export function isNewPasskey(value: unknown): value is NewPasskey {
   return (
     isToMake(value) &&
     typeof value["device"] === "string" &&
-    ["string", "undefined"].includes(typeof value["name"])
+    isOptionalText(value["name"]) &&
+    isOptionalNumber(value["seconds_left"])
   );
 }
 

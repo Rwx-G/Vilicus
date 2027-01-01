@@ -66,7 +66,7 @@ const LOCKED: ReadonlyArray<string> = ["unlock.needed", "unlock.locked_meanwhile
 
 /** The field that a refusal is about. */
 function fieldOf(code: string): "current" | "chosen" | null {
-  if (code === "passphrase.no_room") {
+  if (code === "passphrase.no_room" || code === "passphrase.not_admitted") {
     return null;
   }
   return code === "unlock.passphrase" ? "current" : code.startsWith("passphrase.") ? "chosen" : null;

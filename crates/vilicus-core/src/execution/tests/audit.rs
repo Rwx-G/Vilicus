@@ -7,6 +7,8 @@ use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, ParametersHash};
 use vilicus_proto::client::sample;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::exposure::{Exposure, ListenEnd};
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
@@ -24,9 +26,17 @@ use crate::log::tests::leaked;
 use crate::record::RecordProvenance;
 use crate::record::tests_call::{ai_task, task};
 use crate::recovery::RecoveryRefused;
-use crate::sockets::PeerUnit;
 use crate::sockets::admin::AdminService;
+use crate::sockets::{Connection, Peer, PeerUnit};
+use crate::tokens::{Ask, TokenRefused, Tokens};
 use crate::unlock::UnlockRefused;
+
+const ACCEPTED: AcceptedSwap = AcceptedSwap {
+    hibernation: true,
+    unbounded: false,
+    devices: 1,
+    files: 1,
+};
 
 /// Declares the kinds with the list of all of them.
 macro_rules! kinds {
@@ -56,7 +66,9 @@ kinds!(
     SinkAcknowledge,
     InstanceCreation,
     Unlock,
+    UnlockFromHost,
     Extended,
+    ExtendedFromHost,
     WindowEnded,
     Lock,
     Recovery,
@@ -67,6 +79,10 @@ kinds!(
     Setup,
     Status,
     Health,
+    EventReplay,
+    Listen,
+    ListenEnded,
+    SwapAcknowledged,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -77,10 +93,20 @@ kinds!(
     FinishWithoutSignIn,
     FinishCopied,
     Recover,
+    FindMember,
+    UnlockAtHost,
     MayEnrollFirst,
     EnrollFirst,
     FirstMemberSignOut,
     FirstMemberSignedIn,
+    MayAddAdult,
+    AddAdult,
+    CancelAddition,
+    AddedMemberSignOut,
+    AddedMemberSignedIn,
+    AuthorizedAddition,
+    Members,
+    SuspendMember,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
@@ -97,6 +123,7 @@ kinds!(
     NotificationHeld,
     ChainCheck,
     EgressRefusal,
+    TokenRefusal,
 );
 
 /// A new variant of an event, of a request of the CLI or of an authentication does not compile here until it
@@ -108,9 +135,13 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             (_, AuditOutcome::Done) => Kind::Action,
             _ => Kind::Refusal,
         },
-        Recorded::Command { .. } => match request {
+        Recorded::Command { .. } | Recorded::CommandAbout { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
+            Some(AdminRequest::EventReplay { .. }) => Kind::EventReplay,
+            Some(AdminRequest::Listen { .. }) => Kind::Listen,
+            Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
+            Some(AdminRequest::SwapAcknowledged { .. }) => Kind::SwapAcknowledged,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -121,10 +152,19 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::FinishWithoutSignIn) => Kind::FinishWithoutSignIn,
             Some(AdminRequest::FinishCopied { .. }) => Kind::FinishCopied,
             Some(AdminRequest::Recover) => Kind::Recover,
+            Some(AdminRequest::FindMember { .. }) => Kind::FindMember,
+            Some(AdminRequest::Unlock { .. }) => Kind::UnlockAtHost,
             Some(AdminRequest::MayEnrollFirst) => Kind::MayEnrollFirst,
             Some(AdminRequest::EnrollFirst(_)) => Kind::EnrollFirst,
             Some(AdminRequest::FirstMemberSignOut) => Kind::FirstMemberSignOut,
             Some(AdminRequest::FirstMemberSignedIn) => Kind::FirstMemberSignedIn,
+            Some(AdminRequest::MayAddAdult) => Kind::MayAddAdult,
+            Some(AdminRequest::AddAdult { .. }) => Kind::AddAdult,
+            Some(AdminRequest::CancelAddition) => Kind::CancelAddition,
+            Some(AdminRequest::AddedMemberSignOut { .. }) => Kind::AddedMemberSignOut,
+            Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
+            Some(AdminRequest::Members) => Kind::Members,
+            Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -138,7 +178,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         },
         Recorded::Authentication { how, .. } => match how {
             Authentication::Unlock => Kind::Unlock,
+            Authentication::UnlockAtHost => Kind::UnlockFromHost,
             Authentication::Extended => Kind::Extended,
+            Authentication::ExtendedAtHost => Kind::ExtendedFromHost,
             Authentication::WindowEnded => Kind::WindowEnded,
             Authentication::Lock => Kind::Lock,
             Authentication::Recovery => Kind::Recovery,
@@ -157,6 +199,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
             Authentication::PassphraseChanged => Kind::PassphraseChanged,
+            Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
         },
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
@@ -164,6 +207,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::NotificationHeld { .. } => Kind::NotificationHeld,
         Recorded::ChainChecked { .. } => Kind::ChainCheck,
         Recorded::EgressRefused { .. } => Kind::EgressRefusal,
+        Recorded::TokenRefused { .. } => Kind::TokenRefusal,
     }
 }
 
@@ -356,6 +400,13 @@ impl Core {
                 "member.recover"
             }
             Kind::Extended => self.authenticate(Authentication::Extended, "member.extend_unlock"),
+            Kind::UnlockFromHost => {
+                self.authenticate(Authentication::UnlockAtHost, "member.unlock_from_host")
+            }
+            Kind::ExtendedFromHost => {
+                let how = Authentication::ExtendedAtHost;
+                self.authenticate(how, "member.extend_unlock_from_host")
+            }
             Kind::WindowEnded => {
                 self.authenticate(Authentication::WindowEnded, "member.unlock_ended")
             }
@@ -384,6 +435,19 @@ impl Core {
                 self.wait(asked).expect_err("no administrator");
                 "administrator.recover"
             }
+            Kind::FindMember => {
+                let name = "Ella".to_owned();
+                let asked = self.admin.answer(AdminRequest::FindMember { name });
+                self.wait(asked).expect_err("no member");
+                "member.find"
+            }
+            Kind::UnlockAtHost => {
+                let (member, minutes) = (ella(), 60);
+                let asked = AdminRequest::Unlock { member, minutes };
+                let asked = self.admin.answer_to(asked, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "member.unlock_at_host"
+            }
             Kind::MayEnrollFirst => {
                 let asked = self.admin.answer(AdminRequest::MayEnrollFirst);
                 self.wait(asked).expect_err("no administrator");
@@ -404,6 +468,60 @@ impl Core {
                 let asked = self.admin.answer(AdminRequest::FirstMemberSignedIn);
                 self.wait(asked).expect_err("no member");
                 "member.first_signed_in"
+            }
+            Kind::MayAddAdult => {
+                let asked = self.admin.answer(AdminRequest::MayAddAdult);
+                self.wait(asked).expect_err("no member");
+                "member.may_add_adult"
+            }
+            Kind::AddAdult => {
+                let add = AdminRequest::AddAdult {
+                    by: ella(),
+                    new: sample::new_member(),
+                };
+                let asked = self.admin.answer_to(add, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "member.add_adult"
+            }
+            Kind::CancelAddition => {
+                let asked = self.admin.answer(AdminRequest::CancelAddition);
+                self.wait(asked).expect_err("nobody is added");
+                "member.cancel_addition"
+            }
+            Kind::AddedMemberSignOut => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::AddedMemberSignOut { member: ella() });
+                self.wait(asked).expect_err("nobody was added");
+                "member.sign_added_out"
+            }
+            Kind::AddedMemberSignedIn => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::AddedMemberSignedIn { member: ella() });
+                self.wait(asked).expect_err("nobody was added");
+                "member.added_signed_in"
+            }
+            Kind::AuthorizedAddition => self.authenticate(
+                Authentication::AuthorizedAddition,
+                "member.authorize_addition",
+            ),
+            Kind::Members => {
+                let asked = self.admin.answer(AdminRequest::Members);
+                self.wait(asked).expect("answered");
+                "member.list"
+            }
+            Kind::SuspendMember => {
+                let asked = AdminRequest::SuspendMember(vilicus_proto::admin::MemberToSuspend {
+                    member: ella(),
+                    by: ella(),
+                    leaves_nobody: true,
+                });
+                let asked = self
+                    .admin
+                    .answer_to(asked, Some(secret_text("no passphrase")));
+                self.wait(asked).expect_err("no member");
+                "member.suspend"
             }
             Kind::EnrollmentOpened => {
                 let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
@@ -427,6 +545,39 @@ impl Core {
                 let asked = self.admin.answer(AdminRequest::Health { is_at_terminal });
                 self.wait(asked).expect("answered");
                 "instance.status"
+            }
+            Kind::EventReplay => {
+                let dead_letter = ella();
+                let asked = self.admin.answer(AdminRequest::EventReplay { dead_letter });
+                self.wait(asked).expect_err("no file is known");
+                "events.replay"
+            }
+            Kind::Listen => {
+                let asked = self.admin.answer(AdminRequest::Listen {
+                    exposure: Exposure {
+                        addresses: Vec::new(),
+                        overlay: None,
+                    },
+                    is_acknowledged: false,
+                });
+                self.wait(asked).expect("it may");
+                "instance.listen"
+            }
+            Kind::ListenEnded => {
+                let asked = self.admin.answer(AdminRequest::ListenEnded {
+                    end: ListenEnd::Refused,
+                    listening: None,
+                });
+                self.wait(asked).expect("kept");
+                "instance.listen"
+            }
+            Kind::SwapAcknowledged => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::SwapAcknowledged { accepted: ACCEPTED });
+                let kept = self.wait(asked).expect("kept");
+                assert_eq!(kept, AdminReply::SwapAcknowledgementKept);
+                "host.acknowledge_swap"
             }
             Kind::BootstrapToken => {
                 let asked = self.admin.answer(AdminRequest::BootstrapToken);
@@ -531,6 +682,19 @@ impl Core {
                 self.wait(trail.egress_refused(&unit, EgressRefusalReason::NotAllowed));
                 "egress.connect"
             }
+            Kind::TokenRefusal => {
+                let instance = Arc::new(
+                    crate::instances::Instance::plugin("a", crate::tokens::tests::id(90))
+                        .expect("a plugin"),
+                );
+                let peer = Peer::Unit(instance.unit().clone());
+                let connection = Arc::new(Connection::new(peer));
+                let on = Arc::<SetClocks>::clone(&self.clocks);
+                let tokens = Tokens::new(on, trail.clone());
+                let admitted = self.wait(tokens.admit(&instance, &connection, None, Ask::Call));
+                assert_eq!(admitted.err(), Some(TokenRefused::Missing));
+                "tool.call"
+            }
         }
     }
 }
@@ -553,7 +717,9 @@ fn each_kind_of_event_has_one_entry() {
             Kind::Action
             | Kind::Refusal
             | Kind::Unlock
+            | Kind::UnlockFromHost
             | Kind::Extended
+            | Kind::ExtendedFromHost
             | Kind::WindowEnded
             | Kind::Lock
             | Kind::Recovery
@@ -573,11 +739,16 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
             | Kind::PassphraseChanged
+            | Kind::AuthorizedAddition
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
-            Kind::EgressRefusal => Principal::Plugin,
+            Kind::EgressRefusal | Kind::TokenRefusal => Principal::Plugin,
             Kind::Status
             | Kind::Health
+            | Kind::EventReplay
+            | Kind::Listen
+            | Kind::ListenEnded
+            | Kind::SwapAcknowledged
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin
@@ -588,10 +759,19 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::FinishWithoutSignIn
             | Kind::FinishCopied
             | Kind::Recover
+            | Kind::FindMember
+            | Kind::UnlockAtHost
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
             | Kind::FirstMemberSignOut
             | Kind::FirstMemberSignedIn
+            | Kind::MayAddAdult
+            | Kind::AddAdult
+            | Kind::CancelAddition
+            | Kind::AddedMemberSignOut
+            | Kind::AddedMemberSignedIn
+            | Kind::Members
+            | Kind::SuspendMember
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck
@@ -605,6 +785,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Intrusion => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");
+        let accepted = (*kind == Kind::SwapAcknowledged).then_some(ACCEPTED);
+        assert_eq!(entries[0].accepted_swap, accepted, "{kind:?}");
         assert_ne!(entries[0].parameters, ParametersHash::NONE, "{kind:?}");
     }
 }
@@ -728,6 +910,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         parameters: hash_of(entry.id, &parameters),
         destination: None,
         own_delay: None,
+        accepted_swap: None,
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };

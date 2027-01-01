@@ -42,6 +42,7 @@ use crate::passkeys::step_up::{Done, NotDone};
 use crate::record::tests::{noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
 use crate::sockets::tests::runtime;
+use crate::tokens::tests::acting_for;
 
 const INSTANCE: &str = "home.example.org";
 const MOMENT: Duration = Duration::from_millis(1);
@@ -231,6 +232,16 @@ impl Core {
 
     pub(crate) fn wait<T>(&self, work: impl Future<Output = T>) -> T {
         self.runtime.block_on(work)
+    }
+
+    /// Waits until the entries under way are recorded. What was run on another runtime than that of this Core records
+    /// its entries there: a task that still waits for the trail as this is dropped would keep `core.db` open for ever.
+    pub(crate) fn records_all(&self) {
+        let deadline = tokio::time::Instant::now() + LONG;
+        assert!(
+            self.wait(self.trail.actions().none(deadline)),
+            "an entry is not recorded"
+        );
     }
 
     /// The service of another run of the Core, or of one whose trail waits as `bounds` says.
@@ -459,6 +470,8 @@ impl Access {
             changing,
             // Nor is an enrollment token of these.
             from_host: _,
+            // Who is added is of the tests of an addition.
+            adding: _,
             clock_news: _,
         } = &*state;
         (
@@ -491,10 +504,12 @@ fn state_of(member: Id) -> SessionState {
             language: Language::English,
             unlocked_minutes: None,
             window_minutes: 720,
+            has_household: true,
         }),
         proof_minutes: super::finishing::proof_minutes(),
         setup: None,
         enrollment: None,
+        enrollment_seconds_left: None,
         // Each has one passkey.
         notices: vec![AccountNotice::OnePasskey],
     }
@@ -1035,7 +1050,12 @@ fn the_sessions_of_a_member_end_together_with_their_requests() {
     for secret in ended.iter().chain([&lasts]) {
         core.pay(secret, 1).expect("asked");
     }
+    let tokens = core.access.tokens();
+    let _acting = [ella(), noe()].map(|member| acting_for(tokens, member));
     assert_eq!(core.access.end_sessions_of(ella()), 2);
+    // Those that act for them end as well (Story 10.2, AC6).
+    assert_eq!(tokens.revoke_all_of(ella()), 0);
+    assert_eq!(tokens.revoke_all_of(noe()), 1);
     for secret in &ended {
         assert!(core.session(secret).is_err());
     }

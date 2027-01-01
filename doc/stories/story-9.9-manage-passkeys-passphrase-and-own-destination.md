@@ -59,6 +59,7 @@ So that I keep control of my authenticators and my alerts without opening a time
 - [ ] Confirm the FR-50 level for changing one's own destination. Recommended: step-up then a confirmed test notification (Story 8.1 AC4), as FR-50 states, because the destination is where recovery and veto alerts go. Gives up: a member must have a working passkey to fix a broken destination, which recovery covers.
 
 **Dependencies:**
+- Story 9.10: a passkey of a suspended member is refused where it is stored; a changed passphrase and a new destination ask `CoreTables::is_suspended(member)` in the transaction that stores what lets the member in, with a test that holds it at the writer while the suspension is stored; the refusal is audited
 - Story 9.3 (unlock, for the passphrase change)
 - Story 7.6 (action-bound step-up)
 - Story 8.1 (notification stage and test notifications)

@@ -1,7 +1,7 @@
 //! Story 9.9: a member adds and removes passkeys (AC1, AC3, AC4), changes their language (AC6), and learns what is wrong
 //! with their account (AC5, AC7).
 
-use vilicus_proto::client::{PasskeyToAdd, PasskeyToRemove};
+use vilicus_proto::client::{PasskeyToAdd, PasskeyToRemove, TypedReference};
 use vilicus_proto::step_up::StepUpRequest;
 use vilicus_types::Language;
 
@@ -328,6 +328,8 @@ fn a_removal_ends_the_other_sessions_of_the_member() {
     let of_noe = core.login(&noes);
     let second = core.adds(&secret, &first, 2);
     assert!(core.session(&elsewhere).is_ok());
+    let tokens = core.access.tokens();
+    let _acting = [ella(), noe()].map(|member| acting_for(tokens, member));
     core.makes(&elsewhere, &mut SoftPasskey::new(INSTANCE, 3))
         .expect("begun");
 
@@ -339,6 +341,66 @@ fn a_removal_ends_the_other_sessions_of_the_member() {
     assert!(core.access.state().registering.is_empty());
     assert!(core.session(&secret).is_ok());
     assert!(core.session(&of_noe).is_ok());
+    // What acted for them was begun by whoever had the passkey, perhaps.
+    assert_eq!(tokens.revoke_all_of(ella()), 0);
+    assert_eq!(tokens.revoke_all_of(noe()), 1);
+}
+
+/// D208: whoever is suspended while they ask changes nothing, whatever their session says still.
+#[test]
+fn a_suspended_member_changes_nothing_of_their_account() {
+    let _alone = alone();
+    let home = Home::locked("account-suspended");
+    let (core, made, member) = (home.core(), &home.wizard.made, home.ella.member);
+    let soft = &home.ella.soft;
+    let second = core.adds(&home.session, soft, 7);
+    let mut third = SoftPasskey::new(INSTANCE, 8);
+    let adding = core.asks_to_add(&home.session, &mut third).expect("asked");
+    let Ok(vilicus_proto::client::DestinationNext::Confirmed(prompt)) =
+        made.test(&home.session, "b-topic")
+    else {
+        panic!("it is confirmed first");
+    };
+    core.step_up(&home.session, &confirm(&prompt, soft))
+        .expect("sent");
+    let stored = || {
+        home.wizard.read(move |tables| {
+            let topics = tables.push_destinations()?.into_iter().map(|row| row.topic);
+            let languages = tables.members()?.into_iter().map(|row| row.language);
+            Ok((
+                tables.passkeys()?.len(),
+                topics.collect::<Vec<_>>(),
+                languages.collect::<Vec<_>>(),
+            ))
+        })
+    };
+    let before = stored();
+    let by = core.admitted(&home.session).expect("let in");
+    let core_db = core.core_db.get().expect("open");
+    let now = core.clocks.read().wall;
+    let suspended = core_db.passkeys(move |tables| tables.suspend_member(member, now));
+    assert!(core.wait(suspended).expect("stored"));
+
+    let ended = Err(ApiError::SessionEnded);
+    let asked = PasskeyToRemove {
+        credential: ByteString(second.credential_id.clone()),
+    };
+    let removed = core.access.remove_passkey(by.handle, member, asked);
+    assert_eq!(core.wait(removed), ended);
+    let spoken = core.access.set_language(&by, Language::English);
+    assert_eq!(core.wait(spoken).map(drop), ended);
+    let typed = TypedReference {
+        reference: made.reference(),
+    };
+    assert!(
+        core.wait(core.access.keep_destination(&by, &typed))
+            .is_err()
+    );
+    assert!(
+        core.step_up(&home.session, &confirm(&adding, soft))
+            .is_err()
+    );
+    assert_eq!(stored(), before);
 }
 
 /// What is confirmed is recorded before it is done, or it is not done.

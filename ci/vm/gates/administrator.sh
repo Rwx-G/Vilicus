@@ -1,5 +1,5 @@
-# Stories 8.4, 9.1 and 9.3: the whole setup of an installed instance, from its code to its first member, who unlocks and
-# locks, and Story 8.5: another
+# Stories 8.4, 9.1, 9.3, 9.4 and 9.5: the whole setup of an installed instance, from its code to its first member, who
+# unlocks and locks, in the browser and at the host, and adds another adult, and Story 8.5: another
 # admin recovery code, and the way back with it. On the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
@@ -117,6 +117,8 @@ shows "The administrator has no recovery code yet"
 shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
 shows "never used to sign in"
 shows "sudo vilicus bootstrap finish"
+# systemd has the socket of the setup until the next start, and nobody answers there.
+case $shown in *"is not what it does"*) failed "the setup that is over is taken for a change that was cut short" ;; esac
 
 # --- AC10: whatever happens now, the administrator is there and the setup goes on
 sudo systemctl kill --signal=KILL $core
@@ -142,7 +144,7 @@ test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
-shows "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal"
+shows "the setup is being finished, the administrator brought back, or a member enrolled, at another terminal"
 root_runs "vilicus status, after the command was cut short" 5 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
@@ -382,6 +384,15 @@ root_runs "without a terminal" 1 member enroll-first
 shows "no terminal"
 enrolls 2 root_enrolls
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+
+# --- Story 11.2, AC4: every adult is told when root changes where Vilicus listens
+pushes() { journal_of vilicus-gate-network | grep -c "^pushed /$topic " || true; }
+before=$(pushes)
+root_runs "root says where Vilicus listens" 0 instance listen 127.0.0.1 10.213.0.1
+is_told() { test "$(pushes)" -gt "$before"; }
+wait_for "the member is told" is_told
+wait_for "the name answers" answers
+
 root_checks
 root_runs "vilicus status, for a script" 0 status
 shows "There is nothing to see to."
@@ -410,12 +421,83 @@ sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "the member signs in" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+
+# --- Story 9.4: root runs it and the member types, at a terminal and nowhere else. The browser is told
+at_host="-- /usr/bin/vilicus unlock Ella"
+hidden="expect browser. expect stop:"
+root_runs "without a terminal nobody unlocks" 1 unlock Ella
+shows "no terminal"
+root_runs "a name that nobody has" 1 unlock "quartz umbrella ninety candle"
+shows "no member has that name"
+is "it is not repeated" "$(echo "$shown" | grep -c quartz || true)" 0
+root_runs "more than a name" 2 unlock Ella "$name"
+at_a_terminal "a wrong passphrase at the host" 1 expect "Enter alone" send '2\n' $hidden echo off \
+  send 'quartz umbrella ninety candle\n' expect "does not unlock the member" $at_host
+does signed GET /api/v1/session
+case $came in "200 "*unlocked_minutes*) failed "a wrong passphrase unlocked" ;; "200 "*) echo "ok: still locked" ;; *) failed "the session: $came" ;; esac
+sleep 1
+(umask 077 && printf '%s\n' "$passphrase" >"$work/typed")
+at_a_terminal "theirs at the host" 0 expect "Enter alone" send '2\n' $hidden echo off \
+  answer "cat $work/typed" expect "Unlocked until" $at_host
+gets "the browser has the time that is left" 200 '"unlocked_minutes":120' signed GET /api/v1/session
+gets "and locks it" 200 own_data signed POST /api/v1/lock '{"kind":"own_data"}'
 gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 root_runs "root enrolls no first member beside one" 1 member enroll-first
 shows "has a member"
-for one in "$passphrase" "$recovery" "$token"; do
+
+# --- Story 9.5: they add another adult with their passphrase, in a browser that has nothing of the instance
+secrets=("$passphrase" "$recovery" "$token")
+root_runs "without a terminal" 1 member add
+shows "no terminal"
+adds() {
+  sudo python3 "$here/pty_driver.py" expect "The name of the new adult" expect ": " send 'Noe\n' \
+    expect "The language" expect ": " send 'fr\n' expect "It is not shown: " echo off answer "cat $work/typed" "$@" \
+    -- /usr/bin/vilicus member add
+}
+echo "quartz umbrella ninety candle" >"$work/typed"
+shown=$(adds 2>&1) || failed "member add, with another passphrase: $shown"
+echo "$shown" | grep -aq '^-- exited 1, echo on$' || failed "another passphrase does not end it: $shown"
+is "another passphrase gives no token" "$(echo "$shown" | grep -acE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' || true)" 0
+sleep 1
+by=$passphrase
+of_ella=("${of_member[@]}")
+of_member=(python3 "$here/administrator_browser.py" "$work/added")
+passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
+topic=vilicus-gate-added-7c1m9x4d2p8s5w3j
+household_adds() {
+  echo "$by" >"$work/typed"
+  sudo find "$work" -maxdepth 1 \( -name begun -o -name asked -o -name screen \) -delete
+  adds expect "to end this command before: " \
+    answer "tee $work/screen | python3 $here/administrator_browser.py $work/added $setup $authority enroll-from-host && touch $work/begun" \
+    expect "They are not enrolled yet" expect ": " answer "cat $work/go" \
+    expect "restarted and signed them out" expect "yes or no: " answer "cat $work/go" \
+    expect "nobody signed in as the member who was added since" expect "yes or no: " answer "touch $work/asked && cat $work/go" \
+    expect "Noe is a member of the household" >"$work/shown" 2>&1 &
+  command_of_root=$!
+  wait_for "the token is brought" test -e "$work/begun"
+  token=$(sudo grep -aoE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' "$work/screen" | tail -1)
+  sudo chown -R "$(id -u)" "$work/added"
+  gets "the page is told how long it has" 200 '"enrollment_seconds_left":' signed GET /api/v1/session
+  gets "the token is good once" 409 setup.code_used ask /api/v1/enrollment/host/open "{\"code\":\"$token\"}"
+}
+enrolls 1 household_adds
+gets "the adult is added, without the household" 200 '"has_household":false' signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+types ""
+wait_for "they are signed out" is_signed_out
+types yes
+wait_for "a yes before they signed in is not enough" test -e "$work/asked"
+gets "they sign in with the passkey that is stored" 200 '"name":"Noe"' sign-in
+types yes
+wait "$command_of_root" || failed "member add: $(cat "$work/shown")"
+grep -aq '^-- exited 0, echo on$' "$work/shown" || failed "member add: it did not end well: $(cat "$work/shown")"
+is "the passphrase is not on the terminal" "$(grep -caF -- "$by" "$work/shown" || true)" 0
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "they sign in after a crash" 200 '"name":"Noe"' sign-in
+gets "and unlock what is theirs alone" 200 '"has_household":false' signed POST /api/v1/unlock "{\"passphrase\":\"$passphrase\",\"minutes\":60}"
+for one in "${secrets[@]}" "$passphrase" "$recovery" "$token"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done
@@ -431,6 +513,8 @@ sudo systemd-run --quiet --unit=vilicus-gate-sink ip netns exec $net python3 /us
 sudo systemd-run --quiet --unit=vilicus-gate-front ip netns exec $net python3 "$here/administrator_browser.py" \
   front "$work/$sink.chain" "$work/$sink.key" 8443 8080
 wait_for "the sink" said vilicus-gate-front '^listening 8443$'
+browser=("${of_administration[@]}")
+gets "the administrator signs in again" 200 '"kind":"administrator"' sign-in
 since=$(date '+%Y-%m-%d %H:%M:%S')
 kept() { sudo cat "$records" 2>/dev/null | wc -l; }
 has_more_than() { test "$(kept)" -gt "$1"; }
@@ -463,4 +547,27 @@ what="over the whole file" status=0 text="every place that the sink was sent" co
 # The first: that of the stop is named by none after it.
 what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
+
+# --- Story 9.10: the only adult suspends themselves at the terminal, and comes in nowhere
+browser=("${of_ella[@]}")
+gets "the member signs in" 200 '"name":"Ella"' sign-in
+gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+suspend="-- /usr/bin/vilicus member suspend"
+root_runs "without a terminal nobody is suspended" 1 member suspend
+at_a_terminal "nobody is without a yes" 1 expect "1. Ella" send '1\n' expect "NOBODY COULD LIFT IT" send 'no\n' $suspend
+gets "the member is still there" 200 '"unlocked_minutes":60' signed GET /api/v1/session
+at_a_terminal "the member suspends themselves" 0 expect "1. Ella" send '1\n' expect "NOBODY COULD LIFT IT" send 'yes\n' \
+  expect "as it is typed: " echo off answer "cat $work/typed" expect "Ella is suspended" $suspend
+does signed GET /api/v1/session
+case $came in "200 "*) failed "the session goes on" ;; *) echo "ok: the session is over" ;; esac
+gets "and they cannot sign in" 403 device.not_paired sign-in
+at_a_terminal "nor unlock at the host" 1 expect "Enter alone" send '2\n' $hidden echo off \
+  answer "cat $work/typed" expect "the member is suspended" $at_host
+status=0
+sudo /usr/bin/vilicus status </dev/null >/dev/null 2>&1 || status=$?
+status_at_a_terminal "vilicus status says who" $status
+shows "  Ella: locked, suspended"
+sudo systemctl restart vilicus.target
+wait_for "the name answers" answers
+gets "nor after a restart" 403 device.not_paired sign-in
 root_runs "the audit log is whole" 0 audit verify

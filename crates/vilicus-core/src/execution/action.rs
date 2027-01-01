@@ -3,7 +3,7 @@
 //! An action runs in a task of its own. So once its write is asked for, it goes on to the acknowledgement
 //! of its audit entry even when whoever asked for it left, and the end of the process waits for it. The
 //! order is held here and nowhere else: the outcome is given out once the entry is in the audit log. There is
-//! no way through [`Execution::act`] without an entry: the call's own is part of what a committed call gives,
+//! no way through `Execution::act` without an entry: the call's own is part of what a committed call gives,
 //! and that of a refusal is made here, whatever refused.
 //!
 //! While the audit writer records nothing, an action is begun or not by its tier ([`Trail::ready`]). No call of
@@ -13,15 +13,20 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
+use tokio::runtime::Handle;
 use vilicus_proto::audit::AuditOutcome;
-use vilicus_types::{ClientFacingError, ModuleName, Tier};
+use vilicus_types::{ClientFacingError, ErrorCode, MessageKey, ModuleName, RetryClass, Tier};
 
-use super::{ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, WriterError};
-use crate::audit::{Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
-use crate::availability::ModuleUnavailable;
+use super::partition::Partitions;
+use super::{
+    ActionLatencies, ActionLatency, ActionTimer, Execution, OpenFile, PartitionWriters, WriterError,
+};
+use crate::alert::Alerts;
+use crate::audit::{Audited, Event, Kept, OwedEntry, Standing, Trail, Unrecorded, outcome};
+use crate::availability::{ModuleStates, ModuleUnavailable};
 use crate::boundary::HandlerError;
 use crate::log;
-use crate::record::{Call, CallResult, Invocation};
+use crate::record::{Call, CallResult, Invocation, RecordError};
 
 /// Why an action had no effect.
 #[derive(Debug)]
@@ -53,6 +58,39 @@ impl Refusal {
             Self::Writer(WriterError::Busy) => outcome::refused("module.busy"),
             Self::Writer(WriterError::Panicked) => AuditOutcome::Unknown,
             Self::Call(error) => outcome::of_call(error),
+        }
+    }
+}
+
+/// What whoever asked is told: what the audit log says, with whether asking again helps.
+impl ClientFacingError for Refusal {
+    fn code(&self) -> ErrorCode {
+        match self.outcome() {
+            AuditOutcome::Refused(code) | AuditOutcome::Failed(code) => code,
+            // A refusal is neither, but for a writer that panicked, which ends the process.
+            AuditOutcome::Done | AuditOutcome::Unknown => {
+                ErrorCode::from_static("call.unknown_outcome")
+            }
+        }
+    }
+
+    fn message_key(&self) -> MessageKey {
+        MessageKey::parse(&format!("error.{}", self.code()))
+            .unwrap_or(MessageKey::from_static("error.call.refused"))
+    }
+
+    fn retry_class(&self) -> RetryClass {
+        match self {
+            Self::Stopping | Self::NotOpen => RetryClass::Retryable,
+            Self::Unavailable(unavailable)
+            | Self::Call(
+                HandlerError::Unavailable(unavailable)
+                | HandlerError::Refused(RecordError::Unavailable(unavailable)),
+            ) => unavailable.retry_class(),
+            Self::Audit(error) => error.retry_class(),
+            Self::Writer(WriterError::Closed | WriterError::Busy) => RetryClass::Retryable,
+            Self::Writer(WriterError::Panicked) => RetryClass::UnknownOutcome,
+            Self::Call(_) => RetryClass::NotRetryable,
         }
     }
 }
@@ -125,16 +163,87 @@ fn needs_the_log(tier: Tier) -> bool {
     }
 }
 
+/// What an action needs of the execution model, for whoever makes actions of its own accord.
+#[derive(Clone)]
+pub(crate) struct Actions {
+    pub(super) runtime: Handle,
+    pub(super) partitions: Arc<Partitions>,
+    pub(super) states: Arc<ModuleStates>,
+    pub(super) latencies: Arc<ActionLatencies>,
+    pub(super) trail: Trail,
+    pub(super) alerts: Arc<Alerts>,
+}
+
 impl Execution {
+    /// The one way to an action, for the pipeline.
+    pub(crate) fn actions(&self) -> Actions {
+        Actions {
+            runtime: self.runtime.clone(),
+            partitions: Arc::clone(&self.partitions),
+            states: Arc::clone(&self.states),
+            latencies: Arc::clone(&self.latencies),
+            trail: self.trail.clone(),
+            alerts: Arc::clone(&self.alerts),
+        }
+    }
+
+    /// [`Actions::act`], for the tests and the gates alone: a product build has no other way to an action than the pipeline
+    /// ([`crate::pipeline`]).
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn act<T: Send + 'static>(
+        &self,
+        action: ActionTimer,
+        writers: &Arc<PartitionWriters>,
+        module: &ModuleName,
+        asked: (Call, Invocation),
+        job: impl FnOnce(&OpenFile<'_>, &Call, &Invocation) -> Result<CallResult<T>, HandlerError>
+        + Send
+        + 'static,
+    ) -> Result<(CallResult<T>, ActionLatency), ActionError<T>> {
+        self.actions()
+            .act(action, writers, module, asked, job)
+            .await
+    }
+}
+
+impl Execution {
+    /// Records that a call was refused, as `why` says, before [`Actions::act`] was asked for it, and returns once its
+    /// entry is where it will stay. It goes on when its caller goes away.
+    pub(crate) async fn record_refusal(
+        &self,
+        call: Call,
+        audited: Audited,
+        why: &impl ClientFacingError,
+    ) {
+        let (running, _) = self.partitions.begin_action();
+        let (trail, outcome) = (self.trail.clone(), AuditOutcome::Refused(why.code()));
+        let recording = self.runtime.spawn(async move {
+            let _running = running;
+            let event = Event::Call {
+                call: &call,
+                audited: &audited,
+                changes: &[],
+                outcome,
+            };
+            // Said by the log when it fails.
+            let _ = trail.record(event).await;
+        });
+        let _ = recording.await;
+    }
+}
+
+impl Actions {
     /// Runs `job`, which makes the call it is given on the writer of `module`'s file, has the audit log take
     /// the action's entry, records the action's latency from `action`, and returns what the call gave. The
     /// action goes on when the caller stops waiting. Refused at once, with an entry, when the Core stops or
     /// the module cannot serve, and nothing ran then. The end of the process waits for the entry, not for
     /// the answer to reach a client, who asks again with the same call id.
     ///
-    /// The tier is the word of whoever makes the invocation: `job` can write under [`Tier::Read`], and is then
-    /// begun without the audit log.
-    pub async fn act<T: Send + 'static>(
+    /// A module that the action faulted has its alert raised, whether or not anybody waits for the answer.
+    ///
+    /// The tier is the word of whoever makes the invocation, and `job` is held to it by what it calls
+    /// ([`Handlers::call_tool`](crate::handlers::Handlers::call_tool)).
+    pub(crate) async fn act<T: Send + 'static>(
         &self,
         action: ActionTimer,
         writers: &Arc<PartitionWriters>,
@@ -155,6 +264,7 @@ impl Execution {
                 .map(Refusal::Unavailable)
         };
         let (latencies, trail) = (Arc::clone(&self.latencies), self.trail.clone());
+        let alerts = Arc::clone(&self.alerts);
         let (writers, module) = (Arc::clone(writers), module.clone());
         let acting = async move {
             let _running = running;
@@ -182,6 +292,7 @@ impl Execution {
                         "{module}: an action committed and gave an error, which is not its outcome: {error}"
                     ));
                     writers.owe_entries();
+                    writer.has_mail();
                     return Err(ActionError::Unknown);
                 }
                 Err(error) if written.timing.commits.is_one_in_doubt => {
@@ -190,10 +301,22 @@ impl Execution {
                     log::line(format_args!(
                         "{module}: nobody knows whether an action is committed: {error}"
                     ));
+                    writer.has_mail();
                     return Err(ActionError::Unknown);
                 }
-                Err(error) => return Err(refuse(&trail, &asked, Refusal::Call(error)).await),
+                Err(mut error) => {
+                    // Here and not where the answer is given: nobody may wait for that any more.
+                    if let HandlerError::Faulted { alert, .. } = &mut error
+                        && let Some(alert) = alert.take()
+                    {
+                        alerts.raise(*alert);
+                    }
+                    return Err(refuse(&trail, &asked, Refusal::Call(error)).await);
+                }
             };
+            if matches!(&result, CallResult::Committed(outcome) if outcome.left_mail) {
+                writer.has_mail();
+            }
             let appending = Instant::now();
             if let Some(owed) = owed_by(&result) {
                 let recorded = match owed {

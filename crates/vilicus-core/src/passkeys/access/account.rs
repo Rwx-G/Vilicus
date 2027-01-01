@@ -30,6 +30,7 @@ use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_storage::PushDestinationRow;
 use vilicus_types::Language;
 
+use super::adding::is_unchecked;
 use super::*;
 use crate::alert::account::{self, AccountChange};
 use crate::bootstrap::administrator::passkey_algorithms;
@@ -128,10 +129,17 @@ fn is_spare(rows: &[PasskeyRow], member: Id, credential: &[u8]) -> Result<(), Ap
         .ok_or(ApiError::PasskeyLast)
 }
 
-/// Whether the passkeys of `member` stay as they are now: root is about to look at that of the administrator, and it is
-/// the one there is (D196).
-fn are_looked_at(administrator: Option<&AdministratorRow>, member: Id) -> bool {
-    administrator.is_some_and(|own| own.member == member && own.replacing_at.is_some())
+/// Whether the passkeys of `member` stay as they are now: root is about to look at that of the administrator (D196), or
+/// did not say yet whether a member from the host is the person who was named (D200, D204). What root checks is the passkey
+/// that is there.
+fn are_looked_at(tables: &CoreTables<'_>, member: Id) -> Result<bool, vilicus_storage::Error> {
+    let administrator = tables.administrator()?;
+    let of_administrator = administrator.is_some_and(|own| {
+        (own.member == member && own.replacing_at.is_some()) || own.unchecked_member == Some(member)
+    });
+    let additions = tables.additions()?;
+    let is_added = |row: &AdditionRow| row.member == member && is_unchecked(row);
+    Ok(of_administrator || additions.iter().any(is_added))
 }
 
 fn count(of: usize) -> u16 {
@@ -202,19 +210,21 @@ impl Access {
             let mut known = self.known().await?;
             let own = known.members.iter_mut().find(|row| row.id == member);
             let own = own.ok_or(ApiError::NotFound)?;
+            let (access, session) = (self.clone(), by.handle);
             let changed = self.core_db()?.passkeys(move |tables| {
+                if !access.may_change(tables, member, session)? {
+                    return Ok(Err(ApiError::SessionEnded));
+                }
                 let recipient = queue::recipient_of(tables, member)?;
                 for row in tables.push_destinations()? {
                     if row.recipient == recipient && row.language != language {
                         tables.set_push_destination(&PushDestinationRow { language, ..row })?;
                     }
                 }
-                tables.set_member_language(member, language)
+                let is_there = tables.set_member_language(member, language)?;
+                Ok(is_there.then_some(()).ok_or(ApiError::NotFound))
             });
-            let is_there = changed.await.map_err(|_| ApiError::StorageUnavailable)?;
-            if !is_there {
-                return Err(ApiError::NotFound);
-            }
+            changed.await.map_err(|_| ApiError::StorageUnavailable)??;
             own.language = language;
         }
         self.account_changed(member);
@@ -223,10 +233,14 @@ impl Access {
 
     /// Begins another passkey for whoever is in the session `by` was let into.
     pub(crate) async fn begin_passkey(&self, by: &Admitted) -> Result<AnotherPasskey, ApiError> {
-        if are_looked_at(self.known().await?.administrator.as_ref(), by.member) {
+        let member = by.member;
+        let read = self
+            .core_db()?
+            .passkeys(move |tables| are_looked_at(tables, member));
+        if read.await.map_err(|_| ApiError::StorageUnavailable)? {
             return Err(ApiError::PasskeyBeingChecked);
         }
-        let prompt = self.begin_to_register(by.member, None).await?;
+        let prompt = self.begin_to_register(member, None).await?;
         Ok(AnotherPasskey {
             registration: ByteString(prompt.id.to_vec()),
             challenge: ByteString(prompt.challenge.as_bytes().to_vec()),
@@ -307,11 +321,11 @@ impl Access {
         let mut known = self.known().await?;
         let access = self.clone();
         let stored = self.core_db()?.passkeys(move |tables| {
-            // Here, where nothing comes between: whoever ended the session before this leaves no passkey behind.
-            if !access.lasts(by) {
+            // Whoever ended the session before this leaves no passkey behind.
+            if !access.may_change(tables, member, by)? {
                 return Ok(Err(ApiError::SessionEnded));
             }
-            if are_looked_at(tables.administrator()?.as_ref(), member) {
+            if are_looked_at(tables, member)? {
                 return Ok(Err(ApiError::PasskeyBeingChecked));
             }
             let row = PasskeyRow {
@@ -349,9 +363,9 @@ impl Access {
         let member = by.member;
         let read = self
             .core_db()?
-            .passkeys(|tables| Ok((tables.passkeys()?, tables.administrator()?)));
-        let (rows, administrator) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
-        if are_looked_at(administrator.as_ref(), member) {
+            .passkeys(move |tables| Ok((tables.passkeys()?, are_looked_at(tables, member)?)));
+        let (rows, are_looked_at) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+        if are_looked_at {
             return Err(ApiError::PasskeyBeingChecked);
         }
         is_spare(&rows, member, &asked.credential.0)?;
@@ -372,10 +386,10 @@ impl Access {
         let access = self.clone();
         let removed = self.core_db()?.passkeys(move |tables| {
             // As one is added: whoever was thrown out meanwhile removes nothing of theirs.
-            if !access.lasts(by) {
+            if !access.may_change(tables, member, by)? {
                 return Ok(Err(ApiError::SessionEnded));
             }
-            if are_looked_at(tables.administrator()?.as_ref(), member) {
+            if are_looked_at(tables, member)? {
                 return Ok(Err(ApiError::PasskeyBeingChecked));
             }
             if let Err(refused) = is_spare(&tables.passkeys()?, member, &asked.credential.0) {
@@ -388,28 +402,25 @@ impl Access {
         removed.await.map_err(|_| ApiError::StorageUnavailable)??;
         known.credentials.remove(&credential);
         drop(known);
-        self.end_other_sessions(member, by);
+        self.end_sessions(member, Some(by));
         self.account_changed(member);
         Ok(())
     }
 
-    /// Ends every session of `member` but the one of `kept`, with what was begun and is not done.
-    pub(super) fn end_other_sessions(&self, member: Id, kept: SessionHandle) {
-        let now = self.now();
-        let mut state = self.state();
-        state.endings += 1;
-        state.registering.retain(|begun| begun.member != member);
-        let is_other = |session: &crate::passkeys::sessions::Session| {
-            session.member == member && session.handle != kept
-        };
-        state.sessions.end_all(is_other);
-        state.forget_ended(now);
-    }
-
-    /// Whether `session` goes on. The transaction that stores what was asked in it looks at this, where nothing comes
-    /// between.
+    /// Whether `session` goes on. The transaction that stores what was asked in it looks at [`Self::may_change`].
     pub(super) fn lasts(&self, session: SessionHandle) -> bool {
         let now = self.now();
         self.state().sessions.look(session, now).is_some()
+    }
+
+    /// Whether `member` may still change what they asked for in `session`: it goes on, and they are not suspended
+    /// (D208). It is asked in the transaction that stores the change, where nothing comes between.
+    pub(super) fn may_change(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        session: SessionHandle,
+    ) -> Result<bool, vilicus_storage::Error> {
+        Ok(self.lasts(session) && !tables.is_suspended(member)?)
     }
 }

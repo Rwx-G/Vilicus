@@ -28,7 +28,9 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;
 
-use vilicus_module_api::{ModuleDeclaration, ReadRecord, Records, Value, WriteError, Written};
+use vilicus_module_api::{
+    Found, ModuleDeclaration, ReadRecord, Records, Value, WriteError, Written,
+};
 use vilicus_storage::{Handle, Write};
 use vilicus_types::{Id, ModuleName, Rev};
 
@@ -168,6 +170,19 @@ impl Records for CorePort<'_> {
 
     fn read(&mut self, module: &str, query: &str, id: Id) -> Result<ReadRecord, WriteError> {
         self.core(|records| records.read(module, query, id))
+    }
+
+    fn find(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, WriteError> {
+        self.core(|records| records.find(table, matching, after))
+    }
+
+    fn give(&mut self, record: Id) -> Result<(), WriteError> {
+        self.core(|records| records.give(record))
     }
 }
 

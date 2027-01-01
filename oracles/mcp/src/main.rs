@@ -75,21 +75,30 @@ struct Add {
 }
 
 fn answer(request: McpRequest) -> Result<McpAnswer, Fault> {
-    let (name, arguments) = match request {
+    let (call_id, name, arguments) = match request {
         McpRequest::Discover => return Ok(McpAnswer::Discovered { build: "1.2.3" }),
         McpRequest::ListTools => {
             return Ok(McpAnswer::Tools(vec![Tool {
-                name: "add",
+                name: "add".into(),
                 description: "Adds an item.",
                 input_schema: json!({ "type": "object" }),
             }]));
         }
-        McpRequest::CallTool { name, arguments } => (name, arguments),
+        McpRequest::CallTool {
+            call_id,
+            name,
+            arguments,
+        } => (call_id, name, arguments),
     };
     match name.as_str() {
         "add" => {
             let Add { label } = arguments.read()?;
             let given = [("label".to_owned(), label.into())];
+            Ok(McpAnswer::Called(Ok(given.into_iter().collect())))
+        }
+        "called_as" => {
+            let id = call_id.ok_or(Fault::InvalidParams)?;
+            let given = [("id".to_owned(), id.to_string().into())];
             Ok(McpAnswer::Called(Ok(given.into_iter().collect())))
         }
         "denied" => Ok(McpAnswer::Called(Err(ClientError {
@@ -205,6 +214,16 @@ async fn run(checks: &mut Checks) -> Result<(), String> {
         "a-refusal-has-its-code",
         denied["structuredContent"]["code"].clone(),
         json!("policy.denied"),
+    );
+    let id = json!("017f22e2-79b0-7cc3-98c4-dc0c0c07398f");
+    let request = json!({ "name": "called_as", "_meta": { "vilicus/callId": id } });
+    let request: CallToolRequestParams = serde_json::from_value(request).expect("a call");
+    let called = client.peer().call_tool(request).await;
+    let called = serde_json::to_value(called.map_err(|error| format!("{error:?}"))?);
+    checks.is(
+        "a-call-has-the-id-of-its-client",
+        called.expect("JSON")["structuredContent"]["id"].clone(),
+        id,
     );
     let unknown = call(&client, "add", json!({ "label": "milk", "x": 1 })).await;
     checks.is(

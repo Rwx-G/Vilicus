@@ -484,7 +484,14 @@ export class OwnAccount extends Component {
     `;
   }
 
-  private passphrase({ unlocked_minutes }: MemberAccount): TemplateResult {
+  private passphrase({ unlocked_minutes, has_household }: MemberAccount): TemplateResult {
+    if (!has_household) {
+      return html`
+        <h2>${text("enroll.passphrase.field")}</h2>
+        <p>${text("profile.passphrase.not_admitted")}</p>
+        <p>${text("profile.passphrase.not_admitted.meanwhile")}</p>
+      `;
+    }
     return html`
       <h2>${text("enroll.passphrase.field")}</h2>
       ${unlocked_minutes === undefined

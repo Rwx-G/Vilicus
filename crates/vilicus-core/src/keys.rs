@@ -484,7 +484,7 @@ impl Verified {
     }
 
     /// The members whose enrollment was prepared and not made. Unless the Core holds it, such a row enrolls nobody
-    /// ([`member_keys::cancel_enrollment`](crate::member_keys::cancel_enrollment)).
+    /// ([`member_keys::remove_unused_enrollment`](crate::member_keys::remove_unused_enrollment)).
     pub(crate) fn awaiting_enrollment(&self) -> impl Iterator<Item = Id> {
         self.snapshot
             .household_access

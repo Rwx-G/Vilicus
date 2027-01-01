@@ -43,7 +43,7 @@ class ConfirmRefusal extends Confirm<Refusal> {
 }
 customElements.define("vilicus-confirm-refusal", ConfirmRefusal);
 
-/** Asks an adult to confirm that they answer for somebody whom a suspended adult added. */
+/** Asks an adult to confirm that they answer for somebody whom no adult answers for since a suspension. */
 class ConfirmTakingOver extends Confirm<Foreign> {
   protected override readonly actionName: string = "member.take_over_addition";
 
@@ -86,6 +86,8 @@ function stateOf({ state, may_refuse: mayRefuse }: PendingAddition): TemplateRes
       return html`${text("additions.delay", { until: new Date(state.value.ends_at) })}`;
     case "unreached":
       return html`${text("additions.unreached", { until: new Date(state.value.ends_at) })}`;
+    case "suspended":
+      return html`${text("additions.suspended")}`;
     case "orphaned":
       return html`${text("additions.orphaned")}`;
     case "unchecked":

@@ -9,9 +9,9 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, HostEnrollment,
-    OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay, PendingSetup, SetupPage, SetupStatus,
-    SinkDifference, Suspension, TokenStatus, WrongCodes,
+    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment,
+    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
+    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
@@ -25,7 +25,8 @@ pub use vilicus_proto::audit_sink::{
 pub use vilicus_proto::client::{
     CertificateFinding, NewMember, ReadyCertificate, RetypedGroups, ShownSecret,
 };
-pub use vilicus_proto::gateway::ListenerAddress;
+pub use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
+pub use vilicus_proto::gateway::{ListenerAddress, MAX_SETUP_ADDRESSES};
 pub use vilicus_proto::health::{
     AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
     CounterFinding, CounterFound, EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth,
@@ -37,8 +38,9 @@ pub use vilicus_proto::wire::ByteString;
 #[cfg(any(test, feature = "testing"))]
 pub use vilicus_proto::wire::{decode, encode};
 pub use vilicus_types::{
-    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName, Language,
-    MessageKey, ModuleName, RetryClass, SuspensionCause, UtcMillis,
+    AuditFlaw, AvailabilityState, ClientError, DeadlineKind, ErrorCode, Id, InstanceName,
+    InterfaceName, Language, MessageKey, ModuleName, RetryClass, SuspensionCause,
+    UNLOCK_WINDOW_MAX, UtcMillis, is_private_address, is_shared_address,
 };
 
 pub use crate::audit::watch::UNCHECKED;

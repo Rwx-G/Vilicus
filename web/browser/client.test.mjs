@@ -694,6 +694,7 @@ for (const browser of BROWSERS) {
         for (const [one, shown, hidden] of [
           [{ state: delay }, [["additions.delay", until], ["additions.by"], ["additions.refuse"]], ["additions.not_checked", "additions.by_you"]],
           [{ state: { ...delay, kind: "unreached" }, is_checked: false }, [["additions.unreached", until], ["additions.not_checked"]], []],
+          [{ state: { kind: "suspended" } }, [["additions.suspended"], ["additions.refuse"]], ["additions.take_over", "additions.due"]],
           [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due"]],
           [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned"]], ["additions.take_over"]],
           [{ state: { kind: "unchecked" }, is_checked: false }, [["additions.unchecked"]], ["additions.not_checked"]],

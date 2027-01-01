@@ -376,6 +376,8 @@ client_type! {
         device: Id,
         /// What the new member is called, as it was confirmed. The administrator has no name.
         name: Option<String>,
+        /// How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`].
+        seconds_left: Option<u16>,
         /// How long the browser may ask the person, in seconds.
         timeout_seconds: u16,
     }
@@ -869,7 +871,9 @@ client_type! {
         Delay(AdditionDelay) => "delay",
         /// The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest.
         Unreached(AdditionDelay) => "unreached",
-        /// The adult who added them is suspended. They wait until another adult takes the addition over.
+        /// They are suspended. The delay begins anew once that is lifted.
+        Suspended => "suspended",
+        /// No adult answers for them since a suspension. They wait until one takes the addition over.
         Orphaned => "orphaned",
         /// The delay is over, and nobody said at the server that they are the person who was named.
         Unchecked => "unchecked",

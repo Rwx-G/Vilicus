@@ -80,6 +80,7 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 - `crates/vilicus-core/src/passkeys/access/admitting.rs` has all of it: `standing` says how far an addition is and is the one place that does, `settle_additions` runs after an unlock and after another end for a window, `refuse` is the one refusal, for the page and for the host.
 - The delay is two deadlines of `core.db`, stored with the account by `Delays::start_addition`: `adult_veto` for the 24 hours and `adult_veto_cap` for the longest wait, whose length is `ADULT_VETO_CAP` alone.
 - `additions` in `core.db` is what says who is to be admitted. The wrap is written to `wrappers.db` first, and `core.db` forgets the addition after it. `receive_household_key` asks `core.db` once more before a member gets the key, so a wrap that was written and not stored gives nothing to somebody who was refused.
+- A suspension empties `waits_since` in `additions`, which Story 9.5 added, and ends the two deadlines beside it. Whoever was refused is no member for a command of the host either, while their keys are still to go.
 - The keys of whoever was refused are deleted by `Access::remove_refused` alone, which is `member_keys::remove_refused` and then `CoreTables::remove_refused_member`.
 - The page is `web/src/additions.ts`, at `/additions`, which reads the state and not the alert.
 
@@ -88,7 +89,7 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 - **The adult who added them may take it back also when there are other adults** (AC3; D212, point 4).
 - **"The delay runs to its maximum" is 7 days, and ends before once every adult is reached** (AC1; D212, point 2).
 - **A refusal stays possible until the household key was given**, and not during the delay alone (AC2; D212, point 5).
-- **An addition whose adult is suspended admits nobody until another adult takes it over** with a step-up on the same page (D212, point 9). No criterion has it; it closes F3 of the review of Story 9.5.
+- **An addition that lost its delay to a suspension admits nobody until an active adult takes it over** with a step-up on the same page (D212, point 9). No criterion has it; it closes F3 of the review of Story 9.5.
 - **A suspension ends the delay of an addition**, and the lift or the take-over starts it anew (D212, points 10 and 11). No criterion has it.
 - **The new member opens the household with their next unlock** (AC4; D212, point 7).
 
@@ -97,7 +98,7 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 - A member who was unlocked as they were admitted locks and unlocks once. The page says so. Story 9.3's follow-up opens what a window was left without at another end, which will do for this too once it is merged.
 - An enrollment made under another version of the household key is refused and logged, and waits until somebody refuses it: there is no rotation yet that makes one.
 - The name in an alert about somebody who was refused is gone with them once their keys are deleted; Story 9.16 shows that they are no member any more.
-- **Story 9.11, the lift of a suspension.** In the transaction in which a lift takes effect it calls `Delays::restart_addition` for each addition that is of the member who comes back or was added by them, unless the other of the two is suspended still, and tells every adult that the delay runs again. Without it `standing` finds no delay, which it reports as an error, and nobody is admitted. It sets no `is_checked`: the suspension took that back, and root checks them again. Its test: suspend, wait for the delay, lift, say yes, unlock, and nobody is admitted.
+- **Story 9.11, the lift of a suspension.** In the transaction in which a lift takes effect (`CoreDb::with_delays`) it calls `Delays::answer_for_addition`, with the adult who added them, for each addition that is of the member who comes back or was added by them, unless the other of the two is suspended still, and tells every adult that the delay runs again. A lift without it admits nobody either: `waits_since` is empty, and `standing` waits for an adult to take the addition over. It sets no `is_checked`: the suspension took that back, and root checks them again. Its test: suspend, wait for the delay, lift, say yes, unlock, and nobody is admitted.
 - Guest runs, and a real day on a real clock, were not done. The tests move both clocks.
 
 ## Result

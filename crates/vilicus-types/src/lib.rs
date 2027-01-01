@@ -147,8 +147,8 @@ pub use limits::{
 };
 pub use name::NameError;
 pub use network::{
-    AddressPrefix, PRIVATE_ADDRESSES, SHARED_ADDRESSES, is_in_prefix, is_private_address,
-    is_shared_address,
+    AddressPrefix, InterfaceName, PRIVATE_ADDRESSES, SHARED_ADDRESSES, is_in_prefix,
+    is_private_address, is_shared_address,
 };
 pub use partition::Partition;
 pub use principal::Principal;

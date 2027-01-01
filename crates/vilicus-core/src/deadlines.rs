@@ -654,15 +654,20 @@ impl Delays<'_> {
             .ok_or_else(|| vilicus_storage::Error::Io(is_there()))
     }
 
-    /// Starts the delay of `member` anew, as at their enrollment, for the adult `by` who answers for their addition now:
+    /// Has the adult `by` answer for the addition of `member` from now on, whose delay begins anew, as at their enrollment:
     /// whoever is told of it has all of it to refuse them.
-    pub(crate) fn restart_addition(
+    pub(crate) fn answer_for_addition(
         &self,
         tables: &CoreTables<'_>,
         member: Id,
         by: Id,
     ) -> Result<()> {
         end_addition(tables, member)?;
+        let since = Moment {
+            wall: self.now.wall,
+            uptime: self.time.uptime(self.now),
+        };
+        tables.set_addition_adder(member, by, since)?;
         self.start_addition(tables, member, by)
     }
 }

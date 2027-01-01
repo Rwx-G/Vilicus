@@ -78,6 +78,7 @@ So that a wrong or hostile call is stopped before it touches my data.
 **Then** it says that the action was done, or that this is not known, and never that the same call may simply be sent again; a caller that asks again with the same `call_id` gets the first outcome
 
 **Dependencies:**
+- Story 10.2: a tool is given a `Caller` (role, member, provider, scope and id of the token as types), and its arguments through `registry::read_arguments`. The pipeline holds the call to the modules, partitions and actions of `Caller::scope`, which nothing does yet, puts `Caller::token` in the entry, and brings the check that a module's tool is served to plugins and AI processes in no other way. Modules are given the values of `read_arguments` alone, and `mcp::Arguments::read` is left to tests or to its crate, since its type may be open. A call that names no tool, or not its arguments, has an entry there (AC2); one that breaks the protocol has it already (`request.malformed`). A tool starts no work beside `Execution::act`: nothing would end it with its token. A renewal of a token looks again at whether its task may go on, since `revoke_all_of` bars nothing that comes after: a count of the revocations of each member, taken as the task begins and compared under the lock of `Held::issue`, holds it
 - Story 10.2 (capability tokens)
 - Story 3.8 (events and outbox)
 

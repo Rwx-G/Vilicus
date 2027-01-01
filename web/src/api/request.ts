@@ -451,7 +451,7 @@ function isSetupStep(value: unknown): value is SetupStep {
 
 const isOptionalNumber = (value: unknown): value is number | undefined => value === undefined || typeof value === "number";
 
-const isOptionalText =(value: unknown): value is string | undefined => value === undefined || typeof value === "string";
+const isOptionalText = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
 
 export function isShownSecret(value: unknown): value is ShownSecret {
   return (
@@ -516,7 +516,8 @@ export function isNewPasskey(value: unknown): value is NewPasskey {
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
     typeof value["device"] === "string" &&
-    ["string", "undefined"].includes(typeof value["name"]) &&
+    isOptionalText(value["name"]) &&
+    isOptionalNumber(value["seconds_left"]) &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(
@@ -575,6 +576,7 @@ export function isPendingAdditions(value: unknown): value is PendingAdditions {
     hasFields(state) &&
     (state["kind"] === "unchecked" ||
       state["kind"] === "due" ||
+      state["kind"] === "suspended" ||
       state["kind"] === "orphaned" ||
       ((state["kind"] === "delay" || state["kind"] === "unreached") &&
         hasFields(state["value"]) &&

@@ -25,13 +25,21 @@
 //! # After the enrollment
 //!
 //! The new member has their own partition, and no key of the household. `core.db` has since when they wait
-//! ([`AdditionRow::enrolled`]), and whether root said that they are the person who was named
-//! ([`Access::added_member_is_checked`]). Admitting them is of Story 9.6, which counts the delay from the one and is to
-//! admit nobody without the other.
+//! ([`AdditionRow::waits_since`]), and whether root said that they are the person who was named
+//! ([`Access::added_member_is_checked`]). [`super::admitting`] counts the delay from the one and admits
+//! nobody without the other. Until then they count for nothing that an adult does ([`queue::active_adults`]).
+//!
+//! # A suspension in between
+//!
+//! Somebody may be suspended who was added and is not admitted, which is how the household keeps out whoever used the token
+//! of another person. Their addition stays: it says that they have no key of the household, without which the end of the
+//! suspension would make an adult of them. They hold up nobody else meanwhile, so there may be two whom nobody checked once
+//! it ends, and each is checked by their id. What root said of them before, and the time they waited, count no more
+//! ([`CoreTables::suspend_member`]).
 
 use vilicus_crypto::{EnrollmentToken, HouseholdKey, MemberDek, SecretText};
-use vilicus_proto::admin::{AdminToken, HostEnrollment};
-use vilicus_proto::client::{NewMember, SetupCode};
+use vilicus_proto::admin::{AdminToken, Adult, AdultsWhoAdd, HostEnrollment};
+use vilicus_proto::client::{NewMember, SetupCode, normalized};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_storage::{AdditionRow, EnrollmentIntentRow, WrapperChange};
 use vilicus_types::ONE_TIME_TOKEN_LIFETIME;
@@ -41,9 +49,10 @@ use super::*;
 use crate::audit::outcome;
 use crate::core_db::IntendedWrapperWrite;
 use crate::household::Asked;
-use crate::keys::Wrappers;
+use crate::keys::{Verified, Wrappers};
 use crate::member_keys::{
-    HeldEnrollment, MemberKeyRefused, add_member, cancel_enrollment, cancel_held_enrollment, enroll,
+    HeldEnrollment, MemberKeyRefused, add_member, cancel_held_enrollment, enroll,
+    remove_unused_enrollment,
 };
 use crate::unlock::{FirstFactor, UnlockRefused};
 
@@ -76,6 +85,8 @@ pub(crate) enum CannotAdd {
     NotAMember,
     /// They have no key of the household yet.
     NotAdmitted,
+    /// They are suspended, or the one who was added is, or there is nobody else.
+    Suspended,
     /// No member can have that name.
     Name,
     /// Another member has it.
@@ -167,15 +178,16 @@ pub(super) fn seconds(left: Duration) -> u16 {
     u16::try_from(left.as_secs()).unwrap_or(u16::MAX)
 }
 
-/// Whether the others would not tell a new member of that `name` from one there is.
-fn is_taken(known: &Known, name: &str) -> bool {
-    let name = name.to_lowercase();
-    let mut names = known.members.iter().map(|row| row.name.to_lowercase());
-    names.any(|other| other == name)
+/// Whether one of `members` has that `name` already, for somebody who types it at a terminal: in whatever form its letters
+/// come, and without regard to case. The others could not tell the two apart, and a command that takes a name would find
+/// neither.
+pub(super) fn is_taken(members: &[MemberRow], name: &str) -> bool {
+    let typed = |name: &str| normalized(&name.to_lowercase());
+    let name = typed(name);
+    members.iter().any(|row| typed(&row.name) == name)
 }
 
-/// The adults who may add another one, as far as `known` says. The one place that says so at the command: a suspended adult
-/// is to be left out here (Story 9.10).
+/// The adults who may add another one, as far as `known` says, but for an addition that nobody checked yet.
 fn adults_in(known: &Known) -> Result<Vec<&MemberRow>, CannotAdd> {
     if known.is_unsettled {
         return Err(CannotAdd::Unavailable);
@@ -187,11 +199,24 @@ fn adults_in(known: &Known) -> Result<Vec<&MemberRow>, CannotAdd> {
     if own.is_some_and(|own| own.unchecked_member.is_some()) {
         return Err(CannotAdd::FirstUnchecked);
     }
-    if known.unchecked_addition().is_some() {
-        return Err(CannotAdd::AddedUnchecked);
+    let may = |row: &&MemberRow| !known.is_waiting(row.id) && !known.suspended.contains(&row.id);
+    let adults: Vec<_> = known.members.iter().filter(may).collect();
+    if adults.is_empty() {
+        return Err(CannotAdd::Suspended);
     }
-    let is_admitted = |row: &&MemberRow| !known.is_waiting(row.id);
-    Ok(known.members.iter().filter(is_admitted).collect())
+    Ok(adults)
+}
+
+fn adult(row: &MemberRow) -> Adult {
+    Adult {
+        id: row.id,
+        name: row.name.clone(),
+    }
+}
+
+/// Whether the one of `row` is a member of whom root did not say yet that they are the person who was named.
+fn is_unchecked(row: &AdditionRow) -> bool {
+    row.enrolled.is_some() && !row.is_checked && row.refused.is_none()
 }
 
 /// Forgets the additions that nobody can go on with, which are all but that of `held`, and tells the adults of each.
@@ -223,13 +248,19 @@ impl Known {
         self.additions.iter().any(|row| row.member == member)
     }
 
-    /// The member who was added and whom nobody checked yet.
-    pub(super) fn unchecked_addition(&self) -> Option<Id> {
-        let is_unchecked = |row: &&AdditionRow| row.enrolled.is_some() && !row.is_checked;
-        self.additions
-            .iter()
-            .find(is_unchecked)
-            .map(|row| row.member)
+    /// Whether an adult refused `member`, whose keys are still to go: they are no member for anybody any more.
+    pub(super) fn is_refused(&self, member: Id) -> bool {
+        let mut additions = self.additions.iter();
+        additions.any(|row| row.member == member && row.refused.is_some())
+    }
+
+    /// Those who were added and whom nobody checked yet, in the order they were. Who is suspended holds nobody up.
+    fn unchecked(&self) -> Vec<Adult> {
+        let is_due =
+            |row: &&AdditionRow| is_unchecked(row) && !self.suspended.contains(&row.member);
+        let due = self.additions.iter().filter(is_due);
+        let row_of = |one: &AdditionRow| self.members.iter().find(|row| row.id == one.member);
+        due.filter_map(row_of).map(adult).collect()
     }
 }
 
@@ -286,13 +317,12 @@ fn write_in<T>(
 }
 
 impl Access {
-    /// Who may add an adult, and how far the one is who is being added.
-    pub(crate) async fn may_add_adult(
-        &self,
-    ) -> Result<(Vec<MemberRow>, HostEnrollment), CannotAdd> {
+    /// Who may add an adult, how far the one is who is being added, and whom nobody checked yet.
+    pub(crate) async fn may_add_adult(&self) -> Result<AdultsWhoAdd, CannotAdd> {
         self.look_at_addition();
         let known = self.settled_again().await?;
-        let adults = adults_in(&known)?.into_iter().cloned().collect();
+        let adults = adults_in(&known)?.into_iter().map(adult).collect();
+        let unchecked = known.unchecked();
         drop(known);
         // Read first: what comes after it takes the lock of the state again.
         let is_under_way = self.state().adding.now.is_some();
@@ -301,18 +331,22 @@ impl Access {
         } else {
             HostEnrollment::Nothing
         };
-        Ok((adults, stands))
+        Ok(AdultsWhoAdd {
+            adults,
+            stands,
+            unchecked,
+        })
     }
 
-    /// Has the adult `by`, whose passphrase was typed at the host, add `new`, and gives the token of the enrollment. `owed`
-    /// is the entry of a token that is made.
+    /// Has the adult `by`, whose passphrase was typed at the host, add `new`, and gives who that is and the token of the
+    /// enrollment. `owed` is the entry of a token that is made.
     pub(crate) async fn add_adult(
         &self,
         by: Id,
         new: NewMember,
         passphrase: SecretText,
         owed: OwedEntry,
-    ) -> Result<AdminToken, CannotAdd> {
+    ) -> Result<(Id, AdminToken), CannotAdd> {
         // Before anything is waited for: a lock from now on ends it.
         let asked = self.household().asked(by);
         let _alone = self.0.step.lock().await;
@@ -321,6 +355,12 @@ impl Access {
         let name = {
             let known = self.settled_again().await?;
             let adults = adults_in(&known)?;
+            if !known.unchecked().is_empty() {
+                return Err(CannotAdd::AddedUnchecked);
+            }
+            if known.suspended.contains(&by) {
+                return Err(CannotAdd::Suspended);
+            }
             if known.is_waiting(by) {
                 return Err(CannotAdd::NotAdmitted);
             }
@@ -328,7 +368,7 @@ impl Access {
                 return Err(CannotAdd::NotAMember);
             }
             let name = checked_name(&new.name).map_err(|_| CannotAdd::Name)?;
-            if is_taken(&known, &name) {
+            if is_taken(&known.members, &name) {
                 return Err(CannotAdd::NameTaken);
             }
             name
@@ -340,7 +380,9 @@ impl Access {
         let household_key = self.authorized(by, passphrase, how).await?;
         let at = self.0.clocks.read();
         let member = new_id(at.wall).map_err(|_| CannotAdd::NoToken)?;
-        // Known here before it is stored anywhere: what nobody holds is taken away wherever it is found.
+        // Known here before it is stored anywhere: what nobody holds is taken away wherever it is found. And not while
+        // what is known is being read, which asks who is held first and forgets the others after it.
+        let known = self.0.known.lock().await;
         self.state().adding.now = Some(Addition {
             member,
             by,
@@ -349,6 +391,7 @@ impl Access {
             token: None,
             stage: Stage::Preparing,
         });
+        drop(known);
         let prepared = self
             .prepare(member, (by, asked), at.wall, household_key, owed)
             .await;
@@ -371,10 +414,11 @@ impl Access {
             one.stage = Stage::Open(Box::new(held));
         }
         let left = state.adding.left(member, self.now());
-        Ok(AdminToken {
+        let given = AdminToken {
             token,
             seconds_left: left.unwrap_or_default().as_secs(),
-        })
+        };
+        Ok((member, given))
     }
 
     /// The key of the household, by the passphrase of `by`, for `how`. The audit log has whose it was to be.
@@ -393,7 +437,7 @@ impl Access {
             self.failed(how, failed);
             why
         };
-        let opened = self.open_dek(by, FirstFactor::of_host(by), passphrase);
+        let opened = self.open_dek(by, FirstFactor::at_host(by), passphrase);
         let (wrappers, opened, _in_flight) = opened.await.map_err(|refused| {
             if let Some(alert) = refused.alert() {
                 self.0.alerts.raise(alert);
@@ -552,8 +596,18 @@ impl Access {
         }
     }
 
+    /// Who of `set`, as `wrappers.db` was read, waits for an enrollment that nobody holds. To be asked after that reading:
+    /// whoever has a row in it was held before it was written. They may have enrolled since, which
+    /// [`remove_left`](Self::remove_left) looks at.
+    pub(super) fn left_in(&self, set: &Verified) -> Vec<Id> {
+        let held = self.state().adding.member();
+        let is_left = |member: &Id| Some(*member) != held;
+        set.awaiting_enrollment().filter(is_left).collect()
+    }
+
     /// Takes the rows of `left` out of `wrappers.db`, additions that nobody holds any more, under the key of an adult who
-    /// was just let in, and gives the key back. What fails is left to the next one.
+    /// was just let in, and gives the key back. Who enrolled meanwhile keeps all they have. What fails is left to the next
+    /// one.
     pub(super) async fn remove_left(
         &self,
         household_key: HouseholdKey,
@@ -563,11 +617,11 @@ impl Access {
         for member in left {
             let own = Arc::clone(&household_key);
             let removed = self.write_wrappers(move |wrappers, copy| {
-                let held = &mut HeldEnrollment::default();
-                cancel_enrollment(wrappers, held, &own, copy, member)
+                remove_unused_enrollment(wrappers, &own, copy, member)
             });
-            if let Err(why) = removed.await {
-                self.log_not_written(member, &why);
+            match removed.await {
+                Ok(_) | Err(NotWritten::Refused(MemberKeyRefused::NotAwaited)) => {}
+                Err(why) => self.log_not_written(member, &why),
             }
         }
         Arc::into_inner(household_key)
@@ -753,6 +807,10 @@ impl Access {
 
     /// The intent, and the write of the keys after it. It gives back what was held for the next try, and how the write
     /// ended, if it was begun, with the hold on that file. `core.db` is still to be settled by what the file has.
+    ///
+    /// The caller holds the lock of the steps. What is known is locked before the hold on `wrappers.db` is taken, and
+    /// [`store_added`](Self::store_added) locks it once more while it has that hold: only whoever has the lock of the
+    /// steps may wait for the hold with what is known locked, or the two would wait for each other.
     pub(super) async fn write_added(
         &self,
         intent: EnrollmentIntentRow,
@@ -817,10 +875,18 @@ impl Access {
         let household = self.household().clone();
         move |tables| {
             let is_added = |row: &AdditionRow| row.member == member && row.enrolled.is_none();
-            // The one place that says, in the transaction that stores, whether `by` may add still. That they were not
-            // suspended since is to be asked here too (Story 9.10).
-            let is_as_asked = by.is_some_and(|(by, asked)| household.is_as_asked(by, asked));
-            if !is_as_asked || !tables.additions()?.iter().any(is_added) {
+            // The one place that says, in the transaction that stores, whether `by` may add still.
+            let may_add = match by {
+                Some((by, asked)) => {
+                    household.is_as_asked(by, asked) && !tables.is_suspended(by)?
+                }
+                None => false,
+            };
+            if !may_add || !tables.additions()?.iter().any(is_added) {
+                return Ok(Err(ApiError::SessionEnded));
+            }
+            // The browser is told that it is over, and not that there is somebody of that name.
+            if is_taken(&tables.members()?, &intent.member().name) {
                 return Ok(Err(ApiError::SessionEnded));
             }
             if let Some(refused) = told_of_unstorable(tables, &intent)? {
@@ -834,39 +900,60 @@ impl Access {
         }
     }
 
-    /// The member who was added and whom nobody checked yet.
-    async fn unchecked_added(&self) -> Result<Id, CannotAdd> {
+    /// That `member` was added, and nobody checked them yet.
+    async fn is_to_be_checked(&self, member: Id) -> Result<(), CannotAdd> {
         let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(CannotAdd::Unavailable);
         }
-        known.unchecked_addition().ok_or(CannotAdd::NotUnderWay)
-    }
-
-    /// Ends every session of the member who was added, whom nobody checked yet: root had the Gateway started again, and
-    /// they sign in once more.
-    pub(crate) async fn sign_added_member_out(&self) -> Result<(), CannotAdd> {
-        self.end_sessions_of(self.unchecked_added().await?);
+        let is_theirs = |row: &&AdditionRow| row.member == member;
+        let row = known.additions.iter().find(is_theirs);
+        if !row.is_some_and(is_unchecked) {
+            return Err(CannotAdd::NotUnderWay);
+        }
+        if known.suspended.contains(&member) {
+            return Err(CannotAdd::Suspended);
+        }
         Ok(())
     }
 
-    /// Whether the member who was added, and whom nobody checked yet, has a session.
-    pub(crate) async fn is_added_member_signed_in(&self) -> Result<bool, CannotAdd> {
-        let member = self.unchecked_added().await?;
+    /// Ends every session of `member`, who was added and whom nobody checked yet: root had the Gateway started again, and
+    /// they sign in once more.
+    pub(crate) async fn sign_added_member_out(&self, member: Id) -> Result<(), CannotAdd> {
+        self.is_to_be_checked(member).await?;
+        self.end_sessions_of(member);
+        Ok(())
+    }
+
+    /// Whether `member`, who was added and whom nobody checked yet, has a session.
+    pub(crate) async fn is_added_member_signed_in(&self, member: Id) -> Result<bool, CannotAdd> {
+        self.is_to_be_checked(member).await?;
         let now = self.now();
         Ok(self.state().sessions.has_one_of(member, now))
     }
 
-    /// Stores, with the entry `owed`, that root saw the person they named signed in as the member who was added.
-    pub(crate) async fn added_member_is_checked(&self, owed: OwedEntry) -> Result<(), CannotAdd> {
-        let member = self.unchecked_added().await?;
-        let mut known = self.known().await?;
+    /// Stores, with the entry `owed`, that root saw the person they named signed in as `member`, who was added.
+    pub(crate) async fn added_member_is_checked(
+        &self,
+        member: Id,
+        owed: OwedEntry,
+    ) -> Result<(), CannotAdd> {
+        let mut known = self.settled_again().await?;
         let checked = self.core_db()?.passkeys(move |tables| {
+            let additions = tables.additions()?;
+            let row = additions.iter().find(|row| row.member == member);
+            if !row.is_some_and(is_unchecked) {
+                return Ok(Err(CannotAdd::NotUnderWay));
+            }
+            // They may have been since root saw them signed in.
+            if tables.is_suspended(member)? {
+                return Ok(Err(CannotAdd::Suspended));
+            }
             tables.set_addition_checked(member)?;
             keep_entry(tables, &owed)?;
-            tables.additions()
+            Ok(Ok(tables.additions()?))
         });
-        known.additions = checked.await.map_err(|_| CannotAdd::Unavailable)?;
+        known.additions = checked.await.map_err(|_| CannotAdd::Unavailable)??;
         Ok(())
     }
 }

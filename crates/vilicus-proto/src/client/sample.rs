@@ -179,6 +179,7 @@ pub fn new_passkey() -> NewPasskey {
         algorithms: vec![PasskeyAlgorithm::Es256, PasskeyAlgorithm::Rs256],
         device: id(),
         name: Some(new_member().name),
+        seconds_left: Some(840),
         timeout_seconds: 300,
     }
 }
@@ -335,6 +336,7 @@ pub fn pending_additions() -> PendingAdditions {
     let states = [
         AdditionState::Delay(delay()),
         AdditionState::Unreached(delay()),
+        AdditionState::Suspended,
         AdditionState::Orphaned,
         AdditionState::Unchecked,
         AdditionState::Due,

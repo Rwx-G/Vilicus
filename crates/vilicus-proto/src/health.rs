@@ -207,7 +207,9 @@ words! {
         Delay => "delay",
         /// It goes on, since the alerts do not reach an adult.
         Unreached => "unreached",
-        /// The adult who added them is suspended, and nobody took the addition over.
+        /// They are suspended.
+        Suspended => "suspended",
+        /// No adult answers for them since a suspension.
         Orphaned => "orphaned",
         /// It is over, and nobody checked who they are.
         Unchecked => "unchecked",

@@ -89,6 +89,172 @@ fn shown(observed: Observed) -> (String, u8) {
 
 const WELL: [UnitState; 4] = [UnitState::Runs; 4];
 
+/// The sockets of an instance that is set up, listening at these addresses, without an overlay network.
+fn listening_at(addresses: &[&str]) -> Listening {
+    let mut sockets = SOCKETS.map(|_| SocketState::MISSING);
+    for (socket, port) in sockets.iter_mut().zip([443, 8443]) {
+        socket.state = UnitState::Runs;
+        let address = |one: &&str| SocketAddr::new(one.parse().expect("an address"), port);
+        socket.addresses = addresses.iter().map(address).collect();
+    }
+    sockets[2].state = UnitState::Stopped;
+    let open = sockets.iter().flat_map(|socket| socket.addresses.clone());
+    Listening {
+        open: Some(Open::told_apart(open.collect(), &sockets)),
+        sockets: Some(sockets),
+        own: Some(
+            ["127.0.0.1", "10.0.0.10"]
+                .map(|one| one.parse().expect("one"))
+                .into(),
+        ),
+        is_cut_short: false,
+    }
+}
+
+/// An instance that is well but for where it listens.
+fn with_listening(listening: Listening) -> (String, u8) {
+    shown(Observed {
+        listening,
+        ..observed(well())
+    })
+}
+
+/// Story 11.2: where Vilicus listens is told, with whether it is public, which root knows and is nothing to see to.
+#[test]
+fn the_addresses_of_the_sockets_are_told() {
+    let (said, status) = with_listening(listening_at(&["127.0.0.1", "10.0.0.10", "fd00::10"]));
+    assert_eq!(status, 0, "{said}");
+    for one in [
+        "127.0.0.1:443, 10.0.0.10:443, [fd00::10]:443",
+        "10.0.0.10:8443",
+    ] {
+        assert!(said.contains(one), "{said}");
+    }
+    assert!(said.contains("The setup             not open"), "{said}");
+    assert!(
+        !said.contains("Overlay") && !said.contains("internet"),
+        "{said}"
+    );
+    assert!(!said.contains("is not shown"), "{said}");
+    // One of the shared space that no overlay socket has is public too, as the command says.
+    for public in ["198.51.100.7", "0.0.0.0", "::", "100.64.0.7"] {
+        let (said, status) = with_listening(listening_at(&["10.0.0.10", public]));
+        assert_eq!(status, 0, "{said}");
+        assert!(said.contains("the internet may reach Vilicus"), "{said}");
+    }
+    let many: Vec<String> = (10..30).map(|i| format!("10.0.0.{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (said, _) = with_listening(listening_at(&many));
+    assert!(said.contains("10.0.0.17:443 and 12 more"), "{said}");
+    let (said, status) = with_listening(listening_at(&["127.0.0.1"]));
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("Only this host reaches these"), "{said}");
+    let (said, status) = with_listening(listening_at(&["127.0.0.1", "10.0.0.11"]));
+    assert_eq!(status, 5);
+    assert!(said.contains("--private-addresses"), "{said}");
+}
+
+/// Story 11.2: the status goes by what the kernel has open. What was written and does not hold yet, in either direction, and
+/// a change that nobody ended, are to be seen to, and what cannot be looked at is not known.
+#[test]
+fn what_is_written_is_never_taken_for_what_is_open() {
+    let differs = "What is written of where Vilicus listens is not what it does";
+    for (written, open, is_public) in [
+        ("10.0.0.10", "198.51.100.7", true),
+        ("198.51.100.7", "10.0.0.10", false),
+    ] {
+        let mut listening = listening_at(&[written]);
+        listening.open = listening_at(&[open]).open;
+        let (said, status) = with_listening(listening);
+        assert_eq!(status, 5);
+        assert!(
+            said.contains(differs) && said.contains(&format!("{open}:443")),
+            "{said}"
+        );
+        assert_eq!(said.contains("the internet may reach"), is_public, "{said}");
+        assert!(!said.contains(&format!("{written}:443")), "{said}");
+    }
+    let mut listening = listening_at(&["10.0.0.10"]);
+    listening.sockets.as_mut().expect("there")[0].is_unread = true;
+    let (said, status) = with_listening(listening);
+    assert!(status == 5 && said.contains(differs), "{said}");
+    // The setup that the Gateway let go of is nothing to see to; the page of the client is.
+    for (place, status_of_it) in [(0, 5), (2, 0)] {
+        let mut listening = listening_at(&["10.0.0.10"]);
+        let socket = &mut listening.sockets.as_mut().expect("there")[place];
+        socket.state = UnitState::Runs;
+        socket.addresses = vec!["10.0.0.10:8444".parse().expect("an address")];
+        let (said, status) = with_listening(listening);
+        assert_eq!(status, status_of_it, "{said}");
+    }
+    let mut listening = listening_at(&["10.0.0.10"]);
+    listening.is_cut_short = true;
+    let (said, status) = with_listening(listening);
+    assert!(status == 5 && said.contains("cut short"), "{said}");
+    for has_sockets in [false, true] {
+        let mut listening = listening_at(&["10.0.0.10"]);
+        listening.open = None;
+        listening.sockets = listening.sockets.filter(|_| has_sockets);
+        let (said, status) = with_listening(listening);
+        assert!(
+            status == 5 && said.contains("IT IS NOT KNOWN WHETHER"),
+            "{said}"
+        );
+        assert!(!said.contains("10.0.0.10"), "{said}");
+    }
+}
+
+/// Story 11.2, AC5: an overlay network that was named and is not listened on is something to see to; the Gateway that
+/// does not run is told already.
+#[test]
+fn an_overlay_network_that_is_not_served_is_to_be_seen_to() {
+    let place = SOCKETS.iter().position(|unit| *unit == OVERLAY_SOCKET);
+    let of = |state| {
+        let mut listening = listening_at(&["10.0.0.10"]);
+        let sockets = listening.sockets.as_mut().expect("there");
+        let address: SocketAddr = "100.64.0.7:443".parse().expect("an address");
+        let overlay = &mut sockets[place.expect("one")];
+        overlay.state = state;
+        overlay.is_bound = true;
+        overlay.addresses = vec![address];
+        let mut open = listening.open.take().expect("there").to_all;
+        open.push(address);
+        listening.open = Some(Open::told_apart(open, sockets));
+        listening
+    };
+    let (said, status) = with_listening(of(UnitState::Runs));
+    assert_eq!(status, 0, "{said}");
+    assert!(
+        said.contains("Overlay network       100.64.0.7:443"),
+        "{said}"
+    );
+    assert!(!said.contains("internet"), "{said}");
+    for state in [UnitState::Failed, UnitState::Stopped, UnitState::Starts] {
+        let (said, status) = with_listening(of(state));
+        assert_eq!(status, 5);
+        assert!(said.contains("restart vilicus-gateway` has"), "{said}");
+        // The Gateway has a socket that nobody can tell the interface of.
+        assert!(
+            said.contains("Not known for whom    100.64.0.7:443"),
+            "{said}"
+        );
+    }
+    let mut observed = observed(well());
+    observed.listening = of(UnitState::Stopped);
+    observed.units = Some([
+        UnitState::Runs,
+        UnitState::Stopped,
+        UnitState::Runs,
+        UnitState::Runs,
+    ]);
+    let (said, _) = shown(observed);
+    assert!(
+        !said.contains("on the overlay network that was named"),
+        "{said}"
+    );
+    assert!(said.contains("at another port is not shown"), "{said}");
+}
+
 /// A certificate that browsers take.
 fn good(is_near: bool) -> CertificateHealth {
     CertificateHealth {
@@ -157,6 +323,7 @@ fn secret(judged: Judged, copy: Copied) -> Told {
 fn observed(health: InstanceHealth) -> Observed {
     Observed {
         units: Some(WELL),
+        listening: listening_at(&["127.0.0.1"]),
         core: Ok(AdminReply::Health(Box::new(health))),
         audit_writer: Ok(Some(42)),
         host_secret: Some(secret(Judged::Fits, Copied::OpensThem)),
@@ -774,6 +941,12 @@ fn nobody_is_well_for_want_of_an_answer() {
     });
     let nobody = || Observed {
         units: None,
+        listening: Listening {
+            sockets: None,
+            open: None,
+            own: None,
+            is_cut_short: false,
+        },
         core: Err(AskError::NoPlace),
         audit_writer: Err(AskError::NoAnswer),
         host_secret: Some(secret(Judged::Unused, Copied::None)),

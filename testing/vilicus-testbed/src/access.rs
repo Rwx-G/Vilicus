@@ -241,7 +241,9 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
             _ => panic!("no code waits"),
         },
         Ok(AdminReply::AdminCode(code)) => json!({ "secret": code.secret, "groups": code.groups }),
-        Ok(AdminReply::AdminToken(given)) => given.token.to_text().into(),
+        Ok(AdminReply::AdminToken(given) | AdminReply::AdditionBegun { token: given, .. }) => {
+            given.token.to_text().into()
+        }
         Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
         Ok(AdminReply::SignedIn(is_signed_in)) => is_signed_in.into(),
         Ok(_) => "done".into(),
@@ -251,6 +253,15 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
 
 impl Test {
     /// What the Core answers to root, or the code of its refusal.
+    /// The adult who was added and whom nobody checked yet.
+    async fn unchecked(&self) -> Id {
+        let host = self.host.as_ref().expect("an instance to set up");
+        match host.ask(AdminRequest::MayAddAdult).await {
+            Ok(AdminReply::AdultsWhoAdd(who)) => who.unchecked.first().expect("one").id,
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn at_the_host(&self, request: AdminRequest) -> Value {
         let host = self.host.as_ref().expect("an instance to set up");
         said(host.ask(request).await)
@@ -383,8 +394,16 @@ impl Test {
                 let new = NewMember { name, language };
                 said(host.add_adult(by, new, &passphrase).await)
             }
-            Asked::AddedSignOut {} => self.at_the_host(AdminRequest::AddedMemberSignOut).await,
-            Asked::AddedSignedIn {} => self.at_the_host(AdminRequest::AddedMemberSignedIn).await,
+            Asked::AddedSignOut {} => {
+                let member = self.unchecked().await;
+                let asked = AdminRequest::AddedMemberSignOut { member };
+                self.at_the_host(asked).await
+            }
+            Asked::AddedSignedIn {} => {
+                let member = self.unchecked().await;
+                let asked = AdminRequest::AddedMemberSignedIn { member };
+                self.at_the_host(asked).await
+            }
             Asked::PushServer { is_away } => {
                 let host = self.host.as_ref().expect("an instance to set up");
                 host.phone().set_away(is_away);

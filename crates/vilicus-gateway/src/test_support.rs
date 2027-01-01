@@ -401,6 +401,7 @@ pub(crate) fn new_passkey() -> NewPasskey {
         algorithms: vec![PasskeyAlgorithm::Es256],
         device: member(),
         name: None,
+        seconds_left: None,
         timeout_seconds: 300,
     }
 }

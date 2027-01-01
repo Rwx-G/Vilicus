@@ -9,7 +9,7 @@ use vilicus_types::{ADULT_VETO_CAP, ADULT_VETO_DELAY};
 use super::*;
 use crate::alert::MemberKeyCheck;
 use crate::member_keys::admit_member;
-use crate::passkeys::access::admitting::{CannotRefuse, Standing, standing};
+use crate::passkeys::access::admitting::{Admission, CannotRefuse, Standing, standing};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -32,9 +32,21 @@ impl Waiting {
     }
 
     fn check(&self) {
-        let owed = self.home.wizard.made.entry();
-        let checked = self.core().access.added_member_is_checked(owed);
-        self.core().wait(checked).expect("checked");
+        self.home.checks(self.noah.member).expect("checked");
+    }
+
+    /// Ella, one of two adults, added Zoe, who enrolled.
+    fn adds_zoe(&self) -> Newcomer {
+        let home = &self.home;
+        let token = home.add_by(home.ella.member, zoe(), PASSPHRASE);
+        let code = SetupCode {
+            code: token.expect("a token").token.to_text(),
+        };
+        let held = home.wizard.bring(&code).expect("opened").secret;
+        let zoe = home.wizard.newcomer_on(&held, 5);
+        home.goes_on(&zoe);
+        home.ends(&zoe).expect("enrolled");
+        zoe
     }
 
     /// Lets `time` go by, for both clocks, and the deadlines that end in it with them.
@@ -234,7 +246,7 @@ fn an_unlock_after_the_day_admits_them() {
     assert!(has_household(&state));
     home.turns_until(|| home.wizard.rooms.are_open(noah.member) == [true, true]);
     let told = waiting.core().wait(waiting.core().access.may_add_adult());
-    assert_eq!(told.expect("told").0.len(), 2);
+    assert_eq!(told.expect("told").adults.len(), 2);
     assert!(waiting.pending(&session).is_empty());
 }
 
@@ -342,18 +354,7 @@ fn any_adult_refuses_and_nobody_else() {
     let _alone = alone();
     let (waiting, ella) = Waiting::admitted("refusing-other");
     let (home, noah) = (&waiting.home, &waiting.noah);
-    let zoe_by_name = NewMember {
-        name: "Zoe".to_owned(),
-        ..noah_by_name()
-    };
-    let token = home.add_by(home.ella.member, zoe_by_name, PASSPHRASE);
-    let code = SetupCode {
-        code: token.expect("a token").token.to_text(),
-    };
-    let held = home.wizard.bring(&code).expect("opened").secret;
-    let zoe = home.wizard.newcomer_on(&held, 5);
-    home.goes_on(&zoe);
-    home.ends(&zoe).expect("enrolled");
+    let zoe = waiting.adds_zoe();
 
     let own = waiting.pending(&zoe.session);
     let told: Vec<_> = own.iter().map(|one| (one.member, one.may_refuse)).collect();
@@ -381,57 +382,113 @@ fn any_adult_refuses_and_nobody_else() {
 }
 
 /// Nobody is admitted for whom no active adult answers: one of them takes the addition over, by the word of their passkey,
-/// and the others have another day to refuse.
+/// and all of them have another day to refuse.
 #[test]
 fn an_addition_whose_adult_is_gone_waits_for_another() {
     let _alone = alone();
-    let waiting = Waiting::new("admitting-orphaned");
-    let (ella, noah) = (&waiting.home.ella, &waiting.noah);
-    waiting.check();
+    let (waiting, _) = Waiting::admitted("admitting-orphaned");
+    let (home, noah) = (&waiting.home, &waiting.noah);
+    let (core, zoe) = (waiting.core(), waiting.adds_zoe());
+    home.checks(zoe.member).expect("checked");
     let begins = |session: &SessionSecret| {
-        let by = waiting.core().admitted(session).expect("let in");
-        let asked = AdditionToSettle {
-            member: noah.member,
-        };
-        let access = &waiting.core().access;
-        waiting.core().wait(access.begin_taking_over(&by, asked))
+        let by = core.admitted(session).expect("let in");
+        let asked = AdditionToSettle { member: zoe.member };
+        core.wait(core.access.begin_taking_over(&by, asked))
     };
     // There is nothing to take over of one who is there.
-    assert_eq!(begins(&ella.session).map(drop), Err(ApiError::AdditionOver));
-    assert_eq!(begins(&noah.session).map(drop), Err(ApiError::NotFound));
-    let (member, gone) = (noah.member, new_id());
-    waiting
-        .home
-        .wizard
-        .read(move |tables| tables.set_addition_adder(member, gone));
+    let session = core.login_on(&noah.device, &noah.soft);
+    assert_eq!(begins(&session).map(drop), Err(ApiError::AdditionOver));
+    assert_eq!(begins(&zoe.session).map(drop), Err(ApiError::NotFound));
+
+    // A day that passed before the suspension counts for nothing after it.
     waiting.pass(ADULT_VETO_DELAY);
-    let session = waiting.ella_unlocks();
-    waiting.waits(Some(Standing::Orphaned));
+    assert_eq!(waiting.standing(), Some(Standing::Due));
+    let ella = home.ella.member;
+    home.suspend(ella, ella, PASSPHRASE).expect("suspended");
+    let session = waiting.unlocked(noah, THEIRS);
+    waiting.settles();
+    assert_eq!(waiting.standing(), Some(Standing::Orphaned));
     assert_eq!(waiting.told_to_root(), [AdditionStage::Orphaned]);
+    for by in [ella, zoe.member] {
+        let taken = core.wait(core.access.take_over(by, zoe.member));
+        assert_eq!(taken, Err(CannotRefuse::NotTheirs));
+    }
     let prompt = begins(&session).expect("asked");
-    let confirmed = confirm(&prompt, &ella.soft);
-    waiting
-        .core()
-        .step_up(&session, &confirmed)
-        .expect("taken over");
+    let confirmed = confirm(&prompt, &noah.soft);
+    core.step_up(&session, &confirmed).expect("taken over");
     let told = AdultsAlert::AdditionTakenOver {
-        member,
-        by: ella.member,
+        member: zoe.member,
+        by: noah.member,
     };
-    assert_eq!(waiting.home.told(&told.into()), 1);
+    assert_eq!(home.told(&told.into()), 1);
     let begun = waiting.standing();
     assert!(matches!(begun, Some(Standing::Delay { .. })));
-    waiting.waits(begun);
     waiting.pass(ADULT_VETO_DELAY - MINUTE);
-    waiting.waits(begun);
+    waiting.unlocked(noah, THEIRS);
+    waiting.settles();
+    assert_eq!(waiting.standing(), begun);
     waiting.pass(2 * MINUTE);
+    waiting.unlocked(noah, THEIRS);
+    home.turns_until(|| home.additions().is_empty());
+    let access = home.access_of(zoe.member);
+    assert!(matches!(access, Some(HouseholdAccess::Active { .. })));
+}
+
+/// Whoever is suspended while they wait is given nothing, whatever time passes, and is refused all the same. Nothing of them
+/// is left then, and their name is free.
+#[test]
+fn who_is_suspended_is_not_admitted_and_can_still_be_refused() {
+    let _alone = alone();
+    let waiting = Waiting::new("admitting-suspended");
+    let (ella, noah) = (&waiting.home.ella, &waiting.noah);
+    waiting.check();
+    waiting.pass(ADULT_VETO_DELAY);
     waiting.waits(Some(Standing::Due));
-    let session = waiting.core().login_on(&ella.device, &ella.soft);
     waiting
         .home
-        .unlock(&session, PASSPHRASE)
-        .expect("another end");
-    waiting.admits();
+        .suspend(noah.member, ella.member, PASSPHRASE)
+        .expect("suspended");
+    let session = waiting.ella_unlocks();
+    waiting.waits(Some(Standing::Suspended));
+    assert_eq!(waiting.told_to_root(), [AdditionStage::Suspended]);
+    let deadlines = waiting.home.wizard.read(|tables| tables.deadlines());
+    assert!(!deadlines.iter().any(|row| row.deadline.subject == noah.member));
+    let [shown] = &*waiting.pending(&session) else {
+        panic!("one waits");
+    };
+    assert_eq!(shown.state, AdditionState::Suspended);
+    assert!(shown.may_refuse && !shown.is_checked);
+
+    waiting.refuse(ella, &session, noah.member);
+    assert_eq!(waiting.told_refused(noah.member, ella.member, true), 1);
+    waiting.ella_unlocks();
+    waiting
+        .home
+        .turns_until(|| waiting.home.additions().is_empty());
+    waiting.home.has_nothing_of(noah.member, false);
+    let suspended = waiting.home.wizard.read(|tables| tables.suspended_members());
+    assert_eq!(suspended, []);
+    let token = waiting.home.add_by(ella.member, noah_by_name(), PASSPHRASE);
+    token.expect("a token");
+}
+
+/// A passphrase of somebody who was refused opens nothing at the host either, while their keys are there still.
+#[test]
+fn who_was_refused_is_not_unlocked_at_the_host() {
+    let _alone = alone();
+    let waiting = Waiting::new("refused-at-host");
+    let (ella, noah) = (&waiting.home.ella, &waiting.noah);
+    let (core, access) = (waiting.core(), &waiting.core().access);
+    let named = || core.wait(access.members_named("Noah")).expect("read");
+    assert_eq!(named().len(), 1);
+    waiting.refuse(ella, &ella.session, noah.member);
+    assert_eq!(named().len(), 0);
+    let listed = core.wait(access.members_at_host()).expect("read");
+    let listed: Vec<Id> = listed.iter().map(|one| one.id).collect();
+    assert_eq!(listed, [ella.member]);
+    let unlocked = core.wait(access.unlock_at_host(noah.member, secret_text(THEIRS), 60));
+    assert!(unlocked.is_err());
+    assert!(!waiting.home.wizard.rooms.are_open(noah.member)[1]);
 }
 
 /// At the host the passphrase of an adult refuses them, whose keys go at once. Without it nothing changes.
@@ -494,13 +551,39 @@ fn a_refusal_wins_over_a_wrap_that_core_db_does_not_know() {
     waiting.wraps_alone();
     waiting.refuse(ella, &ella.session, noah.member);
     let stored = waiting.core().access.admit_as_wrapped(noah.member);
-    assert!(matches!(waiting.core().wait(stored), Ok(false)));
+    assert!(matches!(waiting.core().wait(stored), Ok(Admission::Refused)));
     waiting.is_shut_out(noah);
     waiting.ella_unlocks();
     waiting
         .home
         .turns_until(|| waiting.home.additions().is_empty());
     waiting.home.has_nothing_of(noah.member, false);
+    assert_eq!(waiting.told_admitted(), 0);
+}
+
+/// Nor does the wrap alone admit somebody who is not due: before the day is over, or once they are suspended, whatever time
+/// passes after that.
+#[test]
+fn a_wrap_alone_admits_nobody_who_is_not_due() {
+    let _alone = alone();
+    let waiting = Waiting::new("admitting-wrapped");
+    waiting.check();
+    waiting.wraps_alone();
+    let session = waiting.unlocked(&waiting.noah, THEIRS);
+    assert!(!has_household(
+        &waiting.core().session(&session).expect("lasts")
+    ));
+    waiting.ella_unlocks();
+    waiting.settles();
+    assert!(matches!(waiting.standing(), Some(Standing::Delay { .. })));
+
+    let (ella, noah) = (waiting.home.ella.member, waiting.noah.member);
+    let suspended = waiting.home.suspend(noah, ella, PASSPHRASE);
+    suspended.expect("suspended");
+    waiting.pass(ADULT_VETO_CAP);
+    waiting.ella_unlocks();
+    waiting.settles();
+    assert_eq!(waiting.standing(), Some(Standing::Suspended));
     assert_eq!(waiting.told_admitted(), 0);
 }
 

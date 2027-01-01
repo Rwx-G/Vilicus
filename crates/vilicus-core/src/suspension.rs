@@ -24,7 +24,6 @@ use vilicus_storage::{CoreTables, SuspensionId};
 use vilicus_types::{ActionName, DeadlineKind, Id, UtcMillis};
 
 use crate::core_db::{CoreDbError, Opening};
-use crate::passkeys::access::admitting::admitted_adults;
 use crate::passkeys::access::{Access, Admitted};
 use crate::passkeys::step_up::{Done, NotDone, StepUpAction};
 
@@ -56,7 +55,7 @@ impl Part {
             .iter()
             .any(|row| !row.is_over && row.deadline.gained_by == Some(member));
         Ok(Self {
-            may_acknowledge: !is_recovered && admitted_adults(tables)?.contains(&member),
+            may_acknowledge: !is_recovered && queue::active_adults(tables)?.contains(&member),
             is_own,
         })
     }

@@ -1,4 +1,5 @@
-# Stories 8.4 and 9.1: the whole setup of an installed instance, from its code to its first member, and Story 8.5: another
+# Stories 8.4, 9.1 and 9.3: the whole setup of an installed instance, from its code to its first member, who unlocks and
+# locks, and Story 8.5: another
 # admin recovery code, and the way back with it. On the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
@@ -143,7 +144,7 @@ test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
-shows "the setup is being finished, or the administrator brought back, at another terminal"
+shows "the setup is being finished, the administrator brought back, or the first member enrolled, at another terminal"
 root_runs "vilicus status, after the command was cut short" 5 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
@@ -310,10 +311,53 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1
 passphrase=$(od -An -N 16 -tx4 /dev/urandom | tr -s ' ' ' ' | sed 's/^ //')
 topic=vilicus-gate-member-4b6n0z7f3k9q2m5x
+# How the enrollment begins: the administrator confirms it, or root does with the admin recovery code (Story 9.2), whose
+# token is left in `token`.
+confirms() {
+  gets "the administrator confirms the enrollment, and it begins" 200 '"kind":"passphrase"' enroll "$administration" '{"name":"Ella","language":"fr"}'
+}
+root_enrolls() {
+  echo "$kept" >"$work/typed"
+  mkfifo "$work/go"
+  # The command stays open until the member signed in at the end. What is written to `go` is what the operator types.
+  sudo python3 "$here/pty_driver.py" expect "The name of the first member" expect ": " send 'Ella\n' \
+    expect "The language" expect ": " send 'fr\n' expect "not shown as you type it: " echo off answer "cat $work/typed" \
+    expect "to end this command before: " \
+    answer "tee $work/screen | python3 $here/administrator_browser.py $work/member $setup $authority enroll-from-host && touch $work/begun" \
+    expect "Nobody is a member yet" expect ": " answer "cat $work/go" \
+    expect "restarted and signed them out" expect "yes or no: " send '\n' expect "yes or no: " answer "cat $work/go" \
+    expect "nobody signed in as the first member since" expect "yes or no: " answer "touch $work/asked && cat $work/go" \
+    expect "The first member of this instance is Ella" -- /usr/bin/vilicus member enroll-first >"$work/shown" 2>&1 &
+  command_of_root=$!
+  wait_for "root has the token brought" test -e "$work/begun"
+  token=$(sudo grep -aoE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' "$work/screen" | tail -1)
+  # Root made it, as the one who types at the terminal.
+  sudo chown -R "$(id -u)" "$work/member"
+  gets "root has the enrollment begun" 200 '"kind":"passphrase"' signed GET /api/v1/session
+  root_runs "vilicus status, while the page goes on" 5 status
+  shows "a passkey was made with the enrollment token"
+  gets "the token is good once" 409 setup.code_used ask /api/v1/enrollment/host/open "{\"code\":\"$token\"}"
+}
+types() { timeout 60 bash -c 'echo "$2" >"$1"' _ "$work/go" "$1" || failed "the command does not wait: $(cat "$work/shown")"; }
+is_signed_out() { does signed GET /api/v1/session; echo "$came" | grep -q session.ended; }
+# The end of the command: the member signs in once more, through another Gateway.
+root_checks() {
+  root_runs "vilicus status, before the check" 5 status
+  shows "NOBODY CHECKED WHO THE FIRST MEMBER IS"
+  types ""
+  wait_for "the member is signed out" is_signed_out
+  types yes
+  wait_for "a yes before they signed in is not enough" test -e "$work/asked"
+  gets "they sign in with the passkey that is stored" 200 '"name":"Ella"' sign-in
+  types yes
+  wait "$command_of_root" || failed "enroll-first: $(cat "$work/shown")"
+  grep -aq '^-- exited 0, echo on$' "$work/shown" || failed "enroll-first: it did not end well: $(cat "$work/shown")"
+  is "the code is not on the terminal" "$(grep -caF -- "$kept" "$work/shown" || true)" 0
+}
 # From the beginning to the notification, whose reference is left in `reference`.
 enrolls() {
   browser=("${of_member[@]}")
-  gets "the administrator confirms the enrollment, and it begins" 200 '"kind":"passphrase"' enroll "$administration" '{"name":"Ella","language":"fr"}'
+  "$2"
   gets "a passphrase that is guessed is refused" 400 passphrase.too_guessable signed POST /api/v1/enrollment/passphrase \
     '{"passphrase":"password password password"}'
   gets "a good one is taken" 200 '"kind":"recovery_secret"' signed POST /api/v1/enrollment/passphrase "{\"passphrase\":\"$passphrase\"}"
@@ -326,7 +370,7 @@ enrolls() {
   wait_for "the notification" arrived "$1"
   reference=$(journal_of vilicus-gate-network | sed -n "s/^pushed .$topic .*(\([0-9A-Z]*\))\$/\1/p" | tail -1)
 }
-enrolls 1
+enrolls 1 confirms
 sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "an enrollment that was cut short is over" 403 session.ended signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
@@ -335,7 +379,10 @@ is "nothing of it is left" "$(files_of_partitions)" "$none"
 browser=("${of_administration[@]}")
 gets "the administrator signs in" 200 '"kind":"first_member"' sign-in
 sudo find "$work/member" -type f -delete
-enrolls 2
+# Story 9.2: root begins it, and what comes after is the same.
+root_runs "without a terminal" 1 member enroll-first
+shows "no terminal"
+enrolls 2 root_enrolls
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
 
 # --- Story 11.2, AC4: every adult is told when root changes where Vilicus listens
@@ -346,6 +393,7 @@ is_told() { test "$(pushes)" -gt "$before"; }
 wait_for "the member is told" is_told
 wait_for "the name answers" answers
 
+root_checks
 root_runs "vilicus status, for a script" 0 status
 shows "There is nothing to see to."
 shows "1 in all: 1 unlocked, 0 locked"
@@ -357,9 +405,28 @@ wait_for "the Core is back" is_pending "last used to sign in"
 wait_for "the member is locked" is_pending "1 in all: 0 unlocked, 1 locked"
 gets "the member signs in after a crash" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+
+# --- Story 9.3: they unlock with their passphrase, for as long as they say, and lock. A restart locks them
+unlocks="{\"passphrase\":\"$passphrase\",\"minutes\":60}"
+gets "another passphrase opens nothing" 403 unlock.passphrase signed POST /api/v1/unlock '{"passphrase":"quartz umbrella ninety candle","minutes":60}'
+sleep 1
+gets "theirs unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+gets "they lock" 200 own_data signed POST /api/v1/lock '{"kind":"own_data"}'
+does signed GET /api/v1/session
+case $came in "200 "*unlocked_minutes*) failed "locked, and the page is told otherwise" ;; "200 "*) echo "ok: the page is told so" ;; *) failed "the session: $came" ;; esac
+took=$("${browser[@]}" "$setup" "$authority" time-of-unlocks "$unlocks") || failed "the unlocks were not timed"
+echo "$took"
+gets "unlocked, as the Core is killed" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "the member signs in" 200 '"name":"Ella"' sign-in
+case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
-for one in "$passphrase" "$recovery"; do
+root_runs "root enrolls no first member beside one" 1 member enroll-first
+shows "has a member"
+for one in "$passphrase" "$recovery" "$token"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
 done

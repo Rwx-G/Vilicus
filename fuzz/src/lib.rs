@@ -22,8 +22,9 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, OpenStep, OpenedSinkRecord, PasskeyStatus, PendingDelay,
-    PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus, WrongCodes,
+    AuditLoss, ClockState, Fingerprint, HostEnrollment, OpenStep, OpenedSinkRecord, PasskeyStatus,
+    PendingDelay, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension, TokenStatus,
+    WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -37,13 +38,13 @@ use vilicus_proto::client::{
     Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
     ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
     DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName, NewPasskey,
-    NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer,
-    ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
-    ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, from_json, read_signed, to_json,
+    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
+    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName,
+    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
+    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
+    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -53,8 +54,8 @@ use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
     CertificateReport, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
-    ListenerAddress, ListenerState, Naming, NewSession, NewSetupSession, SessionRequest,
-    TemporaryCertificate, TicketedContent,
+    ListenerAddress, ListenerState, Naming, NewHostEnrollment, NewSession, NewSetupSession,
+    SessionRequest, TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
@@ -1076,6 +1077,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::typed_reference())),
             to_json(&call_of(sample::new_member())),
             to_json(&call_of(sample::new_passphrase())),
+            to_json(&call_of(sample::unlock_request())),
+            to_json(&call_of(LockScope::OwnData)),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1128,6 +1131,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<TypedReference>>(data);
     json_as::<Call<NewMember>>(data);
     json_as::<Call<NewPassphrase>>(data);
+    json_as::<Call<UnlockRequest>>(data);
+    json_as::<Call<LockScope>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1327,6 +1332,7 @@ closed_types!(
     AdminToken,
     AdminTokenState,
     AdminTokenStatus,
+    HostEnrollment,
     WrongCodes,
     OpenStep,
     PasskeyStatus,
@@ -1424,6 +1430,7 @@ closed_types!(
     SetupMark,
     ReachedName,
     NewSetupSession,
+    NewHostEnrollment,
     NewPasskey,
     PasskeyAlgorithm,
     MadePasskey,
@@ -1438,6 +1445,8 @@ closed_types!(
     PushServer,
     NewMember,
     NewPassphrase,
+    UnlockRequest,
+    LockScope,
     ShownSecret,
     RetypedGroups,
     PushDestination,
@@ -1615,6 +1624,8 @@ mod tests {
             read::<Call<TypedReference>>(&seeds),
             read::<Call<NewMember>>(&seeds),
             read::<Call<NewPassphrase>>(&seeds),
+            read::<Call<UnlockRequest>>(&seeds),
+            read::<Call<LockScope>>(&seeds),
         ];
         assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
         for (at, seed) in seeds.iter().enumerate() {

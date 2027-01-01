@@ -111,6 +111,14 @@ fn samples() -> Vec<Alert> {
             member: ella(),
             passkeys: 1,
             devices: 1,
+            from_host: false,
+        }
+        .into(),
+        AdultsAlert::MemberEnrolled {
+            member: ella(),
+            passkeys: 1,
+            devices: 1,
+            from_host: true,
         }
         .into(),
         AdultsAlert::PrivateDestinationRemoved {
@@ -206,7 +214,16 @@ fn samples() -> Vec<Alert> {
         InstanceAdminAlert::AuditChainBroken.into(),
         InstanceAdminAlert::AuditChainUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
-        InstanceAdminAlert::MemberEnrolled { member: ella() }.into(),
+        InstanceAdminAlert::MemberEnrolled {
+            member: ella(),
+            from_host: false,
+        }
+        .into(),
+        InstanceAdminAlert::MemberEnrolled {
+            member: ella(),
+            from_host: true,
+        }
+        .into(),
         InstanceAdminAlert::HouseholdUnknown.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NotificationsHeld { member: None }.into(),

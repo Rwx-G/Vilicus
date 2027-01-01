@@ -15,6 +15,7 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/setup-code.ts`, `src/setup-name.ts`, `src/setup-check.ts` | The elements of its steps: the setup code, the name of the instance, and the check that this browser reaches it there |
 | `src/setup-admin.ts`, `src/setup-destination.ts`, `src/setup-secret.ts` | What comes after the name: the passkey of the first administrator, where they are alerted, and the backup secret. What the server asks for in between is in `src/session.ts` |
 | `src/enroll.ts`, `src/enroll-passphrase.ts` | The enrollment of a member: the name, the language and the passkey, then the passphrase. Its recovery secret and its destination are the elements of the setup, `src/setup-secret.ts` and `src/setup-destination.ts` |
+| `src/by-token.ts` | A page that takes a token of the server and makes a passkey for it: `src/admin-recovery.ts` for the administrator who comes back, `src/enroll-from-host.ts` for the first member |
 | `src/setup-policy.ts`, `src/setup-style.ts` | Whether the page may ask the name yet, and what the steps look like |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
 | `src/device.ts` | The keys of this browser, one for the administrator and one for a member (D193), the id and the counter of its one session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |

@@ -26,7 +26,7 @@ import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { checkErrorKey } from "../src/check.ts";
-import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
+import { hostErrorKey, isRecoveryCode, isToken, isTooLong, keptShut, recoveryErrorKey } from "../src/recovery.ts";
 import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
 import {
   administratorErrorKey,
@@ -41,6 +41,7 @@ import { isAskingAllowed } from "../src/setup-policy.ts";
 import { en } from "../src/text/en.ts";
 import { fr } from "../src/text/fr.ts";
 import { errorTextKey, unsignedTextKey } from "../src/text.ts";
+import { leftUntil, nextChange, windowsBeside } from "../src/window.ts";
 import * as samples from "./samples.generated.ts";
 
 const refused = (message_key, retry_class) => ({
@@ -48,7 +49,7 @@ const refused = (message_key, retry_class) => ({
   error: { code: "newer.code", message_key, retry_class },
 });
 
-const MEMBER = { kind: "member", value: { name: "Ella", language: "en" } };
+const MEMBER = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720 } };
 
 test("an error is told by its key, and one that is not known by its retry class", () => {
   const key = (message_key, retry_class) => errorTextKey(refused(message_key, retry_class).error);
@@ -132,7 +133,7 @@ test("a change is sent once, as a call in JSON, and its id is another each time"
 const ended = { kind: "refused", error: { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" } };
 
 test("who is signed in is told, and what a member can do about it", () => {
-  assert.equal(sessionView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }).offer, "sign_out");
+  assert.equal(sessionView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }).offer, "unlock");
   assert.equal(sessionView(ended), signedOut);
   assert.equal(signedOut.offer, "sign_in");
   // What does not say that the session is over is not taken for that.
@@ -197,7 +198,7 @@ test("without a store nothing of a session is sent", async (context) => {
 
 test("each end of a sign-in has its text, and another try where one can help", () => {
   const cases = [
-    [{ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }, "member.locked", "sign_out"],
+    [{ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15 } }, "member.locked.explanation", "unlock"],
     [refused("error.login.refused", "not_retryable"), "error.login.refused", "sign_in"],
     [refused("error.login.expired", "not_retryable"), "error.login.expired", "sign_in"],
     [{ kind: "not_given" }, "passkey.not_given", "sign_in"],
@@ -291,7 +292,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
 });
 
 test("Story 9.1, AC6: a member is told in their language how far they are, and until when their data is open", () => {
-  const account = (more) => ({ kind: "member", value: { name: "Ella", language: "fr", ...more } });
+  const account = (more) => ({ kind: "member", value: { name: "Ella", language: "fr", window_minutes: 720, ...more } });
   const viewOfIt = (answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, ...answer } });
   const server = { host: "push.example.org", port: 443 };
   for (const [enrollment, title, offer] of [
@@ -309,10 +310,10 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
   }
   const before = Date.now();
   const open = viewOfIt({ account: account({ unlocked_minutes: 720 }) });
-  assert.equal(open.explanation, "member.unlocked");
+  assert.deepEqual([open.offer, open.explanation], ["unlocked", "member.unlocked"]);
   assert.ok(open.unlockedUntil.getTime() >= before + 720 * 60_000 && open.unlockedUntil.getTime() <= Date.now() + 720 * 60_000);
   const locked = viewOfIt({ account: account() });
-  assert.deepEqual([locked.explanation, locked.unlockedUntil], ["member.locked", undefined]);
+  assert.deepEqual([locked.offer, locked.title, locked.unlockedUntil], ["unlock", "member.locked", undefined]);
   // One that this page does not have, the administrator, and nobody: the browser's own.
   assert.equal(viewOfIt({ account: account({ language: "de" }) }).language, "of_browser");
   assert.equal(viewOfIt({ account: { kind: "administrator" } }).language, "of_browser");
@@ -322,6 +323,7 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
     { account: { kind: "newer" } },
     { account: { kind: "member" } },
     { account: account({ unlocked_minutes: "1" }) },
+    { account: account({ window_minutes: undefined }) },
     { enrollment: { kind: "newer" } },
     { enrollment: { kind: "destination" } },
     { enrollment: { kind: "destination", value: { server: { host: "push.example.org" } } } },
@@ -583,6 +585,38 @@ test("a confirmation is told done only when it was, and is open only while it ca
   }
 });
 
+test("Story 9.3: the windows to choose from have the one that is proposed", () => {
+  assert.deepEqual(windowsBeside(720), [60, 240, 720, 1440]);
+  assert.deepEqual(windowsBeside(30), [30, 60, 240, 720, 1440]);
+  assert.deepEqual(windowsBeside(600), [60, 240, 600, 720, 1440]);
+});
+
+test("Story 9.3: whoever typed a wrong passphrase is told how long the next try may have to wait", () => {
+  for (const key of ["error.unlock.passphrase", "error.unlock.too_soon"]) {
+    assert.match(en[key], /up to five minutes/);
+    assert.match(fr[key], /jusqu’à cinq minutes/);
+  }
+});
+
+test("Story 9.3: what is left is said in minutes that have begun, and again as soon as it is another", () => {
+  const minute = 60_000;
+  for (const [left, said, next] of [
+    [720 * minute, { hours: 12, minutes: 0 }, minute],
+    [720 * minute - 1, { hours: 12, minutes: 0 }, minute - 1],
+    [719 * minute + 1, { hours: 12, minutes: 0 }, 1],
+    [719 * minute, { hours: 11, minutes: 59 }, minute],
+    [1, { hours: 0, minutes: 1 }, 1],
+  ]) {
+    assert.deepEqual(leftUntil(left, 0), said, `${left}`);
+    assert.equal(nextChange(left, 0), next);
+    // It is another then, and not before.
+    assert.deepEqual(leftUntil(left, next - 1), said);
+    assert.notDeepEqual(leftUntil(left, next), said);
+  }
+  assert.equal(leftUntil(0, 0), null);
+  assert.equal(leftUntil(0, 1), null);
+});
+
 test("a path that no page has is that of none", () => {
   for (const path of Object.keys(pages)) {
     assert.notEqual(pageAt(path), "not_found");
@@ -590,4 +624,23 @@ test("a path that no page has is that of none", () => {
   for (const path of ["/nothing", "", "//", "toString", "/index.html"]) {
     assert.equal(pageAt(path), "not_found", path);
   }
+});
+
+test("Story 9.2: a browser that has the token is told what is in the way, and not that the token was used", () => {
+  const refused = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}` } });
+  const used = refused("setup.code_used");
+  assert.equal(hostErrorKey(keptShut(used, refused("setup.session_ended"))), "enroll_host.token.used");
+  assert.equal(recoveryErrorKey(keptShut(used, refused("setup.session_ended"))), "recovery.token.used");
+  for (const [code, key] of [["gateway.not_found", "enroll_host.not_due"], ["setup.other_household", null], ["core.stopping", null]]) {
+    const told = hostErrorKey(keptShut(used, refused(code)));
+    assert.equal(told, key ?? hostErrorKey(refused(code)));
+    assert.notEqual(told, "enroll_host.token.used");
+  }
+});
+
+test("Story 9.2: whoever cannot go on is told what became of the passkey and of the token", () => {
+  assert.match(en["enroll_host.ended"], /its last answer was lost.*delete it/);
+  assert.match(fr["enroll_host.ended"], /sa dernière réponse s’est perdue.*supprime-la/);
+  assert.match(en["recovery.token.hint"], /already typed it in this browser, type it again/);
+  assert.match(fr["recovery.token.hint"], /déjà tapé dans ce navigateur, tape-le encore/);
 });

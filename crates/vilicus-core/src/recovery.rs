@@ -112,8 +112,8 @@ impl From<CryptoError> for RecoveryRefused {
 
 /// A recovery secret and the member's recovery wrapper it is tried on, its header checked: what is
 /// left is the derivation. It is the member's one request in flight until it is dropped.
-pub struct PreparedRecovery<'g> {
-    _ticket: UnlockTicket<'g>,
+pub struct PreparedRecovery {
+    _ticket: UnlockTicket,
     secret: RecoverySecret,
     row: DekWrapperRow,
     wrapper: Wrapper,
@@ -125,12 +125,12 @@ pub struct PreparedRecovery<'g> {
 /// queued: the cost within the floor and the ceiling, the salt 16 bytes. `secret` passed its check
 /// symbols when it was read. Refused while `gate` has another unlock or recovery of `member` in
 /// flight, so one member's recoveries never fill the limiter's queue (D128).
-pub fn prepare_recovery<'g>(
-    gate: &'g UnlockGate,
+pub fn prepare_recovery(
+    gate: &UnlockGate,
     member: Id,
     secret: RecoverySecret,
     wrappers: &Wrappers,
-) -> Result<PreparedRecovery<'g>, RecoveryRefused> {
+) -> Result<PreparedRecovery, RecoveryRefused> {
     let row = wrappers
         .own_dek_wrapper(member, KekKind::Recovery)?
         .ok_or(RecoveryRefused::NoRecoveryWrapper)?;
@@ -156,7 +156,7 @@ pub fn prepare_recovery<'g>(
     })
 }
 
-impl PreparedRecovery<'_> {
+impl PreparedRecovery {
     /// The limiter's admission of this derivation, with `sleep`, the runtime's timer, for the wait
     /// bound ([`admit_derivation`]).
     pub fn admission<T: Future<Output = ()>>(

@@ -562,6 +562,26 @@ fn what_needs_somebody_comes_first_with_what_helps() {
             "the administrator enrolls the first one in the browser",
         ),
         (
+            but(|on| on.first_member = Some(FirstMember::TokenWaits)),
+            "an enrollment token waits for the browser of the person",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::TokenInUse)),
+            "again now, which takes it back",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::Enrolling)),
+            "again now, which ends it",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::Unchecked)),
+            "which goes straight to that check",
+        ),
+        (
+            but(|on| on.first_member = Some(FirstMember::NotKnown)),
+            "could not be said now",
+        ),
+        (
             but(|on| on.first_member = Some(FirstMember::Unsettled)),
             "`sudo systemctl restart vilicus.target` settles it",
         ),

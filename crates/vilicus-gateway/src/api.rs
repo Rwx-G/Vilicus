@@ -56,7 +56,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PassphraseTooShort
         | ApiError::PassphraseTooLong
         | ApiError::PassphraseCharacter
-        | ApiError::PassphraseGuessable => StatusCode::BAD_REQUEST,
+        | ApiError::PassphraseGuessable
+        | ApiError::UnlockWindowRefused => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
@@ -74,6 +75,9 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
         | ApiError::InstanceAdminOnly
+        | ApiError::PassphraseRefused
+        | ApiError::PassphraseTriesUsed
+        | ApiError::KeysRefused
         | ApiError::ClockNotTheirs
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
         ApiError::NotFound
@@ -99,8 +103,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::ClockNotSuspended
         | ApiError::ClockMovedAgain
         | ApiError::DestinationsFull
-        | ApiError::OtherHousehold => StatusCode::CONFLICT,
-        ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
+        | ApiError::OtherHousehold
+        | ApiError::LockedMeanwhile => StatusCode::CONFLICT,
+        ApiError::SetupTooManyTries
+        | ApiError::PushTooMany
+        | ApiError::UnlockTooSoon
+        | ApiError::UnlockInFlight => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ApiError::BodyTooSlow => StatusCode::REQUEST_TIMEOUT,
@@ -125,12 +133,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 type Found = (&'static Route, Option<Id>);
 
 /// The route of `uri` for `method`, or the answer that there is none. The setup is where the entrance `has_setup`
-/// alone, and the recovery of the administrator everywhere else.
+/// alone, and what a token of root opens everywhere else.
 fn route(has_setup: bool, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
     let is_here = |route: &&Route| {
         let is_open = if has_setup {
-            !route.of_recovery
+            !route.by_token
         } else {
             !route.of_setup
         };
@@ -349,15 +357,17 @@ async fn answer_of(
             }
         }
         ask
-    } else if route.of_recovery {
+    } else if route.by_token {
         let ask = route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?;
-        if let GatewayRequest::OpenRecovery(token) = &ask.request {
+        if let GatewayRequest::OpenRecovery(token) | GatewayRequest::OpenHostEnrollment(token) =
+            &ask.request
+        {
             // The admin recovery code is none either: it is typed at the host, and goes no further than this if somebody
             // has it sent here.
             if OneTimeToken::from_text(&token.code).is_none() {
                 return Err(ApiError::SetupCodeMistyped);
             }
-            if !core.recovery_tries.take(entrance.peer, Instant::now()) {
+            if !core.token_tries.take(entrance.peer, Instant::now()) {
                 return Err(ApiError::SetupTooManyTries);
             }
         }

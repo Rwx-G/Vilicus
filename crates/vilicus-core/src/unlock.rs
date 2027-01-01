@@ -25,8 +25,9 @@
 //! in, which wipes itself when dropped, so that step 3 moves to a thread of the blocking pool
 //! without a copy of the passphrase.
 //!
-//! A first factor is spent by the request it is presented with, and an admission by the
-//! derivation it admits: neither is `Clone`, and each is taken by value. The first block below
+//! A first factor is good for one request, and an admission for the derivation it admits: neither is
+//! `Clone`, and each is taken by value. A session of the web client gives one for each try, and at most
+//! [`PASSPHRASE_TRIES`] in a row for one passkey (D198). The first block below
 //! compiles; the second, which differs by a second use of the same factor, does not.
 //!
 //! ```
@@ -50,13 +51,12 @@
 //! }
 //! ```
 //!
-//! Story 5.1 composes the steps on the Core's runtime; no first factor exists before the passkey
-//! login of story 7.6 and the host path of story 9.4, so no product path starts an unlock yet.
+//! The web client unlocks this way (`passkeys/access/unlocking.rs`); the host path is of Story 9.4.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use unicode_normalization::char::decompose_canonical;
@@ -78,20 +78,24 @@ pub mod nfc;
 #[cfg(test)]
 mod tests;
 
-/// The first factor an unlock request carries, once it succeeded: a passkey login (story 7.6) or
-/// the host CLI path (story 9.4), for the member it authenticated. Only those paths make one, so
-/// only tests make one before them. Not `Clone`: [`UnlockGate::begin`] spends it, so one login
-/// starts one request.
+/// How many tries of the passphrase one passkey is good for, a login or the proof of a session. A right
+/// passphrase begins the count anew (D198).
+pub const PASSPHRASE_TRIES: u8 = 5;
+
+/// The first factor an unlock request carries, once it succeeded: a passkey in a web session, or
+/// the host CLI path (story 9.4), for the member it authenticated. Only those paths make one. Not `Clone`:
+/// [`UnlockGate::begin`] spends it, and whoever makes them counts them.
 pub struct FirstFactor {
     member: Id,
     kind: FirstFactorKind,
+    device: Option<Id>,
 }
 
 /// How the first factor succeeded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FirstFactorKind {
-    /// A passkey login in the web client.
+    /// A passkey in the web client.
     PasskeyLogin,
     /// The member at the host's console, through the admin socket.
     HostCli,
@@ -108,10 +112,24 @@ impl FirstFactor {
         self.kind
     }
 
-    /// A first factor of `member` for the tests, which run before the paths that make one exist.
+    /// That of a session of `member` on `device`, for one try. The table of the sessions alone makes it, and counts
+    /// them.
+    pub(crate) fn of_session(member: Id, device: Id) -> Self {
+        Self {
+            member,
+            kind: FirstFactorKind::PasskeyLogin,
+            device: Some(device),
+        }
+    }
+
+    /// A first factor of `member` for the tests of the derivations, which have no session.
     #[cfg(any(test, feature = "testing"))]
     pub fn for_tests(member: Id, kind: FirstFactorKind) -> Self {
-        Self { member, kind }
+        Self {
+            member,
+            kind,
+            device: None,
+        }
     }
 }
 
@@ -300,17 +318,24 @@ impl<P: AsRef<str>> CheckedPassphrase<P> {
 #[derive(Default)]
 struct MemberState {
     in_flight: bool,
+    /// By the device they unlock from, and `None` for the host: whoever types wrong passphrases in one browser of a
+    /// member holds none of their others up (D198).
+    delays: HashMap<Option<Id>, Delay>,
+}
+
+#[derive(Clone, Copy)]
+struct Delay {
     /// Failed passphrases since the last successful unlock.
     failures: u32,
     /// When the member may try again.
-    retry_at: Option<Instant>,
+    retry_at: Instant,
 }
 
-/// The per-member state of passphrase unlocks and recoveries: one request in flight per member, and
-/// the delay after a failed passphrase (D128).
-#[derive(Default)]
+/// The state of passphrase unlocks and recoveries: one request in flight per member, and the delay after a failed
+/// passphrase, for each member and device (D128, D198). Each clone is the same one.
+#[derive(Clone, Default)]
 pub struct UnlockGate {
-    members: Mutex<HashMap<Id, MemberState>>,
+    members: Arc<Mutex<HashMap<Id, MemberState>>>,
 }
 
 impl UnlockGate {
@@ -331,7 +356,7 @@ impl UnlockGate {
         member: Id,
         first_factor: Option<FirstFactor>,
         now: Instant,
-    ) -> Result<UnlockTicket<'_>, UnlockRefused> {
+    ) -> Result<UnlockTicket, UnlockRefused> {
         let Some(first_factor) = first_factor else {
             return Err(UnlockRefused::NoFirstFactor);
         };
@@ -340,31 +365,67 @@ impl UnlockGate {
         }
         let mut members = self.members();
         // Reached only with a first factor of this member, so only an authenticated member makes
-        // an entry here: at most one per member of the household. Entries stay for the life of the
-        // process, and the delay they hold is lost when the Core restarts (accepted, D156).
+        // an entry here: at most one per member of the household, with a delay for each of their devices.
+        // Entries stay for the life of the process, and the delays are lost when the Core restarts
+        // (accepted, D156).
         let state = members.entry(member).or_default();
         if state.in_flight {
             return Err(UnlockRefused::InFlight);
         }
-        if state.retry_at.is_some_and(|retry_at| now < retry_at) {
+        let delay = state.delays.get(&first_factor.device);
+        if delay.is_some_and(|delay| now < delay.retry_at) {
             return Err(UnlockRefused::Backoff);
         }
         state.in_flight = true;
-        Ok(UnlockTicket { gate: self, member })
+        Ok(UnlockTicket {
+            gate: self.clone(),
+            member,
+            device: first_factor.device,
+        })
     }
 
     /// Marks a recovery of `member` in flight, as [`begin`](Self::begin) marks an unlock: `None`
     /// while another request of the member is. The delay after a failed passphrase holds no recovery
     /// back, which is for a member who lost it. The caller has read a wrapper of `member`, so an
     /// entry is still at most one per member of the household.
-    pub(crate) fn begin_recovery(&self, member: Id) -> Option<UnlockTicket<'_>> {
+    pub(crate) fn begin_recovery(&self, member: Id) -> Option<UnlockTicket> {
         let mut members = self.members();
         let state = members.entry(member).or_default();
         if state.in_flight {
             return None;
         }
         state.in_flight = true;
-        Some(UnlockTicket { gate: self, member })
+        Some(UnlockTicket {
+            gate: self.clone(),
+            member,
+            device: None,
+        })
+    }
+
+    /// Has `time` of every delay pass.
+    #[cfg(test)]
+    pub(crate) fn pass_for_tests(&self, time: Duration) {
+        for delay in self
+            .members()
+            .values_mut()
+            .flat_map(|state| state.delays.values_mut())
+        {
+            // One that the clock of this host cannot express is over.
+            delay.retry_at = delay
+                .retry_at
+                .checked_sub(time)
+                .unwrap_or_else(Instant::now);
+        }
+    }
+
+    /// Has every delay last for `time` more.
+    #[cfg(test)]
+    pub(crate) fn put_off_for_tests(&self, time: Duration) {
+        for state in self.members().values_mut() {
+            for delay in state.delays.values_mut() {
+                delay.retry_at += time;
+            }
+        }
     }
 
     /// How many members the gate keeps a state for.
@@ -384,12 +445,13 @@ pub fn backoff_after(failures: u32) -> Duration {
 }
 
 /// One member's unlock or recovery in flight; the member's next request is refused while it lives.
-pub struct UnlockTicket<'g> {
-    gate: &'g UnlockGate,
+pub struct UnlockTicket {
+    gate: UnlockGate,
     member: Id,
+    device: Option<Id>,
 }
 
-impl UnlockTicket<'_> {
+impl UnlockTicket {
     /// The member of the request.
     pub fn member(&self) -> Id {
         self.member
@@ -399,16 +461,19 @@ impl UnlockTicket<'_> {
         let mut members = self.gate.members();
         let state = members.entry(self.member).or_default();
         if opened {
-            state.failures = 0;
-            state.retry_at = None;
+            state.delays.remove(&self.device);
         } else {
-            state.failures = state.failures.saturating_add(1);
-            state.retry_at = Some(now + backoff_after(state.failures));
+            let before = state.delays.get(&self.device);
+            let failures = before.map_or(0, |delay| delay.failures).saturating_add(1);
+            let retry_at = now + backoff_after(failures);
+            state
+                .delays
+                .insert(self.device, Delay { failures, retry_at });
         }
     }
 }
 
-impl Drop for UnlockTicket<'_> {
+impl Drop for UnlockTicket {
     fn drop(&mut self) {
         if let Some(state) = self.gate.members().get_mut(&self.member) {
             state.in_flight = false;
@@ -418,8 +483,8 @@ impl Drop for UnlockTicket<'_> {
 
 /// An unlock that passed every check made before the queue: its ticket, the checked passphrase,
 /// the member's passphrase wrapper and the cost and salt its header states.
-pub struct Prepared<'g, P> {
-    ticket: UnlockTicket<'g>,
+pub struct Prepared<P> {
+    ticket: UnlockTicket,
     passphrase: CheckedPassphrase<P>,
     row: DekWrapperRow,
     wrapper: Wrapper,
@@ -432,14 +497,14 @@ pub struct Prepared<'g, P> {
 /// ([`CheckedPassphrase`]), then the member's own passphrase wrapper in `wrappers` and its header,
 /// whose cost must be within the floor and the ceiling and whose salt must be 16 bytes. The
 /// unlock then derives from this passphrase and no other.
-pub fn prepare<'g, P: AsRef<str>>(
-    gate: &'g UnlockGate,
+pub fn prepare<P: AsRef<str>>(
+    gate: &UnlockGate,
     member: Id,
     first_factor: Option<FirstFactor>,
     passphrase: P,
     wrappers: &Wrappers,
     now: Instant,
-) -> Result<Prepared<'g, P>, UnlockRefused> {
+) -> Result<Prepared<P>, UnlockRefused> {
     let ticket = gate.begin(member, first_factor, now)?;
     let passphrase = CheckedPassphrase::new(passphrase)?;
     let row = wrappers
@@ -464,7 +529,7 @@ pub fn prepare<'g, P: AsRef<str>>(
     })
 }
 
-impl<'g, P: AsRef<str>> Prepared<'g, P> {
+impl<P: AsRef<str>> Prepared<P> {
     /// Step 2: the limiter's admission of this unlock's derivation, with `sleep`, the runtime's
     /// timer, for the wait bound; awaited at once ([`admit_derivation`]).
     pub fn admission<T: Future<Output = ()>>(
@@ -484,7 +549,7 @@ impl<'g, P: AsRef<str>> Prepared<'g, P> {
     /// does not open it is [`UnlockRefused::WrongPassphrase`] and starts or doubles the member's
     /// delay from the end of the derivation, so that no time spent queued or deriving counts in
     /// it; a success clears it.
-    pub fn unlock(self, permit: DerivationPermit<'_>) -> Result<Unlocked<'g, P>, UnlockRefused> {
+    pub fn unlock(self, permit: DerivationPermit<'_>) -> Result<Unlocked<P>, UnlockRefused> {
         let kek = derive_passphrase_kek(permit, &self.cost, self.passphrase.nfc(), &self.salt)?;
         let opened = MemberDek::unwrap(&self.wrapper, &kek, self.row.member, self.row.dek_version);
         drop(kek);
@@ -508,14 +573,14 @@ impl<'g, P: AsRef<str>> Prepared<'g, P> {
 }
 
 /// A member's DEK opened by their passphrase; the request stays in flight while this lives.
-pub struct Unlocked<'g, P> {
-    ticket: UnlockTicket<'g>,
+pub struct Unlocked<P> {
+    ticket: UnlockTicket,
     passphrase: CheckedPassphrase<P>,
     opened: OpenedDek,
     outdated: bool,
 }
 
-impl<P: AsRef<str>> Unlocked<'_, P> {
+impl<P: AsRef<str>> Unlocked<P> {
     /// The member's DEK.
     pub fn dek(&self) -> &MemberDek {
         self.opened.dek()
@@ -532,6 +597,11 @@ impl<P: AsRef<str>> Unlocked<'_, P> {
     /// before the receipt, would show there as tampering.
     pub fn into_opened(self) -> OpenedDek {
         self.opened
+    }
+
+    /// The same, with the request, which is in flight until it is dropped. The passphrase goes.
+    pub(crate) fn into_parts(self) -> (OpenedDek, UnlockTicket) {
+        (self.opened, self.ticket)
     }
 
     /// Whether the wrapper was written at another cost than the current one, and is rewritten at

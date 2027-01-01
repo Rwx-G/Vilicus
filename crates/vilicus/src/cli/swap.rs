@@ -707,7 +707,10 @@ pub(crate) fn check() -> ExitCode {
     // The Core sees neither the list of the kernel nor what root acknowledged, and its setup page tells of it.
     let is_accepted = may_start && !facts.risks().is_empty();
     if let Err(error) = tell(Path::new(SWAP_ACCEPTED_FILE), is_accepted) {
-        let _ = writeln!(io::stderr(), "vilicus swap: the setup page may not tell of it: {SWAP_ACCEPTED_FILE}: {error}");
+        let _ = writeln!(
+            io::stderr(),
+            "vilicus swap: the setup page may not tell of it: {SWAP_ACCEPTED_FILE}: {error}"
+        );
     }
     if may_start {
         ExitCode::SUCCESS

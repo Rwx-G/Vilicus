@@ -277,7 +277,8 @@ const SCHEMA: &str = "
         backup_key BLOB,
         backup_key_at INTEGER CHECK ((backup_key IS NULL) = (backup_key_at IS NULL)),
         recovered_at INTEGER CHECK (recovered_at IS NULL OR recovery_code IS NOT NULL),
-        replacing_at INTEGER CHECK (replacing_at IS NULL OR recovery_code IS NOT NULL)
+        replacing_at INTEGER CHECK (replacing_at IS NULL OR recovery_code IS NOT NULL),
+        unchecked_member BLOB CHECK (unchecked_member IS NULL OR length(unchecked_member) = 16)
     ) STRICT;
     CREATE TABLE members (
         seq INTEGER PRIMARY KEY,
@@ -304,7 +305,8 @@ const SCHEMA: &str = "
         host TEXT NOT NULL,
         port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
         topic TEXT NOT NULL,
-        token TEXT
+        token TEXT,
+        from_host INTEGER NOT NULL CHECK (from_host IN (0, 1))
     ) STRICT;
     CREATE TABLE passkeys (
         seq INTEGER PRIMARY KEY,
@@ -711,6 +713,8 @@ pub struct AdministratorRow {
     pub sign_in_due_at: Option<UtcMillis>,
     /// When root went on without that sign-in, until the next code.
     pub sign_in_passed_over_at: Option<UtcMillis>,
+    /// The first member, while root had them enrolled and did not say yet that it is the person they named (D200).
+    pub unchecked_member: Option<Id>,
     /// The backup public key, as `vilicus-crypto` writes it, and when its secret was made.
     pub backup_key: Option<(Vec<u8>, UtcMillis)>,
     /// When they came back with their recovery code, until the next code is stored (Story 8.5). The one they came back
@@ -756,17 +760,19 @@ pub struct EnrollmentIntentRow {
     passkey: PasskeyRow,
     device: DeviceRow,
     destination: PushDestinationRow,
+    is_from_host: bool,
 }
 
 impl EnrollmentIntentRow {
     /// The account of `member`, with their first passkey, the device they are paired with, and where their
-    /// notifications go. Whose these are, since when and in which language is taken from `member`; the uptime of that
+    /// notifications go. `is_from_host` says that root had it begun, and not the administrator in a session. Whose these are, since when and in which language is taken from `member`; the uptime of that
     /// moment is the one `passkey` has.
     pub fn new(
         member: MemberRow,
         passkey: PasskeyRow,
         device: DeviceRow,
         destination: PushDestinationRow,
+        is_from_host: bool,
     ) -> Self {
         let (id, at, language) = (member.id, member.enrolled_at, member.language);
         Self {
@@ -793,7 +799,13 @@ impl EnrollmentIntentRow {
                 failing_since: None,
                 ..destination
             },
+            is_from_host,
         }
+    }
+
+    /// Whether root had the enrollment begun.
+    pub fn is_from_host(&self) -> bool {
+        self.is_from_host
     }
 
     /// The member.
@@ -1408,6 +1420,10 @@ fn administrator_of(row: &Row<'_>) -> Result<AdministratorRow> {
         check_passed_over_at: at(10, "check_passed_over_at")?,
         sign_in_due_at: at(11, "sign_in_due_at")?,
         sign_in_passed_over_at: at(12, "sign_in_passed_over_at")?,
+        unchecked_member: row
+            .get::<_, Option<Vec<u8>>>(13)?
+            .map(|id| id_of(id, || column("unchecked_member")))
+            .transpose()?,
     })
 }
 
@@ -1483,6 +1499,7 @@ fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
         passkey,
         device,
         destination,
+        row.get(17)?,
     ))
 }
 
@@ -1573,6 +1590,7 @@ impl AdministratorRow {
             check_passed_over_at: None,
             sign_in_due_at: None,
             sign_in_passed_over_at: None,
+            unchecked_member: None,
         }
     }
 }
@@ -1759,7 +1777,8 @@ impl CoreTables<'_> {
     pub fn administrator(&self) -> Result<Option<AdministratorRow>> {
         let rows = self.rows(
             "SELECT member, made_at, recovery_code, recovery_code_at, destination_at, backup_key, backup_key_at, \
-             recovered_at, replacing_at, destination_again_at, check_passed_over_at, sign_in_due_at, sign_in_passed_over_at FROM administrator",
+             recovered_at, replacing_at, destination_again_at, check_passed_over_at, sign_in_due_at, sign_in_passed_over_at, \
+             unchecked_member FROM administrator",
             [],
             administrator_of,
         )?;
@@ -1799,6 +1818,14 @@ impl CoreTables<'_> {
         self.change_one(
             "UPDATE administrator SET sign_in_due_at = NULL, sign_in_passed_over_at = ?1",
             rusqlite::params![passed_over_at.map(UtcMillis::as_millis)],
+        )
+    }
+
+    /// Stores that root did not say yet who the first member `member` is, or that they did.
+    pub fn set_unchecked_member(&self, member: Option<Id>) -> Result<()> {
+        self.change_one(
+            "UPDATE administrator SET unchecked_member = ?1",
+            rusqlite::params![member.map(Id::to_bytes)],
         )
     }
 
@@ -1910,8 +1937,8 @@ impl CoreTables<'_> {
     pub fn enrollment_intent(&self) -> Result<Option<EnrollmentIntentRow>> {
         let rows = self.rows(
             "SELECT id, name, language, enrolled_at, user_handle, credential_id, public_key, sign_count, \
-             backup_eligible, backed_up, device, device_key, host, port, topic, token, enrolled_uptime \
-             FROM enrollment_intent",
+             backup_eligible, backed_up, device, device_key, host, port, topic, token, enrolled_uptime, \
+             from_host FROM enrollment_intent",
             [],
             enrollment_intent_of,
         )?;
@@ -1928,12 +1955,13 @@ impl CoreTables<'_> {
             passkey,
             device,
             destination,
+            is_from_host,
         } = intent;
         self.change_one(
             "INSERT INTO enrollment_intent (one, id, name, language, enrolled_at, user_handle, credential_id, \
              public_key, sign_count, backup_eligible, backed_up, device, device_key, host, port, topic, token, \
-             enrolled_uptime) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             enrolled_uptime, from_host) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             rusqlite::params![
                 member.id.to_bytes(),
                 member.name,
@@ -1955,6 +1983,7 @@ impl CoreTables<'_> {
                     passkey.registered_at.uptime,
                     malformed("enrollment_intent", "enrolled_uptime"),
                 )?,
+                is_from_host,
             ],
         )?;
         Ok(true)

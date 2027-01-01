@@ -49,7 +49,8 @@ impl Admitted {
 /// What a request needs, and whether it is something its member does, unless the page says that it asks by itself
 /// ([`vilicus_proto::client::BY_ITSELF`]). The page asks who is logged in and for its stream by itself, and
 /// for a challenge as it asks the member. What brings a passkey is a use once the passkey is accepted
-/// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent.
+/// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent. A lock takes access away
+/// alone, so whoever sits there may ask for it, as for the end of the session.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
         // The page looks at the clock by itself, on every page.
@@ -60,6 +61,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
+        | SessionRequest::Lock(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::BeginBackupSecret
         | SessionRequest::ReplaceRecoveryCode
@@ -74,6 +76,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::ConfirmRecoverySecret(_)
         | SessionRequest::TestMemberDestination(_)
         | SessionRequest::FinishEnrollment(_)
+        | SessionRequest::Unlock(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
@@ -123,6 +126,8 @@ impl Of {
             | SessionRequest::ConfirmDestination(_)
             | SessionRequest::BeginEnrollment(_)
             | SessionRequest::OpenEnrollment(_)
+            | SessionRequest::Unlock(_)
+            | SessionRequest::Lock(_)
             | SessionRequest::ExternalContent(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::NameDestination(_)

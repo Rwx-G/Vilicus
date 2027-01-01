@@ -546,7 +546,27 @@ client_type! {
         language: Language,
         /// For how many minutes their data stays unlocked, rounded up. Absent when it is locked.
         unlocked_minutes: Option<u16>,
+        /// The window that is proposed to them as they unlock, in minutes.
+        window_minutes: u16,
     }
+}
+
+client_type! {
+    /// An unlock, or another end for what is unlocked.
+    UnlockRequest {
+        /// The passphrase. It is in this request alone, and nothing stores it.
+        passphrase: String,
+        /// For how many minutes the data of the member is unlocked from now on: a day at most.
+        minutes: u16,
+    }
+}
+
+client_type! {
+    /// What a member locks.
+    LockScope [
+        /// Their own data, in every browser of theirs and for what works for them.
+        OwnData => "own_data",
+    ]
 }
 
 client_type! {

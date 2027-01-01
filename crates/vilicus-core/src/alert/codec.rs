@@ -241,6 +241,8 @@ stored! {
         AdultAdded = "adult_added" { member, by, passkeys, devices },
         AdditionEnded = "addition_ended" { member, by },
         MemberSuspended = "member_suspended" { member, by, passkeys, devices, at },
+        KillSwitchTriggered = "kill_switch_triggered" { member, from_host, at },
+        KillSwitchLifted = "kill_switch_lifted" { by, at },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
         AuditSinkSet = "audit_sink_set" { host, port, at },
         AuditSinkRemoved = "audit_sink_removed" { host, port, at },

@@ -13,6 +13,7 @@ mod devices;
 mod enrolling;
 mod finishing;
 mod first;
+mod kill_switch;
 mod private_destinations;
 pub(crate) mod recovery;
 mod requests;

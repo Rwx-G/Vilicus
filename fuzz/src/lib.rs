@@ -39,14 +39,14 @@ use vilicus_proto::client::{
     Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
     ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
     DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember,
-    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion,
-    PasskeyCheck, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep,
-    RetypedGroups, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupName, SetupState, SetupStep, ShownSecret, SinkInForce, SinkStatus,
-    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
-    from_json, read_signed, to_json,
+    ExternalLinks, InstanceState, KillSwitchInForce, KillSwitchScope, KillSwitchStatus,
+    KillSwitchToLift, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
+    MemberAccount, Method, NamedDestination, NamedDestinations, NamedMember, NewMember, NewName,
+    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
+    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
+    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1106,6 +1106,8 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::new_passphrase())),
             to_json(&call_of(sample::unlock_request())),
             to_json(&call_of(LockScope::OwnData)),
+            to_json(&call_of(sample::kill_switch_to_lift())),
+            to_json(&call_of(KillSwitchScope::Everything)),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1153,6 +1155,8 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<KillSwitchToLift>>(data);
+    json_as::<Call<KillSwitchScope>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
@@ -1524,6 +1528,10 @@ closed_types!(
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,
+    KillSwitchScope,
+    KillSwitchInForce,
+    KillSwitchStatus,
+    KillSwitchToLift,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1660,6 +1668,8 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<KillSwitchToLift>>(&seeds),
+            read::<Call<KillSwitchScope>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),

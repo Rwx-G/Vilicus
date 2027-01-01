@@ -20,6 +20,7 @@ use crate::household::tests::openings_that_fail;
 use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
 
+mod stopped;
 mod suspending;
 
 const WRONG: &str = "quartz umbrella ninety candle";

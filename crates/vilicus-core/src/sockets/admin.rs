@@ -38,6 +38,7 @@ use crate::deadlines::Deadline;
 use crate::passkeys::access::adding::CannotAdd;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
+use crate::passkeys::access::kill_switch::{self, Triggered, TriggeredBy};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::NotUnlocked;
@@ -141,6 +142,8 @@ pub(crate) enum AdminRefused {
     MemberSuspended,
     /// No adult would be left who could lift it, and the operator was not told so.
     LastAdult,
+    /// Everything is stopped, and that could not be stored: it lasts until the Core ends.
+    KillSwitchNotKept,
     /// The entry of the command could not be recorded now, and it did not run without it.
     NotRecorded,
     /// No file has that dead letter, and every one was looked at.
@@ -357,6 +360,7 @@ impl ClientFacingError for AdminRefused {
             Self::AdultLocked => "admin.adult_locked",
             Self::MemberSuspended => "admin.member_suspended",
             Self::LastAdult => "admin.last_adult",
+            Self::KillSwitchNotKept => "admin.kill_switch_not_kept",
             Self::NotRecorded => "admin.not_recorded",
             Self::DeadLetterUnknown => "admin.dead_letter_unknown",
             Self::DeadLetterLocked => "admin.dead_letter_locked",
@@ -421,6 +425,7 @@ impl ClientFacingError for AdminRefused {
             Self::AdultLocked => "error.admin.adult_locked",
             Self::MemberSuspended => "error.admin.member_suspended",
             Self::LastAdult => "error.admin.last_adult",
+            Self::KillSwitchNotKept => "error.admin.kill_switch_not_kept",
             Self::NotRecorded => "error.admin.not_recorded",
             Self::DeadLetterUnknown => "error.admin.dead_letter_unknown",
             Self::DeadLetterLocked => "error.admin.dead_letter_locked",
@@ -453,6 +458,7 @@ impl ClientFacingError for AdminRefused {
             | Self::AdultLocked
             | Self::UnlockInFlight
             | Self::UnlockBusy
+            | Self::KillSwitchNotKept
             | Self::NotRecorded => RetryClass::Retryable,
             Self::ReplayUnknown => RetryClass::UnknownOutcome,
             Self::NotSuspended
@@ -561,6 +567,15 @@ impl AdminService {
         request: AdminRequest,
         secret: Option<SecretText>,
     ) -> Result<AdminReply, AdminRefused> {
+        // Before anything that can wait or fail: it stops everything even where `core.db` is not open.
+        if matches!(request, AdminRequest::KillSwitch) {
+            let access = &self.names.access;
+            return match access.trigger_kill_switch(TriggeredBy::Host).await {
+                Triggered::Recorded => Ok(AdminReply::KillSwitchTriggered),
+                Triggered::Unrecorded => Err(AdminRefused::DoneUnrecorded),
+                Triggered::NotKept => Err(AdminRefused::KillSwitchNotKept),
+            };
+        }
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
         if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
             let health = self.health(is_at_terminal, &audited, standing).await;
@@ -664,9 +679,9 @@ impl AdminService {
                 Ok((AdminReply::Status(status), None))
             }
             // Answered before, whatever this refuses.
-            AdminRequest::Health { .. } | AdminRequest::EventReplay { .. } => {
-                Err(AdminRefused::NotRecorded)
-            }
+            AdminRequest::Health { .. }
+            | AdminRequest::EventReplay { .. }
+            | AdminRequest::KillSwitch => Err(AdminRefused::NotRecorded),
             AdminRequest::BootstrapToken => {
                 self.look_at_the_bootstrap().await?;
                 self.pending_setup().await?.ok_or(AdminRefused::SetupDone)?;
@@ -1152,6 +1167,7 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::Members => ("member.list", Tier::Read, Ordinary),
         // The set of section 17 is closed, and does not name it (D208).
         AdminRequest::SuspendMember(_) => ("member.suspend", Tier::HumanOnly, Ordinary),
+        AdminRequest::KillSwitch => (kill_switch::TRIGGER, Tier::HumanOnly, Emergency),
         AdminRequest::ClockState => ("clock.state", Tier::Read, Ordinary),
         AdminRequest::ClockAcknowledge { .. } => ("clock.acknowledge", Tier::HumanOnly, Ordinary),
         AdminRequest::AuditChecked { .. } => ("audit.verify", Tier::Read, Ordinary),
@@ -1239,7 +1255,8 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 59] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 60] = [
+    AdminRefused::KillSwitchNotKept,
     AdminRefused::NoMember,
     AdminRefused::AddedUnchecked,
     AdminRefused::AdditionUnderWay,

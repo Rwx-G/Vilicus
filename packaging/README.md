@@ -344,6 +344,25 @@ cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus st
 | The audit log takes nothing | Nobody is suspended without a record. Bring `vilicus-audit` back first, or stop `vilicus.target` |
 | An alert says that a member was suspended, and none of you did it | Somebody is root on this host and knows the passphrase of an adult; the audit log has which one. Stop `vilicus.target` and find out who |
 
+### Stopping every assistant and plugin
+
+If an assistant or a plugin does what it should not, anybody who is signed in stops all of them on the first page of Vilicus, with
+"Stop all assistants". Where no page is at hand, or the page does not answer, root does the same:
+
+```
+sudo vilicus killswitch
+```
+
+It asks nothing and works at once. No assistant and no plugin may do anything from then on, their processes are stopped, and what
+every member unlocked is locked. Members can sign in and unlock as before. Every adult is told.
+
+- **An adult has them act again**, in Vilicus, with their passkey. Neither root nor the administrator can: whoever stops them by
+  mistake asks an adult. What they were doing is not taken up again.
+- **It holds over a restart**, unless the command says that it could not be stored: then it holds until Vilicus is started again.
+  Settle what keeps the Core from its data directory, a full disk for instance, and run the command once more before any restart.
+- **When no adult can sign in any more**, the assistants stay stopped until one has a passkey again.
+- When the command gets no answer, stop `vilicus.target`: that stops everything, the members included.
+
 ### Another admin recovery code
 
 If the paper is lost, or somebody may have read it, sign in as the administrator, choose "Replace the admin recovery code", and

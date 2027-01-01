@@ -107,6 +107,8 @@ kinds!(
     AuthorizedAddition,
     Members,
     SuspendMember,
+    KillSwitch,
+    KillSwitchFromHost,
     AdminRecovery,
     PasskeyCheck,
     SetupStep,
@@ -164,6 +166,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
             Some(AdminRequest::Members) => Kind::Members,
             Some(AdminRequest::SuspendMember(_)) => Kind::SuspendMember,
+            Some(AdminRequest::KillSwitch) => Kind::KillSwitchFromHost,
             Some(AdminRequest::ClockState) => Kind::ClockState,
             Some(AdminRequest::ClockAcknowledge { .. }) => Kind::ClockAcknowledge,
             Some(AdminRequest::AuditChecked { .. }) => Kind::AuditCheck,
@@ -199,6 +202,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
             Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
         },
+        Recorded::InSession { .. } => Kind::KillSwitch,
         Recorded::Confirmed { .. } => Kind::Confirmed,
         Recorded::SetupStep { .. } => Kind::SetupStep,
         Recorded::Intrusion { .. } => Kind::Intrusion,
@@ -521,6 +525,22 @@ impl Core {
                 self.wait(asked).expect_err("no member");
                 "member.suspend"
             }
+            Kind::KillSwitch => {
+                let audited = audited();
+                let recorded = trail.record(Recorded::InSession {
+                    member: ella(),
+                    audited: &audited,
+                    standing: Standing::Emergency,
+                    outcome: AuditOutcome::Done,
+                });
+                self.wait(recorded).expect("recorded");
+                "test.act"
+            }
+            Kind::KillSwitchFromHost => {
+                let asked = self.admin.answer(AdminRequest::KillSwitch);
+                self.wait(asked).expect("triggered");
+                "kill_switch.trigger"
+            }
             Kind::EnrollmentOpened => {
                 let (how, done) = (Authentication::EnrollmentOpened, AuditOutcome::Done);
                 self.wait(trail.authenticated(None, how, done));
@@ -732,6 +752,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Enrolled
             | Kind::EnrolledFromHost
             | Kind::EnrollmentOpened
+            | Kind::KillSwitch
             | Kind::AuthorizedAddition
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
@@ -765,6 +786,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::AddedMemberSignedIn
             | Kind::Members
             | Kind::SuspendMember
+            | Kind::KillSwitchFromHost
             | Kind::ClockState
             | Kind::ClockAcknowledge
             | Kind::AuditCheck

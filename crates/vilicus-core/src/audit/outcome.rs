@@ -44,6 +44,7 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
     match error {
         AdminRefused::CoreDbFailed
         | AdminRefused::NoAdminCode
+        | AdminRefused::KillSwitchNotKept
         | AdminRefused::EventMalformed
         | AdminRefused::ReplayFailed
         | AdminRefused::ReplayNotNoted => AuditOutcome::Failed(error.code()),

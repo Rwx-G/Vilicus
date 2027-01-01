@@ -949,6 +949,44 @@ client_type! {
 }
 
 client_type! {
+    /// What the kill switch stops.
+    KillSwitchScope [
+        /// Every assistant, every plugin, and what every member unlocked.
+        Everything => "everything",
+    ]
+}
+
+client_type! {
+    /// The kill switch, while it holds.
+    KillSwitchInForce {
+        /// Names the last time it was triggered, for the one who lifts it.
+        switch: Id,
+        /// When that was. Absent when it is not stored.
+        since: Option<UtcMillis>,
+        /// Whether it is stored. If not, it holds until the server restarts, and no longer.
+        is_kept: bool,
+        /// Whether the member may lift it: an adult whose account is not being recovered.
+        may_lift: bool,
+    }
+}
+
+client_type! {
+    /// Whether the kill switch holds.
+    KillSwitchStatus {
+        /// The one that holds.
+        in_force: Option<KillSwitchInForce>,
+    }
+}
+
+client_type! {
+    /// The kill switch that an adult lifts, as they were shown it.
+    KillSwitchToLift {
+        /// Names the last time it was triggered.
+        switch: Id,
+    }
+}
+
+client_type! {
     /// Where the links of external content lead. Nothing in the frame of the content can be followed (D139).
     ExternalLinks {
         /// The links that go somewhere, in the order of the content.

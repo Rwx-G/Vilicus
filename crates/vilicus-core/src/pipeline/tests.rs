@@ -812,3 +812,35 @@ fn visit(directory: &Path, look: &impl Fn(&Path, &str)) {
         }
     }
 }
+
+/// Story 10.9, AC2: nothing that has a token triggers the kill switch or lifts it, whatever it read and whatever its token
+/// says: there is no such tool, and a token names actions of tools alone.
+#[test]
+fn no_assistant_and_no_plugin_reaches_the_kill_switch() {
+    let home = Home::new("kill-switch");
+    let tokens = home.house.core.access.tokens();
+    let names = ["kill_switch.trigger", "kill_switch.resume", "killswitch"];
+    for instance in [planner(), plugin()] {
+        let mut grant = everything();
+        let actions = names.iter().filter_map(|name| ActionName::parse(name).ok());
+        grant.actions.extend(actions);
+        let by = home.asker(instance, grant);
+        let read = by.session.consumed().1;
+        by.session.is_given(Taint::External, &read);
+        let connection = &by.connection;
+        let admitted = tokens.admit(&by.instance, connection, Some(&by.token), Ask::List);
+        let admitted = home.house.rooms.runtime.block_on(admitted);
+        let listed = home.pipeline.list(&admitted.expect("admitted").caller);
+        assert!(!listed.is_empty());
+        assert!(listed.iter().all(|tool| !tool.name.contains("kill")));
+        for name in names {
+            for given in ["{}", r#"{"scope":"everything"}"#, r#""everything""#] {
+                let given = Arguments::from_cbor(&Cbor::Bytes(given.as_bytes().to_vec()));
+                let Ok(given) = given else { continue };
+                let read = home.pipeline.read(name, &given);
+                assert_eq!(read.expect_err(name), Fault::InvalidParams, "{name}");
+            }
+        }
+    }
+    assert_eq!(tokens.stopped(), None);
+}

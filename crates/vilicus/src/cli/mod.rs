@@ -3,8 +3,8 @@
 //! No argument carries a secret (spine AD-22): every user of the host can read a process's arguments. So whatever
 //! is not listed here is refused, and never repeated, since it may be a secret typed there by mistake.
 //!
-//! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status`
-//! of the whole instance (PRD FR-4). It is an
+//! A command is `vilicus <noun> <verb>` and nothing more (spine, Consistency Conventions, CLI), or `vilicus status` and
+//! `vilicus killswitch` of the whole instance (PRD FR-4, FR-30). It is an
 //! entry of a [`HostCommand`] table and a function over a [`Host`], which asks the operator, the Core and the
 //! audit writer for it. What a command needs to know it asks for at a prompt, a secret with the echo off. Three kinds
 //! take something after their name, which is no secret: `vilicus instance listen` (PRD FR-6) the addresses where the
@@ -24,6 +24,7 @@ mod finish;
 pub(crate) mod host;
 pub(crate) mod host_secret;
 mod instance;
+mod killswitch;
 mod listen;
 mod member_add;
 mod member_suspend;
@@ -149,6 +150,7 @@ const ON_ONE: &[OnOneCommand] = &[events::REPLAY];
 /// The commands of this version.
 pub(crate) const COMMANDS: &[HostCommand] = &[
     status::STATUS,
+    killswitch::KILLSWITCH,
     bootstrap::TOKEN,
     bootstrap::RESTART,
     finish::FINISH,

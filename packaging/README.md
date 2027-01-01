@@ -361,7 +361,9 @@ every member unlocked is locked. Members can sign in and unlock as before. Every
 - **It holds over a restart**, unless the command says that it could not be stored: then it holds until Vilicus is started again.
   Settle what keeps the Core from its data directory, a full disk for instance, and run the command once more before any restart.
 - **When no adult can sign in any more**, the assistants stay stopped until one has a passkey again.
-- When the command gets no answer, stop `vilicus.target`: that stops everything, the members included.
+- **What they already sent or changed stays as it is.** A change that was being made at that moment may still be made.
+- When the command gets no answer, run it again, which does no harm. If no answer comes again, stop `vilicus.target`: that stops
+  everything, the members included.
 
 ### Another admin recovery code
 

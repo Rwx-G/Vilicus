@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN};
 use vilicus_proto::client::{
-    Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
+    AlertList, Asked, BY_ITSELF, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
     InstanceState, LockScope, LoggedIn, LoginChallenge, LogoutScope, Made, Method as RouteMethod,
     NamedDestinations, RecoveryStep, SessionId, SetupCode, SetupEnd, SetupMark, SetupState,
-    ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
+    ShownSecret, SinkStatus, StepUpPrompt, StepUpResult, UnseenAlerts,
 };
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
@@ -666,6 +666,20 @@ fn a_reply_to_another_request_is_none() {
         GatewayReply::Clock(ClockStatus {
             now: vilicus_types::UtcMillis::UNIX_EPOCH,
             suspended: None,
+        }),
+        GatewayReply::Alerts(AlertList {
+            alerts: Vec::new(),
+            left_out: UnseenAlerts {
+                all: 0,
+                security: 0,
+            },
+            left_out_seen: 0,
+            passkeys: 0,
+            devices: 0,
+        }),
+        GatewayReply::UnseenAlerts(UnseenAlerts {
+            all: 0,
+            security: 0,
         }),
         // Of several routes, which ask for the confirmation of what they were given.
         GatewayReply::ToConfirm(StepUpPrompt {

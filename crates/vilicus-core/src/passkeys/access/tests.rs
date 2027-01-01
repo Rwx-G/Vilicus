@@ -5,6 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+mod alerts;
 mod audit_sink;
 mod checking;
 mod clock;
@@ -467,6 +468,7 @@ impl Access {
             // Nor is an enrollment token of these.
             from_host: _,
             clock_news: _,
+            alert_marks: _,
         } = &*state;
         (
             sessions.times(),

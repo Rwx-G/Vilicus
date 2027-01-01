@@ -164,13 +164,15 @@ fn a_member_sees_their_alerts_and_their_ways_in() {
     raise(&mut store, security(2), minute(1));
     raise(&mut store, security(1), minute(2));
     assert!(is_quiet(&mut store, minute(2)), "they are addressed");
-    let list = within(&mut store, |tables| queue::list(tables, ella()));
-    let seen: Vec<_> = list
-        .alerts
-        .iter()
-        .map(|one| (one.alert.clone(), one.times))
+    let listed = within(&mut store, |tables| queue::of_account(tables, ella()));
+    let seen: Vec<_> = listed
+        .into_iter()
+        .map(|one| (one.queued.alert, one.queued.times))
         .collect();
     assert_eq!(seen, [(security(1), 2), (security(2), 1)]);
+    let list = within(&mut store, |tables| {
+        crate::alert::shown::of_account(tables, ella())
+    });
     assert_eq!((list.passkeys, list.devices), (1, 2));
 }
 
@@ -384,8 +386,8 @@ fn an_alert_raised_again_is_for_the_adults_there_are_then() {
     assert!(is_quiet(&mut store, minute(1)), "it was before them");
     raise(&mut store, security(1), minute(2));
     assert_eq!(told(&mut store, minute(2)).recipient, member(noe()));
-    let list = within(&mut store, |tables| queue::list(tables, noe()));
-    assert_eq!(list.alerts.len(), 1);
+    let listed = within(&mut store, |tables| queue::of_account(tables, noe()));
+    assert_eq!(listed.len(), 1);
 
     let deliveries = |store: &mut CoreStore| {
         let queued = within(store, queue::all);
@@ -816,8 +818,8 @@ fn the_instance_admin_stands_in_for_the_first_adults() {
         tables.insert_administrator(&admin).map(drop)
     });
     let listed = |store: &mut CoreStore, account| {
-        let list = within(store, |tables| queue::list(tables, account));
-        let alerts = list.alerts.into_iter().map(|one| one.alert);
+        let list = within(store, |tables| queue::of_account(tables, account));
+        let alerts = list.into_iter().map(|one| one.queued.alert);
         alerts.collect::<Vec<Alert>>()
     };
     let over: Alert = AdultsAlert::CertificateExpiring { not_after: noon() }.into();

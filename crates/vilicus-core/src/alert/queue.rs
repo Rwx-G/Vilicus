@@ -26,10 +26,15 @@
 //!
 //! The queue holds [`ALERT_QUEUE_MAX`] alerts. Room is made from the alerts every recipient has, those about security
 //! after the others, the one raised last the longest ago first, then, for an alert about security, from those that are
-//! not. A recipient has an alert once their channel took it, which does not say that they saw it (R145). Each
+//! not. A recipient has an alert once their channel took it, which does not say that they saw it (R145): one about
+//! security goes only once each recipient who still has an account marked it as seen ([`mark_seen`]). Each
 //! alert lost before that, or refused for want of room, raises [`InstanceAdminAlert::AlertsDropped`] as many
 //! times as it was raised. An alert about security is never dropped before that: with no room left it is stored
 //! beyond the bound.
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use vilicus_storage::{
     AlertDeliveryRow, AlertId, AlertRecipient, AlertRow, CoreTables, NewAlert, Result,
@@ -68,15 +73,13 @@ pub struct Attempt {
     pub may_repeat: bool,
 }
 
-/// What a client shows its member of the queue (FR-56).
+/// An alert as it stands for one account.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AlertList {
-    /// The alerts that are for them, each with how many times it was raised: a push says neither.
-    pub alerts: Vec<QueuedAlert>,
-    /// How many passkeys they have now: an alert about a new way in is read beside it.
-    pub passkeys: usize,
-    /// How many paired devices they have now.
-    pub devices: usize,
+pub(crate) struct ForAccount {
+    /// The alert.
+    pub(crate) queued: QueuedAlert,
+    /// Whether the account marked it as seen since it was last raised.
+    pub(crate) is_seen: bool,
 }
 
 /// Whom the alerts for the account `member` are addressed to: that of the instance admin is no member (D189).
@@ -88,19 +91,126 @@ pub(crate) fn recipient_of(tables: &CoreTables<'_>, member: Id) -> Result<AlertR
     })
 }
 
+/// The number of an alert, for a client to give back. SQLite counts its ids from one.
+pub(crate) fn number_of(id: AlertId) -> u64 {
+    id.as_i64().unsigned_abs()
+}
+
+/// Whom an alert is for, as the accounts are now.
+struct Audience {
+    admin: Option<Id>,
+    adults: Vec<Id>,
+}
+
+impl Audience {
+    fn read(tables: &CoreTables<'_>) -> Result<Self> {
+        Ok(Self {
+            admin: tables.instance_admin()?,
+            adults: adults(tables)?,
+        })
+    }
+
+    fn recipient(&self, account: Id) -> AlertRecipient {
+        if self.admin == Some(account) {
+            AlertRecipient::InstanceAdmin
+        } else {
+            AlertRecipient::Member(account)
+        }
+    }
+
+    /// Whether `one` is for `account`: it was addressed to it, or is about to be. A page does not wait for the
+    /// deliveries, which begin at the next look of whoever pushes ([`crate::push`]).
+    fn has(&self, one: &QueuedAlert, account: Id) -> bool {
+        let recipient = self.recipient(account);
+        let is_adult = self.adults.contains(&account);
+        if one.deliveries.iter().any(|to| to.recipient == recipient) {
+            return true;
+        }
+        match one.alert.audience() {
+            AlertAudience::InstanceAdmin => recipient == AlertRecipient::InstanceAdmin,
+            AlertAudience::EveryAdult if one.deliveries.is_empty() => {
+                is_adult || (self.adults.is_empty() && recipient == AlertRecipient::InstanceAdmin)
+            }
+            AlertAudience::EveryAdult => is_adult && is_to_hand_over(one),
+        }
+    }
+}
+
 /// The alerts for the account `member`, the last raised first.
-pub(crate) fn list(tables: &CoreTables<'_>, member: Id) -> Result<AlertList> {
+pub(crate) fn of_account(tables: &CoreTables<'_>, member: Id) -> Result<Vec<ForAccount>> {
+    let audience = Audience::read(tables)?;
+    for_account(tables, &all(tables)?, &audience, member)
+}
+
+fn for_account(
+    tables: &CoreTables<'_>,
+    alerts: &[QueuedAlert],
+    audience: &Audience,
+    account: Id,
+) -> Result<Vec<ForAccount>> {
+    let seen = tables.alerts_seen(audience.recipient(account))?;
+    let seen: HashMap<AlertId, u32> = seen.into_iter().collect();
+    let theirs = alerts.iter().filter(|one| audience.has(one, account));
+    let mut theirs: Vec<ForAccount> = theirs
+        .map(|one| ForAccount {
+            is_seen: seen.get(&one.id).is_some_and(|times| *times >= one.times),
+            queued: one.clone(),
+        })
+        .collect();
+    theirs.sort_by_key(last_raised_first);
+    Ok(theirs)
+}
+
+/// The order of the alerts of an account.
+pub(crate) fn last_raised_first(one: &ForAccount) -> Reverse<(UtcMillis, AlertId)> {
+    Reverse((one.queued.last_raised_at, one.queued.id))
+}
+
+/// Notes that the account `member` saw each of `seen`, an alert as it was when it had been raised that many times. One
+/// that is not for it is passed over.
+pub(crate) fn mark_seen(
+    tables: &CoreTables<'_>,
+    member: Id,
+    seen: impl Iterator<Item = (u64, u64)>,
+) -> Result<()> {
     let recipient = recipient_of(tables, member)?;
-    let mut alerts = all(tables)?;
-    alerts.retain(|one| one.deliveries.iter().any(|to| to.recipient == recipient));
-    alerts.sort_by_key(|one| std::cmp::Reverse((one.last_raised_at, one.id)));
-    let passkeys = tables.passkeys()?;
-    let devices = tables.devices()?;
-    Ok(AlertList {
-        alerts,
-        passkeys: passkeys.iter().filter(|one| one.member == member).count(),
-        devices: devices.iter().filter(|one| one.member == member).count(),
-    })
+    let theirs = of_account(tables, member)?;
+    let theirs: HashMap<u64, &QueuedAlert> = theirs
+        .iter()
+        .map(|one| (number_of(one.queued.id), &one.queued))
+        .collect();
+    for (id, times) in seen {
+        let Some(one) = theirs.get(&id) else {
+            continue;
+        };
+        // No more than it was raised: nobody saw what has not happened yet.
+        let times = u32::try_from(times).unwrap_or(u32::MAX).min(one.times);
+        if times > 0 {
+            tables.set_alert_seen(one.id, recipient, times)?;
+        }
+    }
+    Ok(())
+}
+
+/// For each account that has alerts, a number that is another once what it is shown of them is.
+pub(crate) fn marks(tables: &CoreTables<'_>) -> Result<HashMap<Id, u64>> {
+    let audience = Audience::read(tables)?;
+    let alerts = all(tables)?;
+    let mut marks = HashMap::new();
+    for account in audience.adults.iter().chain(&audience.admin).copied() {
+        let theirs = for_account(tables, &alerts, &audience, account)?;
+        if theirs.is_empty() {
+            continue;
+        }
+        let mut mark = DefaultHasher::new();
+        for one in theirs {
+            let queued = &one.queued;
+            let over_at = queued.over_at.map(UtcMillis::as_millis);
+            (number_of(queued.id), queued.times, over_at, one.is_seen).hash(&mut mark);
+        }
+        marks.insert(account, mark.finish());
+    }
+    Ok(marks)
 }
 
 /// How a delivery attempt ended.
@@ -341,6 +451,18 @@ pub(crate) fn address(
     Ok(Ok(()))
 }
 
+/// Whether the first adults have `one` too: it was for the adults, went to the instance admin in their place, and is not
+/// over.
+fn is_to_hand_over(one: &QueuedAlert) -> bool {
+    let is_with_admin = !one.deliveries.is_empty()
+        && one
+            .deliveries
+            .iter()
+            .all(|to| to.recipient == AlertRecipient::InstanceAdmin);
+    let is_for_adults = one.alert.audience() == AlertAudience::EveryAdult;
+    is_for_adults && is_with_admin && one.over_at.is_none()
+}
+
 /// Addresses `one` to the first `adults` too, if it was for the adults and went to the instance admin in their place, and
 /// if it is not over.
 pub(crate) fn hand_over(
@@ -349,13 +471,7 @@ pub(crate) fn hand_over(
     adults: &[AlertRecipient],
     at: UtcMillis,
 ) -> Result<()> {
-    let is_with_admin = !one.deliveries.is_empty()
-        && one
-            .deliveries
-            .iter()
-            .all(|to| to.recipient == AlertRecipient::InstanceAdmin);
-    let is_for_adults = one.alert.audience() == AlertAudience::EveryAdult;
-    if is_for_adults && is_with_admin && one.over_at.is_none() {
+    if is_to_hand_over(one) {
         for adult in adults {
             tables.put_delivery(one.id, &new_delivery(*adult, at))?;
         }

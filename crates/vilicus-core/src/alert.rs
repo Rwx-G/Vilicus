@@ -30,6 +30,7 @@ pub mod acknowledge;
 mod codec;
 mod over;
 pub(crate) mod queue;
+pub(crate) mod shown;
 mod waiting;
 
 pub use codec::Alert;

@@ -8,8 +8,8 @@ use crate::client::{
     Call, CertificateFinding, ChosenName, ClockToAcknowledge, DestinationToName,
     DestinationToRemove, DeviceProof, Login, MadePasskey, NewMember, NewName, NewPasskey,
     NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, ReachedName,
-    ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet,
-    StepUp, TypedReference, UnlockRequest,
+    ReadyCertificate, RetypedGroups, SeenAlert, SeenAlerts, SessionProof, SetupCode, ShownSecret,
+    SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -346,6 +346,16 @@ pub fn clock_to_acknowledge() -> ClockToAcknowledge {
     ClockToAcknowledge {
         suspension: (1 << 53) + 1,
         last_doubt: (1 << 62) + 1,
+    }
+}
+
+/// Alerts that were read, by their form alone.
+pub fn seen_alerts() -> SeenAlerts {
+    SeenAlerts {
+        alerts: vec![SeenAlert {
+            id: (1 << 53) + 1,
+            times: 2,
+        }],
     }
 }
 

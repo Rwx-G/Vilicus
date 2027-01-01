@@ -48,7 +48,7 @@ use vilicus_types::{
 };
 
 use crate::alert::queue::QueuedAlert;
-use crate::alert::{Alerts, Over, of_certificate};
+use crate::alert::{Alerts, Over, of_certificate, shown};
 use crate::audit::Trail;
 use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
@@ -539,6 +539,9 @@ impl GatewayService {
             | SessionRequest::RemoveAuditSink(_)
             | SessionRequest::Clock
             | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::Alerts
+            | SessionRequest::UnseenAlerts
+            | SessionRequest::MarkAlertsSeen(_)
             | SessionRequest::ExternalContent(_) => false,
         };
         if !is_of_the_session {
@@ -636,6 +639,18 @@ impl GatewayService {
                 .await
                 .map(GatewayReply::ToConfirm)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Alerts => shown::list(&access, &by)
+                .await
+                .map(GatewayReply::Alerts)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::UnseenAlerts => shown::unseen(&access, &by)
+                .await
+                .map(GatewayReply::UnseenAlerts)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::MarkAlertsSeen(seen) => self
+                .to_its_end(async move { shown::mark_seen(&access, &by, seen).await })
+                .await
+                .map(GatewayReply::Alerts),
             SessionRequest::TestDestination(given) => self
                 .to_its_end(async move { access.test_destination(&by, given).await })
                 .await

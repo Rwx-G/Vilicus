@@ -172,6 +172,7 @@ impl Page {
             (Method::Post, "setAuditSink") => self.post(path, &sample::sink_to_set()),
             (Method::Post, "removeAuditSink") => self.post(path, &sample::sink_to_remove()),
             (Method::Post, "acknowledgeClock") => self.post(path, &sample::clock_to_acknowledge()),
+            (Method::Post, "markAlertsSeen") => self.post(path, &sample::seen_alerts()),
             (Method::Post, "testDestination" | "testMemberDestination") => {
                 self.post(path, &sample::push_destination())
             }

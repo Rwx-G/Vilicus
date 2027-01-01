@@ -231,8 +231,17 @@ macro_rules! second {
     };
 }
 
+mod alert;
 #[cfg(any(test, feature = "testing"))]
 pub mod sample;
+
+pub use alert::{
+    AboutAcknowledgement, AboutClocks, AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd,
+    AboutEnrollment, AboutFile, AboutMember, AboutMoment, AboutNamedServer, AboutNewMember,
+    AboutRecipient, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
+    AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, SeenAlert, SeenAlerts,
+    ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+};
 
 client_type! {
     /// What anybody who reaches the Gateway may know of the instance.

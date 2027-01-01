@@ -53,10 +53,11 @@ impl Admitted {
 /// alone, so whoever sits there may ask for it, as for the end of the session.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        // The page looks at the clock by itself, on every page.
-        SessionRequest::State | SessionRequest::Changes | SessionRequest::Clock => {
-            (Need::Proof, false)
-        }
+        // The page looks at the clock and at how many alerts there are by itself, on every page.
+        SessionRequest::State
+        | SessionRequest::Changes
+        | SessionRequest::Clock
+        | SessionRequest::UnseenAlerts => (Need::Proof, false),
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
@@ -85,7 +86,9 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::AuditSink
         | SessionRequest::SetAuditSink(_)
         | SessionRequest::RemoveAuditSink(_)
-        | SessionRequest::AcknowledgeClock(_) => (Need::Proof, true),
+        | SessionRequest::AcknowledgeClock(_)
+        | SessionRequest::Alerts
+        | SessionRequest::MarkAlertsSeen(_) => (Need::Proof, true),
     }
 }
 
@@ -114,6 +117,9 @@ impl Of {
             SessionRequest::Changes
             | SessionRequest::Clock
             | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::Alerts
+            | SessionRequest::UnseenAlerts
+            | SessionRequest::MarkAlertsSeen(_)
             | SessionRequest::ProofChallenge
             | SessionRequest::Prove(_)
             | SessionRequest::StepUp(_)
@@ -351,6 +357,12 @@ impl Access {
         made.await
             .map(drop)
             .map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Something that `alert` tells of happened.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn raise_for_tests(&self, alert: impl Into<Alert>) {
+        self.0.alerts.raise(alert);
     }
 
     /// The clock of the server moves by `millis`, while the change `change` that the adult `by` asked for waits.

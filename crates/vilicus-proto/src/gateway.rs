@@ -11,13 +11,13 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
+    AlertList, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext,
     DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login,
     LoginChallenge, LogoutScope, MadePasskey, NamedDestinations, NewMember, NewName, NewPasskey,
     NewPassphrase, PasskeyCheck, PushDestination, ReachedName, RecoveryStep, RetypedGroups,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    UnlockRequest, base64url, from_base64url,
+    SeenAlerts, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState,
+    ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult,
+    TypedReference, UnlockRequest, UnseenAlerts, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -211,6 +211,12 @@ pub enum SessionRequest {
     Clock,
     /// Asks to confirm that a clock jump is acknowledged.
     AcknowledgeClock(ClockToAcknowledge),
+    /// The alerts for the account of the session.
+    Alerts,
+    /// How many of them it did not mark as seen.
+    UnseenAlerts,
+    /// That it read some.
+    MarkAlertsSeen(SeenAlerts),
 }
 
 impl RequestBody for SessionRequest {
@@ -228,6 +234,8 @@ impl RequestBody for SessionRequest {
             | Self::ExternalContent(_)
             | Self::PrivateDestinations
             | Self::Clock
+            | Self::Alerts
+            | Self::UnseenAlerts
             | Self::AuditSink => false,
             Self::Prove(_)
             | Self::Logout(_)
@@ -236,6 +244,7 @@ impl RequestBody for SessionRequest {
             | Self::RemoveDestination(_)
             | Self::SetAuditSink(_)
             | Self::AcknowledgeClock(_)
+            | Self::MarkAlertsSeen(_)
             | Self::RemoveAuditSink(_)
             | Self::ConfirmBackupSecret(_)
             | Self::TestDestination(_)
@@ -293,6 +302,9 @@ impl Wire for SessionRequest {
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
             Self::Clock => Cbor::from("clock"),
             Self::AcknowledgeClock(asked) => wire::tagged("acknowledge_clock", asked.to_cbor()),
+            Self::Alerts => Cbor::from("alerts"),
+            Self::UnseenAlerts => Cbor::from("unseen_alerts"),
+            Self::MarkAlertsSeen(seen) => wire::tagged("mark_alerts_seen", seen.to_cbor()),
         }
     }
 
@@ -352,6 +364,11 @@ impl Wire for SessionRequest {
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
             "clock" => read.no_payload(TYPE).map(|()| Self::Clock),
+            "alerts" => read.no_payload(TYPE).map(|()| Self::Alerts),
+            "unseen_alerts" => read.no_payload(TYPE).map(|()| Self::UnseenAlerts),
+            "mark_alerts_seen" => {
+                SeenAlerts::from_cbor(read.payload(TYPE)?).map(Self::MarkAlertsSeen)
+            }
             "acknowledge_clock" => {
                 ClockToAcknowledge::from_cbor(read.payload(TYPE)?).map(Self::AcknowledgeClock)
             }
@@ -816,6 +833,10 @@ pub enum GatewayReply {
     AuditSink(SinkStatus),
     /// To [`SessionRequest::Clock`].
     Clock(ClockStatus),
+    /// To [`SessionRequest::Alerts`] and to [`SessionRequest::MarkAlertsSeen`].
+    Alerts(AlertList),
+    /// To [`SessionRequest::UnseenAlerts`].
+    UnseenAlerts(UnseenAlerts),
     /// To a [`SessionRequest`] that waits for its confirmation from now on.
     ToConfirm(StepUpPrompt),
 }
@@ -961,6 +982,8 @@ impl GatewayReply {
             | Self::PrivateDestinations(_)
             | Self::AuditSink(_)
             | Self::Clock(_)
+            | Self::Alerts(_)
+            | Self::UnseenAlerts(_)
             | Self::ToConfirm(_)
             | Self::TicketedContent(_)
             | Self::ExternalContent(_) => SessionChange::None,
@@ -1015,6 +1038,8 @@ impl Wire for GatewayReply {
             }
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
+            Self::Alerts(list) => wire::tagged("alerts", list.to_cbor()),
+            Self::UnseenAlerts(unseen) => wire::tagged("unseen_alerts", unseen.to_cbor()),
             Self::ToConfirm(prompt) => wire::tagged("to_confirm", prompt.to_cbor()),
         }
     }
@@ -1068,6 +1093,8 @@ impl Wire for GatewayReply {
             }
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
+            "alerts" => AlertList::from_cbor(payload).map(Self::Alerts),
+            "unseen_alerts" => UnseenAlerts::from_cbor(payload).map(Self::UnseenAlerts),
             "to_confirm" => StepUpPrompt::from_cbor(payload).map(Self::ToConfirm),
             _ => Err(read.unknown(TYPE)),
         }
@@ -1264,9 +1291,9 @@ mod tests {
     use vilicus_types::{DeadlineKind, SuspensionCause};
 
     use crate::client::{
-        Account, Changed, ChangedRecord, DelaysSuspended, DestinationStep, EnrollmentStep,
-        MemberAccount, NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce,
-        sample,
+        AboutMember, Account, AlertSubject, AlertToAdults, Changed, ChangedRecord, DelaysSuspended,
+        DestinationStep, EnrollmentStep, MemberAccount, NamedDestination, PushServer, ServerStep,
+        SetupName, SetupStep, ShownAlert, ShownMember, SinkInForce, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1395,6 +1422,9 @@ mod tests {
             SessionRequest::AuditSink,
             SessionRequest::Clock,
             SessionRequest::AcknowledgeClock(sample::clock_to_acknowledge()),
+            SessionRequest::Alerts,
+            SessionRequest::UnseenAlerts,
+            SessionRequest::MarkAlertsSeen(sample::seen_alerts()),
             SessionRequest::SetAuditSink(sample::sink_to_set()),
             SessionRequest::RemoveAuditSink(sample::sink_to_remove()),
         ]
@@ -1444,6 +1474,8 @@ mod tests {
                     | SessionRequest::ExternalContent(_)
                     | SessionRequest::PrivateDestinations
                     | SessionRequest::Clock
+                    | SessionRequest::Alerts
+                    | SessionRequest::UnseenAlerts
                     | SessionRequest::AuditSink => false,
                     SessionRequest::Prove(_)
                     | SessionRequest::Logout(_)
@@ -1463,6 +1495,7 @@ mod tests {
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::MarkAlertsSeen(_)
                     | SessionRequest::RemoveAuditSink(_) => true,
                 },
             };
@@ -1759,6 +1792,34 @@ mod tests {
                     taken_at: Some(UtcMillis::UNIX_EPOCH),
                     failing_since: None,
                 }),
+            }),
+            GatewayReply::UnseenAlerts(UnseenAlerts {
+                all: 3,
+                security: 1,
+            }),
+            GatewayReply::Alerts(AlertList {
+                alerts: vec![ShownAlert {
+                    id: 1,
+                    subject: AlertSubject::Adults(AlertToAdults::PasskeyCounter(AboutMember {
+                        member: ShownMember {
+                            name: None,
+                            is_you: false,
+                        },
+                    })),
+                    is_security: true,
+                    raised_at: UtcMillis::UNIX_EPOCH,
+                    last_raised_at: UtcMillis::UNIX_EPOCH,
+                    times: 1,
+                    over_at: None,
+                    is_seen: false,
+                }],
+                left_out: UnseenAlerts {
+                    all: 0,
+                    security: 0,
+                },
+                left_out_seen: 0,
+                passkeys: 1,
+                devices: 1,
             }),
             GatewayReply::ToConfirm(StepUpPrompt {
                 request_id: ByteString(vec![6; 16]),

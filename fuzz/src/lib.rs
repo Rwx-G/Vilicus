@@ -35,16 +35,19 @@ use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Account, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenName, ClientType,
-    ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink,
-    ExternalLinks, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberAccount, Method, NamedDestination, NamedDestinations, NewMember, NewName,
-    NewPasskey, NewPassphrase, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination,
-    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, ServerStep,
+    AboutDeadLetter, AboutMember, AboutNamedServer, AboutReplacedLog, Account, AlertList,
+    AlertSubject, AlertToAdministrator, AlertToAdults, Call, CertificateFinding, Changed,
+    ChangedRecord, CheckNumber, ChosenName, ClientType, ClockStatus, ClockToAcknowledge,
+    DelaysSuspended, DestinationNext, DestinationStep, DestinationToName, DestinationToRemove,
+    DeviceNonce, DeviceProof, EnrollmentStep, ExternalLink, ExternalLinks, InstanceState,
+    LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberAccount, Method,
+    NamedDestination, NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase,
+    PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PushDestination, PushServer, ROUTES,
+    ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, SeenAlert, SeenAlerts, ServerStep,
     SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState,
-    SetupStep, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, from_json, read_signed, to_json,
+    SetupStep, ShownAlert, ShownSecret, SinkInForce, SinkStatus, SinkToRemove, SinkToSet, StepUp,
+    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, from_json,
+    read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -1070,6 +1073,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::sink_to_set())),
             to_json(&call_of(sample::sink_to_remove())),
             to_json(&call_of(sample::clock_to_acknowledge())),
+            to_json(&call_of(sample::seen_alerts())),
             to_json(&call_of(sample::session_proof())),
             to_json(&call_of(sample::retyped_groups())),
             to_json(&call_of(sample::push_destination())),
@@ -1125,6 +1129,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<SeenAlerts>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
@@ -1478,6 +1483,18 @@ closed_types!(
     ClockToAcknowledge,
     DelaysSuspended,
     ClockStatus,
+    AboutMember,
+    AboutNamedServer,
+    AboutDeadLetter,
+    AboutReplacedLog,
+    AlertToAdults,
+    AlertToAdministrator,
+    AlertSubject,
+    ShownAlert,
+    AlertList,
+    UnseenAlerts,
+    SeenAlert,
+    SeenAlerts,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1614,6 +1631,7 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<SeenAlerts>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),

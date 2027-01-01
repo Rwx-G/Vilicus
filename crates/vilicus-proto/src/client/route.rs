@@ -7,14 +7,14 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
+    AlertList, ApiError, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
     DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
     InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
     NamedDestinations, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
-    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SeenAlerts, SessionId, SessionProof,
     SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
     SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
-    to_json,
+    UnseenAlerts, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -1061,6 +1061,34 @@ client_routes! {
         changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
         sample: crate::client::sample::clock_to_acknowledge(),
         answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The alerts for the account of the session.
+    alerts {
+        method: Get,
+        path: "alerts",
+        scope: in_session,
+        reads: SessionRequest::Alerts,
+        answer: Alerts(AlertList),
+    }
+
+    /// How many of them it did not mark as seen.
+    unseenAlerts {
+        method: Get,
+        path: "alerts/unseen",
+        scope: in_session,
+        reads: SessionRequest::UnseenAlerts,
+        answer: UnseenAlerts(UnseenAlerts),
+    }
+
+    /// Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about.
+    markAlertsSeen {
+        method: Post,
+        path: "alerts/seen",
+        scope: in_session,
+        changes: SeenAlerts => SessionRequest::MarkAlertsSeen,
+        sample: crate::client::sample::seen_alerts(),
+        answer: Alerts(AlertList),
     }
 
     /// Where the links of external content lead, which a client shows beside the frame of the content, and what the

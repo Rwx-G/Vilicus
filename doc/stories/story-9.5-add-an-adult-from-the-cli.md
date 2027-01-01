@@ -91,6 +91,8 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 
 ## Open points
 
+- What reaches the other adults says that there is something, and not what. Who was added and by whom is on no page yet: the alert has both, as `member` and `by`, for the list of Story 9.16.
+- R230: who was added and is not checked yet can sign in before the command ends their sessions, and a signature of a passkey made before that stays good after it. So the sign-in that the command waits for does not prove that it began after the Gateway was started again. Story 9.2 has the same for the first member. Story 9.7 closes it for both with one rule, and connects `sign_added_member_out` and the additions to it.
 - R232: an adult who is not the person who was named cannot be removed yet, and nobody else is added meanwhile.
 - R234: who acknowledges a clock jump while their own delay runs, for Story 9.6.
 - A member who is unlocked as they are admitted stays without the household until they lock, for Story 9.6.
@@ -111,4 +113,5 @@ New risks: R230 to R235 (`doc/architecture.md`). New threats: T229 to T234 (`doc
 | AC5 | To come | `only_a_member_adds_an_adult`, `only_the_token_that_was_given_goes_on`, `root_alone_adds_no_adult` |
 | AC6 | To come | `only_the_token_that_was_given_goes_on`, `an_addition_ends_with_its_time`, `the_tries_of_a_token_are_limited`; the time left: `setup.test.mjs` and `web/test/client.test.mjs` |
 | AC7 | To come | `an_addition_ends_with_its_time`, `a_lock_ends_the_addition`, `an_added_adult_is_not_stored_after_a_lock`, `a_restart_ends_the_addition`, `one_adult_is_added_at_a_time` |
+| No two members have one name (D204, point 1) | To come | `only_a_member_adds_an_adult`, `the_name_of_an_added_adult_is_of_nobody_else` |
 | The member is the person who was named (D204, point 6) | To come | `the_adult_who_was_added_signs_in_once_more`, `a_member_who_cannot_sign_in_may_be_somebody_else`; `administrator.sh` |

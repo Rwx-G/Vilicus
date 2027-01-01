@@ -54,14 +54,14 @@ So that I can manage the system without any access to member data.
 | `web/src/member-list.ts` | The page `/members`, linked from the home of the instance admin. It reads the list again with each notice |
 | `testing/vilicus-testbed` | `suspend_only_member`, for the browser test |
 
-**What calls `Access::member_list_changed`:** an unlock, a lock, a window that ends, files that do not open, a suspension and the end
+**What calls `Access::member_list_changed`:** an unlock in the browser or at the host, a lock, a window that ends, files that do not open, a suspension and the end
 of an enrollment. Whatever adds a member, or changes what the list says of one, calls it once that is stored.
 
 **For the stories beside this one:**
 
 | Story | What it needs |
 |---|---|
-| 9.4 | Nothing, if its unlock calls `window_changed` as the one in the browser does |
+| 9.4 | Nothing: its unlock calls `window_changed` as the one in the browser does, and a test here holds that |
 | 9.5, 9.6 | A field of its own on `ListedMember` for a member who waits for their admission, set in `member_list::list` from what is stored in the same transaction, a text on the page, and the call above as they enroll, are admitted or are refused. Until then such a member is listed as any other |
 | 9.11 | The call above as a suspension is lifted |
 | 9.16 | Nothing: the alerts have their own place on the page |
@@ -90,4 +90,21 @@ For the owner, each Proposed in D214:
 
 ## Result
 
-RESULT
+| Criterion | Result | Test |
+|---|---|---|
+| AC1 | Pass | `the_instance_admin_sees_how_each_account_stands_and_nothing_else`; in the browsers, `Story 11.8: the administrator sees how the account of each member stands` |
+| AC2 | Pass | The first one, which holds the whole answer to its text |
+| AC3 | Not done: there is no kill switch before Story 10.9 (Deviations) | None |
+| AC4 | Pass | `nobody_but_the_instance_admin_sees_the_list`; in the browsers, the page is not there for a member |
+| Changes as they come | Pass | `the_instance_admin_hears_of_each_change_of_the_list_they_read`, `the_instance_admin_hears_of_a_new_member`; in the browsers, a suspension by root |
+
+**What ran, with Story 9.10 at `04271586` merged:** clippy and the tests of the workspace, and those of the fuzz crate. All passed but
+`the_encoding_is_the_documented_layout` of `vilicus-crypto`, which this story does not touch: it looks for line ends that a checkout on
+Windows does not have.
+
+**Before that merge:** the check of the web client, the checks of `ci/`, and the browser tests in the current and the previous release of
+Chrome and Firefox. Those of this story passed in all four. Three runs of two older tests failed in Firefox on a busy host: "a lock from
+another browser wins" looks for a title after a fixed 500 ms, twice, and "every state fits a small phone" ran into a limit of 30 s, once.
+Eleven mutations of the checks and of the notices in the Core were each found by a test.
+
+**What did not run:** the gates in the VM, and the rustdoc form of the fuzz coverage, which needs the nightly toolchain.

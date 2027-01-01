@@ -338,13 +338,19 @@ impl Household {
         });
     }
 
+    /// The execution model whose partitions these are, once it is known and while the Core runs.
+    pub(crate) fn execution(&self) -> Option<Arc<Execution>> {
+        self.0.place.get()?.execution.upgrade()
+    }
+
+    /// The time and the random bits of what the Core does in these partitions.
+    pub(crate) fn stamper(&self) -> Box<dyn Stamper + Send> {
+        Box::new(Stamps(Arc::clone(&self.0.clocks)))
+    }
+
     /// The data directory, once it is known.
     pub(crate) fn data(&self) -> Option<&Path> {
         self.0.place.get().map(|place| place.data.as_path())
-    }
-
-    fn execution(&self) -> Option<Arc<Execution>> {
-        self.0.place.get()?.execution.upgrade()
     }
 
     fn windows(&self) -> MutexGuard<'_, Windows> {
@@ -358,6 +364,13 @@ impl Household {
     pub(crate) fn left(&self, member: Id) -> Option<Duration> {
         let now = self.0.clocks.read();
         self.windows().of.get(&member)?.left(now)
+    }
+
+    /// Whether something may be done for `member` now, in their partition or in that of the household: while their own
+    /// window lasts, whoever else is unlocked. Every window came with the key of the household. One that does not, as
+    /// that of a member who waits to be admitted (Story 9.5), is not to be served in the household.
+    pub(crate) fn serves(&self, member: Id) -> bool {
+        self.left(member).is_some()
     }
 
     /// How `member` stands as they ask for an unlock. It is read before anything is waited for.
@@ -650,7 +663,7 @@ impl Household {
             household,
             rekey: Box::new(NothingToRekey),
             links: Box::new(NoLinks),
-            stamper: Box::new(Stamps(Arc::clone(&self.0.clocks))),
+            stamper: self.stamper(),
         }
     }
 

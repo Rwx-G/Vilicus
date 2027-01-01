@@ -61,8 +61,9 @@ use vilicus_proto::gateway::{
 };
 use vilicus_proto::health::{
     CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    EgressHealth, EntryState, FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth,
-    LogEnd, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
+    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
+    SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_proto::mcp::{self, Arguments, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -1007,7 +1008,12 @@ fn mcp_request(data: &[u8]) {
         let shown = meta.get("vilicus/capabilityToken");
         let shown = shown.map(|token| serde_json::from_str::<String>(token.get()).expect("text"));
         assert_eq!(shown, incoming.token.as_ref().map(CapabilityToken::to_text));
-        let McpRequest::CallTool { name, arguments } = request else {
+        let McpRequest::CallTool {
+            call_id,
+            name,
+            arguments,
+        } = request
+        else {
             assert!(params.keys().eq(["_meta"]));
             return match request {
                 McpRequest::Discover => McpAnswer::Discovered { build: "0.0.0" },
@@ -1019,6 +1025,9 @@ fn mcp_request(data: &[u8]) {
                 .keys()
                 .all(|key| ["_meta", "arguments", "name"].contains(&key.as_str()))
         );
+        let shown = meta.get("vilicus/callId");
+        let shown = shown.map(|id| serde_json::from_str::<String>(id.get()).expect("text"));
+        assert_eq!(shown, call_id.map(|id| id.to_string()));
         let named: String = serde_json::from_str(params["name"].get()).expect("text");
         assert_eq!(named, name);
         if let Ok(add) = arguments.read::<Add>() {
@@ -1375,6 +1384,8 @@ closed_types!(
     EgressHealth,
     EntryState,
     FileHealth,
+    DeadLetters,
+    DeadLetterHealth,
     InstanceHealth,
     KeptHealth,
     SinkHealth,

@@ -71,6 +71,7 @@ kinds!(
     Setup,
     Status,
     Health,
+    EventReplay,
     Listen,
     ListenEnded,
     BootstrapToken,
@@ -127,6 +128,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::Command { .. } | Recorded::CommandAbout { .. } => match request {
             Some(AdminRequest::Status) => Kind::Status,
             Some(AdminRequest::Health { .. }) => Kind::Health,
+            Some(AdminRequest::EventReplay { .. }) => Kind::EventReplay,
             Some(AdminRequest::Listen { .. }) => Kind::Listen,
             Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
@@ -528,6 +530,12 @@ impl Core {
                 self.wait(asked).expect("answered");
                 "instance.status"
             }
+            Kind::EventReplay => {
+                let dead_letter = ella();
+                let asked = self.admin.answer(AdminRequest::EventReplay { dead_letter });
+                self.wait(asked).expect_err("no file is known");
+                "events.replay"
+            }
             Kind::Listen => {
                 let asked = self.admin.answer(AdminRequest::Listen {
                     exposure: Exposure {
@@ -651,7 +659,10 @@ impl Core {
                 "egress.connect"
             }
             Kind::TokenRefusal => {
-                let instance = Arc::new(crate::instances::Instance::plugin("a").expect("a plugin"));
+                let instance = Arc::new(
+                    crate::instances::Instance::plugin("a", crate::tokens::tests::id(90))
+                        .expect("a plugin"),
+                );
                 let peer = Peer::Unit(instance.unit().clone());
                 let connection = Arc::new(Connection::new(peer));
                 let on = Arc::<SetClocks>::clone(&self.clocks);
@@ -709,6 +720,7 @@ fn each_kind_of_event_has_one_entry() {
             Kind::EgressRefusal | Kind::TokenRefusal => Principal::Plugin,
             Kind::Status
             | Kind::Health
+            | Kind::EventReplay
             | Kind::Listen
             | Kind::ListenEnded
             | Kind::BootstrapToken

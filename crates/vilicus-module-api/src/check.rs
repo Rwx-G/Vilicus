@@ -255,6 +255,11 @@ pub enum DeclarationError {
         /// The tool.
         tool: &'static str,
     },
+    /// A tool has an argument of the name [`PARTITION_ARGUMENT`](crate::PARTITION_ARGUMENT), which is the Core's.
+    PartitionArgument {
+        /// The tool.
+        tool: &'static str,
+    },
     /// A tool moves or copies a record across partitions, which is tier 2 and so unregistered
     /// before the native app exists (FR-21, D46).
     CrossPartitionTool {
@@ -425,6 +430,9 @@ impl DeclarationError {
             Self::Tier2BeforeNativeApp { .. } => {
                 "a tool is tier 2, unregistered before the native app"
             }
+            Self::PartitionArgument { .. } => {
+                "a tool has an argument named partition, which is the Core's"
+            }
             Self::CrossPartitionTool { .. } => {
                 "a tool crosses partitions, tier 2 and unregistered before the native app"
             }
@@ -519,6 +527,7 @@ impl fmt::Display for DeclarationError {
             Self::DuplicateTool { tool }
             | Self::HumanOnlyTool { tool }
             | Self::Tier2BeforeNativeApp { tool }
+            | Self::PartitionArgument { tool }
             | Self::CrossPartitionTool { tool }
             | Self::NetworkEffectBelowTier2 { tool }
             | Self::ExceptionClassOutsideTier1 { tool }
@@ -930,6 +939,9 @@ const fn validate_tool(module: &ModuleDeclaration, tool: &Tool) -> Result<(), De
     while index < tool.arguments.len() {
         let argument = &tool.arguments[index];
         check!(validate_field(name, argument));
+        if same(argument.name, crate::PARTITION_ARGUMENT) {
+            return Err(DeclarationError::PartitionArgument { tool: name });
+        }
         let mut other = index + 1;
         while other < tool.arguments.len() {
             if same(argument.name, tool.arguments[other].name) {

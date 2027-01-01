@@ -266,12 +266,15 @@ fn a_member_has_one_recovery_or_unlock_in_flight() {
         .expect("written");
     let [member, other] = [deks[0].member(), deks[1].member()];
     let gate = UnlockGate::new();
-    let begin = |member| {
-        let factor = FirstFactor::for_tests(member, FirstFactorKind::HostCli);
+    let begin_by = |member, kind| {
+        let factor = FirstFactor::for_tests(member, kind);
         gate.begin(member, Some(factor), Instant::now())
     };
+    let begin = |member| begin_by(member, FirstFactorKind::PasskeyLogin);
 
     let recovery = prepare_recovery(&gate, member, read(), &wrappers).expect("the first");
+    // Nobody at a recovery page keeps root out.
+    assert!(begin_by(member, FirstFactorKind::HostCli).is_ok());
     assert!(matches!(
         prepare_recovery(&gate, member, read(), &wrappers),
         Err(RecoveryRefused::InFlight)

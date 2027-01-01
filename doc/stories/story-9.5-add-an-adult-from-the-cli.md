@@ -57,6 +57,7 @@ So that the new adult enrolls with a personal partition of their own from the fi
 **And** a second `vilicus member add` is refused while one is held
 
 **Dependencies:**
+- Story 9.10: a member who waits for the key of the household is no adult for a suspension: `queue::active_adults` leaves them out, and their passphrase suspends nobody, since `is_of` requires that key; a suspension of somebody who waits settles the addition in the same transaction. One test for each
 - Story 9.1 (an existing adult member)
 - Story 4.7 (member public key authentication)
 - Story 10.3: `Household::serves` says yes for whoever has an unlock window, since every window came with the household key so far. A member who is enrolled and not admitted has a window and no such key. Whichever of the two stories is merged second gives `serves` the partition, has it ask `Window::has_household` for the household's, and tests that for a token and for `Pipeline::call_by_member`

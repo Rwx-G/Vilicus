@@ -243,6 +243,8 @@ fn may_have_tools(instance: &Instance) -> bool {
 pub enum NotIssued {
     /// The member is suspended.
     Suspended,
+    /// `core.db` did not say yet who is suspended: it is not open, or nobody read it since the Core started.
+    NotKnown,
     /// The AI process is that of another member.
     OtherMember,
     /// The task is that of another instance.
@@ -263,6 +265,7 @@ impl fmt::Display for NotIssued {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Suspended => "its member is suspended",
+            Self::NotKnown => "nobody knows yet who is suspended",
             Self::OtherMember => "the AI process acts for another member",
             Self::OtherTask => "the task is another instance's",
             Self::NoTools => "the instance may have no tool",
@@ -405,8 +408,8 @@ struct Issued {
 #[derive(Default)]
 struct Table {
     issued: HashMap<Handle, Issued>,
-    /// The members who get none.
-    suspended: HashSet<Id>,
+    /// The members who get none. Nobody gets one before `core.db` said who they are.
+    suspended: Option<HashSet<Id>>,
     /// What each task of an instance has read, for as long as the Core runs: a task that begins again has read it still.
     read: HashMap<(PeerUnit, Id), Arc<Mutex<HasRead>>>,
     /// How often the tokens of each member were revoked together.
@@ -655,17 +658,33 @@ impl Tokens {
         self.table().revoke_all_of(member)
     }
 
-    /// Revokes every token that acts for `member`, and issues none until [`resume`](Self::resume). The Core does not
-    /// remember it over a restart: whoever keeps the suspension says it again before an instance is started.
+    /// Says who is suspended, as `core.db` has it. Before the first time no token is issued at all, so an instance that is
+    /// started early acts for nobody whose suspension this Core has not read yet.
+    pub(crate) fn suspended_are(&self, members: impl IntoIterator<Item = Id>) {
+        self.table().suspended = Some(members.into_iter().collect());
+    }
+
+    /// Whether tokens can be issued.
+    #[cfg(feature = "testing")]
+    pub(crate) fn knows_who_is_suspended(&self) -> bool {
+        self.table().suspended.is_some()
+    }
+
+    /// Revokes every token that acts for `member`, and issues none until [`resume`](Self::resume). `core.db` keeps the
+    /// suspension, and another Core reads it there ([`suspended_are`](Self::suspended_are)).
     pub fn suspend(&self, member: Id) -> usize {
         let mut table = self.table();
-        table.suspended.insert(member);
+        if let Some(suspended) = &mut table.suspended {
+            suspended.insert(member);
+        }
         table.revoke_all_of(member)
     }
 
     /// Lets tokens be issued for `member` again.
     pub fn resume(&self, member: Id) {
-        self.table().suspended.remove(&member);
+        if let Some(suspended) = &mut self.table().suspended {
+            suspended.remove(&member);
+        }
     }
 }
 
@@ -732,8 +751,12 @@ impl Held {
         let mut table = self.tokens.table();
         let reading = self.tokens.0.clocks.read();
         let id = Id::new_v7(reading.wall, random).map_err(|_| NotIssued::NoRandom)?;
-        if table.suspended.contains(&member) {
-            return Err(NotIssued::Suspended);
+        match &table.suspended {
+            None => return Err(NotIssued::NotKnown),
+            Some(suspended) if suspended.contains(&member) => {
+                return Err(NotIssued::Suspended);
+            }
+            Some(_) => {}
         }
         let revocations = table.revocations.get(&member).copied();
         if revocations.unwrap_or_default() != session.0.began {

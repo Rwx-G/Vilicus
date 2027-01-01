@@ -206,6 +206,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D201 | Where Vilicus listens, as root says it | Point 8 accepted; the others proposed |
 | D205 | A dead letter is replayed by root | Proposed |
 | D203 | The unlock at the host | Proposed |
+| D208 | A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in | Proposed |
 | D210 | Capability tokens: pushed by the Core, held to a connection, decided at one place | Proposed |
 | D211 | The pipeline: one way to a tool, and events while a partition is open | Proposed |
 
@@ -1726,6 +1727,28 @@ Made by Story 10.2. **Proposed**, the choice of the author on every point. AD-11
 Not in this version: the call is not yet held to the modules, partitions and actions of its scope, which is the pipeline (Story 10.3), and no module's tool is served before. The provider is that of the process; whether it may receive a data type is Story 10.10.
 
 Risks R251 to R254 and threats T250 to T253.
+
+## D208. A suspension is stored once, ends everything there, and is asked in each transaction that lets a member in
+
+Made by Story 9.10. **Proposed.** Carries out D77 and D101, builds on D87, D162, D165, D183, D184, D188, D189, D193 to D195, D198, D203 and D210.
+
+**1. One row says it, and one job does it.** Context: a login, a passkey, a pairing, a step-up, an unlock or an acknowledgement of a clock jump may be under way while a member is suspended. Decision: one transaction of the writer of `core.db` stores who is suspended, the alert and the audit entry, and removes the devices. In the same job the Core ends the sessions with what was begun in them, revokes the capability tokens that act for the member (D210) and locks them. No token is issued for them after it. A Core that starts issues none for anybody before it read in `core.db` who is suspended, so an instance that is started early acts for nobody it should not. So each thing that is under way is either stored before, and ended by it, or stored after, and refused there by `CoreTables::is_suspended`. If the commit fails after that, the member is signed out and locked and not suspended, and the operator is told that it was not done. Alternative: a check before each of these ceremonies; whatever passed it a moment before would come through.
+
+**2. The passphrase has to open the household.** Context: whoever can write `wrappers.db` can put a wrapper there with a passphrase of their own. Decision: the passphrase opens the key of its member, and that key the household key, which is held to the version that the member confirmed last, as in an unlock. Both are dropped at once, and nothing is unlocked. The delay after a wrong passphrase is that of the host, and so is the count after which the adults are told (D203), so whoever guesses there holds no browser up. The host also has its own request in flight for each member, here and in `vilicus unlock`, which amends D128 and D203: whoever took an account over and knows its passphrase could otherwise unlock in a loop and keep out the command that ends it. The limiter bounds the memory as before, and two windows of one member are begun one after the other. What it gives up: a member may have two derivations in the queue, and a guesser with a browser and the host runs two at once. A refused command says in its entry whose passphrase it was to be, and the entry is not theirs.
+
+**3. Who may suspend whom.** Decision: an adult who is not suspended suspends any other member, and a member themselves. Both rules are read again as it is stored, so of two adults who suspend each other the first one counts. The instance admin is no member (D189): they can neither be suspended nor suspend by their passkey.
+
+**4. The last adult.** Context: lifting takes another adult (D87), so an only adult who suspends themselves closes the household for good, and D101 wants that a member can suspend an account that was taken over. Decision: it is allowed. The command says in so many words that nobody could lift it, and the Core refuses it unless the operator was told. Alternative: to refuse it, which leaves the only adult of a household without an answer to a stolen account but to stop the instance.
+
+**5. A suspended member is told, and counts for nothing else.** Decision: they go on receiving the alerts for the adults, whose pushes say nothing of what happened. A suspension may be the work of whoever took over the account of another adult, and the one it is about should learn what follows. They are left out wherever an adult can act or is waited for: they acknowledge no clock jump, and a destination of theirs that does not work holds no delay at its longest. While every adult is suspended, the instance admin receives the alerts for the adults as well. Alternative: to tell them of the suspension and of nothing after it, which hides from a victim what is done to their household.
+
+**6. The member is chosen at the prompt.** Context: FR-107 and the story write `vilicus member suspend <member>`, and `vilicus unlock <member>` takes a name there (D203). Decision: this command lists the members with numbers instead. Who was locked out is then not in the arguments, which every user of the host can read, nor in the history of a shell (R229), and a name that is mistyped or that two members have suspends nobody by mistake. What it gives up: a script cannot do it, which the prompt for the passphrase rules out in any case. Alternative: the name after the verb, as the unlock has it.
+
+**7. What they began stays.** Context: a suspended member may have added somebody, or begun another change that waits for a veto. Decision: it goes on, and its author counts for no vote after: any other adult can object as before. A suspension can be the work of whoever took over the account of another adult, and must not undo what the member did. What it gives up: what an attacker began from a stolen account goes on as well, until somebody objects, and the alert for the suspension does not name it. Alternative, which the review prefers: nobody is admitted whose addition a suspended member began, until another adult says so.
+
+**8. It waits for the audit log.** Decision: a suspension is not in the emergency set of the architecture (section 17), so without room for its entry nobody is suspended, and the command says so. What it gives up: with the audit writer away and its spool full, a stolen account is kept out only by stopping `vilicus.target`. Alternative, which the review recommends: to add it to that set, beside the removal of a device, which it resembles. The choice is open with the owner.
+
+**9. The way back is not there yet.** Lifting is Story 9.11. The command says before it asks for the passphrase what the way back takes, and that this version does not have it (R248).
 
 ## D211. The pipeline: one way to a tool, and events while a partition is open
 

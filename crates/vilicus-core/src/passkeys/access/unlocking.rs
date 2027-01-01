@@ -239,7 +239,10 @@ impl Access {
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| {
+        let unlocked = unlocked.await;
+        // The window there was may have been over, and ended for this one.
+        self.forget_change_of_ended(member);
+        let openings = unlocked.map_err(|refused| {
             // One whose time was over ended for the unlock that failed after it.
             if had_window && !self.household().has_window(member) {
                 self.window_changed(member);
@@ -498,6 +501,7 @@ impl Access {
         let access = self.clone();
         tokio::spawn(async move {
             if !access.household().open(openings).await {
+                access.forget_change_of_ended(member);
                 access.window_changed(member);
             }
         });
@@ -508,6 +512,13 @@ impl Access {
         if let Some(closing) = self.household().begin_to_lock(by.member) {
             self.end_window(closing, Authentication::Lock);
         }
+    }
+
+    /// A change of their passphrase that waits to be confirmed holds keys of `member`: it goes if the window it was asked in
+    /// ended by itself (D207).
+    fn forget_change_of_ended(&self, member: Id) {
+        let is_as_asked = |since| self.household().is_as_asked(member, since);
+        self.state().changing.forget_unless(member, is_as_asked);
     }
 
     /// Tells the pages of a member who was just locked, and closes what they had open.

@@ -147,6 +147,12 @@ impl Changing {
         self.of.remove(&member);
     }
 
+    /// Forgets the change of `member` unless they are unlocked still as they were when it `is_as_asked`.
+    pub(super) fn forget_unless(&mut self, member: Id, is_as_asked: impl Fn(Asked) -> bool) {
+        self.of
+            .retain(|of, one| *of != member || is_as_asked(one.since));
+    }
+
     /// The change of `member` that began in `session`.
     fn of(&mut self, member: Id, session: SessionHandle) -> Option<&mut Prepared> {
         self.of

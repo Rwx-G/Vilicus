@@ -10,10 +10,12 @@ use super::unlocking::Home;
 use super::*;
 use crate::alert::AccountChange;
 use crate::execution::tests::{call as call_of, gate};
+use crate::household::tests::openings_that_fail;
 use crate::keys::Wrappers;
 use crate::keys::tests::secret_text;
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::passkeys::access::unlocking::NotUnlocked;
+use crate::sockets::tests::LONG;
 use crate::unlock::FirstFactor;
 
 const NEXT: &str = "walnut harbor eleven feather";
@@ -307,6 +309,41 @@ fn a_change_that_cannot_be_is_refused_at_once() {
 fn a_change_that_waits_does_not_outlive_its_reason() {
     let _alone = alone();
     let mut home = Home::locked("passphrase-waits");
+/// D207, point 6: what waits has keys of the member, and goes with a window that ends by itself: for an unlock after its time
+/// that comes before any turn finds it, or since its files do not open.
+#[test]
+fn a_change_that_waits_goes_with_a_window_that_ends_by_itself() {
+    let _alone = alone();
+    let home = Home::locked("passphrase-window");
+    let (core, member) = (home.core(), home.ella.member);
+    let waiting = || core.access.state().changing.len();
+    home.at_host(PASSPHRASE, 1).expect("unlocked");
+    home.wizard.has_partitions(member, true);
+    home.asks_with_keys();
+    // Another end for a window that goes on takes nothing away.
+    home.at_host(PASSPHRASE, 1).expect("extended");
+    assert_eq!(waiting(), 1);
+    core.clocks.pass(Duration::from_secs(60));
+    home.at_host(PASSPHRASE, HOUR).expect("unlocked");
+    assert_eq!(waiting(), 0);
+
+    home.wizard.has_partitions(member, true);
+    home.lock_in(&home.session);
+    home.wizard.has_partitions(member, false);
+    let household = core.access.household();
+    let openings = core.wait(openings_that_fail(household, member));
+    core.access.pass_delays_for_tests(PASSPHRASE_BACKOFF_MAX);
+    home.asks_with_keys();
+    assert_eq!(waiting(), 1);
+    core.wait(async { core.access.open_in_the_background(member, openings) });
+    let deadline = std::time::Instant::now() + LONG;
+    while waiting() > 0 {
+        assert!(std::time::Instant::now() < deadline, "its keys stay");
+        std::thread::sleep(MOMENT);
+    }
+    assert_eq!(home.minutes(), None);
+}
+
     let waiting = |home: &Home| home.core().access.state().changing.len();
     let unlock = |home: &mut Home| {
         home.core()

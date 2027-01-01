@@ -863,6 +863,8 @@ export type AuditedFor =
    * was them nobody knows.
    */
   | { readonly kind: "at_host" }
+  /** Vilicus did it by itself, to what is of the member who reads it. */
+  | { readonly kind: "itself" }
   /**
    * Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
    * showed no account.

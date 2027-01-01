@@ -590,6 +590,30 @@ fn a_lock_that_comes_as_an_unlock_is_stored_wins() {
     assert_eq!(home.rooms.are_open(ella()), [true, true]);
 }
 
+/// D208: a browser and the host that have the key at once begin one window. The second finds it, and sets its end alone.
+#[test]
+fn two_unlocks_at_once_begin_one_window() {
+    let home = Home::new("two-at-once");
+    let held = home.core.core_db.get().expect("open").hold();
+    let asked = home.household.asked(ella());
+    let [first, second] = [(); 2].map(|()| {
+        let (household, dek, key) = (home.household.clone(), Arc::clone(&home.dek), home.key());
+        begun(&home.rooms.runtime, async move {
+            household.unlock(dek, key, length(60 * MINUTE), asked).await
+        })
+    });
+    drop(held);
+    let first = home.rooms.runtime.block_on(first).expect("unlocked");
+    let second = home.rooms.runtime.block_on(second).expect("unlocked");
+    assert!(second.is_none(), "a second window");
+    let openings = first.expect("the files of the window");
+    assert!(home.core.wait(home.household.open(openings)));
+    assert_eq!(home.stored(), [(ella(), false)]);
+    assert!(home.lock(ella()));
+    assert_eq!(home.stored(), []);
+    assert_eq!(home.rooms.are_open(ella()), [false, false]);
+}
+
 /// What was asked for before a lock, or before the window ended, opens nothing: the passphrase was looked at meanwhile.
 #[test]
 fn an_unlock_that_was_asked_for_before_a_lock_opens_nothing() {

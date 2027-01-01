@@ -100,7 +100,7 @@ So that a wrong or hostile call is stopped before it touches my data.
 - A tool that reads gives nothing out: Story 10.4 builds its result, and Story 10.5 the taint it brings (R259).
 - An assistant cannot make a record from nothing but the words of its member: D147 refuses a write without an input, and no request of a member is a record yet. D211 has the proposal; the tests derive a note from another one.
 - The id of a plugin, which is the source of what it writes, is the word of whoever starts it (`Instance::plugin`): what installs a plugin gives it one.
-- **To be held as Story 9.5 and this one are merged:** `Household::serves` says yes for every unlock window, and Story 9.5 has windows without the household key (`Window::has_household`). Nothing fails to build then, and a member who is not admitted would be served in the household. Whoever is merged second gives `serves` the partition, asks `has_household` for that of the household, and tests it for a token and for `Pipeline::call_by_member`.
+- Story 9.5, which was merged second, gave `Household::serves` the partition: a window without the household key is not served in the household, for a token and for `Pipeline::call_by_member`, before the call waits and again on the thread of the file.
 - What a task read is kept for each instance: the same task at another instance begins clean (Story 10.5).
 - A refusal of an event that does not decode, which its delivery gave up waiting for, may leave a second entry for the event once the thread is free.
 - `check_rules` refuses a tool with a light confirmation before an earlier call is looked for (Story 10.6), and `Handlers::call_undo` is not held to what its tool declares (Story 10.7).

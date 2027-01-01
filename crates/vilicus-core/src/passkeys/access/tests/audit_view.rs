@@ -3,7 +3,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use tokio::time::timeout;
-use vilicus_proto::audit::{AuditDestination, AuditEntry, AuditIdentifiers, ParametersHash};
+use vilicus_proto::audit::{
+    AuditDestination, AuditEntry, AuditIdentifiers, OF_THE_HOUSEHOLD, OF_THE_INSTANCE,
+    ParametersHash,
+};
 use vilicus_proto::client::{
     AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, LockScope, SinkTaking,
 };
@@ -143,7 +146,16 @@ fn a_member_reads_what_was_done_for_them() {
     let home = Home::locked("audit-view-own");
     let (core, member) = (home.core(), home.ella.member);
     home.unlock(PASSPHRASE, HOUR).expect("unlocked");
-    let command = owed(1);
+    // A command of root, as its entry is made.
+    let action = ActionName::from_static("clock.acknowledge");
+    let asked = Audited::new(action, Tier::HumanOnly, &"the clock".to_owned()).expect("hashed");
+    let command = Event::Command {
+        audited: &asked,
+        standing: Standing::Ordinary,
+        outcome: AuditOutcome::Done,
+    };
+    let command = command.entry(noon(), [1; 10], keyed_hashes());
+    let command = command.expect("made");
     core.wait(core.trail.append(&command, Standing::Ordinary))
         .expect("recorded");
     // No assistant of the product calls a tool yet: this is what the Core records of one that is refused.
@@ -204,10 +216,10 @@ fn a_member_reads_what_was_done_for_them() {
         &command,
         Principal::Cli,
         AuditedFor::Nobody,
-        Tier::ReversibleWrite,
+        Tier::HumanOnly,
         AuditedOutcome::Done,
     );
-    assert_eq!(of("test.owed"), expected);
+    assert_eq!(of("clock.acknowledge"), expected);
     let expected = told(
         &refused,
         Principal::AiTask,
@@ -227,7 +239,24 @@ fn nothing_of_somebody_else_is_shown() {
         log.home.core.writer.read_so(reads);
         log.plant("test.own", Some(ella()));
         log.plant("test.theirs", Some(noe()));
-        log.plant("test.household", None);
+        // Of a member who is not named, which nothing says.
+        log.plant("test.of_whom", None);
+        // Root asked for the clock. They looked for a name and unlocked somebody too, and neither says whom.
+        for action in ["clock.state", "member.find", "member.unlock_at_host"] {
+            log.home.core.writer.plant(AuditEntry {
+                principal: Principal::Cli,
+                ..entry(action, None)
+            });
+        }
+        // Something of theirs was sent to a server.
+        log.home.core.writer.plant(AuditEntry {
+            destination: Some(AuditDestination {
+                host: InstanceName::new(SINK).expect("a name"),
+                port: 443,
+                range: None,
+            }),
+            ..entry("test.sent", Some(noe()))
+        });
         // These may act on the partition of anybody, which their entry does not say.
         let others = Principal::ALL
             .iter()
@@ -238,7 +267,15 @@ fn nothing_of_somebody_else_is_shown() {
                 ..entry("test.of_a_partition", None)
             });
         }
-        assert_eq!(log.pages().0, ["test.household", "test.own"], "{reads:?}");
+        assert_eq!(log.pages().0, ["test.own"], "{reads:?}");
+        let view = log.read(None).expect("read");
+        let told = actions(&view);
+        assert!(told.contains(&"clock.state"), "{told:?}");
+        assert!(
+            !told.iter().any(|one| one.starts_with("member.find")),
+            "{told:?}"
+        );
+        assert!(!told.contains(&"member.unlock_at_host"), "{told:?}");
         // It is asked for ella alone.
         let asked = log.home.core.writer.readings();
         assert!(asked.iter().all(|one| one.member == ella()));
@@ -535,6 +572,49 @@ fn an_action_without_parameters_has_no_hash() {
     assert_eq!(bare.expect("there").parameters_hash, None);
 }
 
+/// D208 and D209: whoever was suspended reads of it, and of an attempt, without whose passphrase it was. The adult whose
+/// passphrase it was reads what was done; an attempt with a wrong one is not shown to them.
+#[test]
+fn a_suspension_is_told_to_whom_it_was_about() {
+    let log = Log::new("audit-view-suspended");
+    let own = ella();
+    let plant = |member, named: Vec<Id>, outcome| {
+        log.home.core.writer.plant(AuditEntry {
+            principal: Principal::Cli,
+            identifiers: AuditIdentifiers::new(named).expect("few"),
+            outcome,
+            ..entry("member.suspend", member)
+        });
+    };
+    let refused = || AuditOutcome::Refused(ErrorCode::from_static("admin.wrong_passphrase"));
+    // About them, by another adult; then the other way round; then about somebody else, by somebody else.
+    plant(Some(noe()), vec![own], AuditOutcome::Done);
+    plant(None, vec![own, noe()], refused());
+    plant(Some(own), vec![noe()], AuditOutcome::Done);
+    plant(None, vec![noe(), own], refused());
+    plant(Some(noe()), vec![noe()], AuditOutcome::Done);
+    let view = log.read(None).expect("read");
+    let told = view
+        .entries
+        .iter()
+        .filter(|one| one.name == "member.suspend");
+    let mut told: Vec<_> = told
+        .map(|one| (one.whose.clone(), one.outcome.clone()))
+        .collect();
+    told.reverse();
+    let expected = [
+        (AuditedFor::Nobody, AuditedOutcome::Done),
+        (
+            AuditedFor::Nobody,
+            AuditedOutcome::Refused("admin.wrong_passphrase".to_owned()),
+        ),
+        (AuditedFor::Own, AuditedOutcome::Done),
+    ];
+    assert_eq!(told, expected);
+    let json = vilicus_proto::client::to_json(&view);
+    assert!(!json.as_str().contains(&noe().to_string()));
+}
+
 /// AC3 and AC4: the server of a private destination is told, to every member; that of the audit sink is not, though its
 /// entries have it.
 #[test]
@@ -628,6 +708,10 @@ fn every_action_of_the_core_has_its_words() {
     }
     for known in ["instance.create", "member.unlock", "bootstrap.token"] {
         assert!(named.contains(known), "{known} is not found any more");
+    }
+    // What is of everybody is an action that there is.
+    for known in OF_THE_INSTANCE.iter().chain(&OF_THE_HOUSEHOLD) {
+        assert!(named.contains(*known), "{known}");
     }
     let without: Vec<_> = named
         .iter()

@@ -46,7 +46,7 @@ use vilicus_proto::client::{
 use vilicus_proto::message::Message;
 use vilicus_proto::wire::ByteString;
 use vilicus_storage::AuditSinkRow;
-use vilicus_types::{Id, UtcMillis};
+use vilicus_types::{Id, Principal, UtcMillis};
 
 use crate::log;
 use crate::outgoing::Outgoing;
@@ -367,8 +367,9 @@ fn told(entry: AuditEntry, member: Id) -> AuditedAction {
         principal: entry.principal,
         whose: match entry.member {
             Some(theirs) if theirs == member => AuditedFor::Own,
-            Some(_) => AuditedFor::Administrator,
-            None => AuditedFor::Nobody,
+            Some(_) if entry.principal == Principal::Member => AuditedFor::Administrator,
+            // Of a command of root about them, they are not told whose passphrase it was.
+            _ => AuditedFor::Nobody,
         },
         name: entry.action.as_str().to_owned(),
         tier: entry.tier,

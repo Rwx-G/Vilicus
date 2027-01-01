@@ -97,6 +97,8 @@ pub struct Audited {
     tier: Tier,
     parameters: Digest,
     says: Said,
+    /// Whom a command of root is about.
+    about: Option<Id>,
 }
 
 /// What the entry of an action that a person confirmed says of its parameters, beside their hash.
@@ -128,6 +130,7 @@ impl Audited {
             tier,
             parameters: Digest(vilicus_crypto::sha256(canonical.as_bytes())),
             says: Said::default(),
+            about: None,
         })
     }
 
@@ -139,6 +142,16 @@ impl Audited {
             tier: Tier::HumanOnly,
             parameters: Digest(vilicus_crypto::sha256(canonical)),
             says,
+            about: None,
+        }
+    }
+
+    /// The same of a command of root, which is about `member`: they alone are shown its entry. One that is about
+    /// somebody and does not say whom is shown to nobody ([`AuditEntry::concerns`]).
+    pub(crate) fn about(self, member: Option<Id>) -> Self {
+        Self {
+            about: member,
+            ..self
         }
     }
 
@@ -469,7 +482,10 @@ impl Event<'_> {
             },
             Self::Command {
                 audited, outcome, ..
-            } => plain(id, at, audited, outcome, hashes)?,
+            } => AuditEntry {
+                member: audited.about,
+                ..plain(id, at, audited, outcome, hashes)?
+            },
             Self::CommandAbout {
                 about,
                 by,

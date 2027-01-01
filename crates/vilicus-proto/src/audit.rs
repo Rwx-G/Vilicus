@@ -247,6 +247,53 @@ pub struct AuditEntry {
     pub outcome: AuditOutcome,
 }
 
+/// What was done to the instance as a whole, and how somebody tried to come in who did not show who they are. An entry
+/// of these that names no member is of everybody. Of any other, nobody is told that it is there: a new action is not
+/// shown until it is known whom it is about.
+pub const OF_THE_INSTANCE: [&str; 28] = [
+    "administrator.check_passkey",
+    "administrator.check_refused",
+    "administrator.code",
+    "administrator.code_kept",
+    "administrator.create",
+    "administrator.open_recovery",
+    "administrator.pass_over_check",
+    "administrator.pass_over_sign_in",
+    "administrator.recover",
+    "administrator.signed_in",
+    "audit.acknowledge",
+    "audit.compare_sink",
+    "audit.loss",
+    "audit.open_sink_records",
+    "audit.verify",
+    "bootstrap.finish",
+    "bootstrap.name",
+    "bootstrap.open",
+    "bootstrap.restart",
+    "bootstrap.token",
+    "clock.acknowledge",
+    "clock.state",
+    "instance.create",
+    "instance.listen",
+    "instance.name",
+    "instance.status",
+    "member.login",
+    "socket.connect",
+];
+
+/// What the instance admin decides for the whole household: each of these has the member who did it, and is of everybody
+/// all the same, as every adult is told of it.
+pub const OF_THE_HOUSEHOLD: [&str; 4] = [
+    "instance.name_private_destination",
+    "instance.remove_private_destination",
+    "instance.remove_audit_sink",
+    "instance.set_audit_sink",
+];
+
+/// The commands of root whose entry names first, of what it was about, the member they were given about. That member
+/// reads it, done or refused, beside whoever it has as its member.
+pub const ABOUT_THE_FIRST: [&str; 1] = ["member.suspend"];
+
 impl AuditEntry {
     /// The message that asks for this entry to be recorded. Its call id is the entry's own.
     pub fn message(self, request_id: Id) -> AuditMessage {
@@ -257,27 +304,26 @@ impl AuditEntry {
         })
     }
 
-    /// Whether `member` may read this entry in their view of the log (Story 11.10): it is of something they did or that
-    /// was done for them, of the household as a whole, or of nobody.
+    /// Whether `member` may read this entry in their view of the log (Story 11.10): it has them as its member, it is one
+    /// of [`OF_THE_HOUSEHOLD`], or it has no member and is one of [`OF_THE_INSTANCE`], of root at the host or of somebody
+    /// who showed no account. A command of [`ABOUT_THE_FIRST`] is also of the member it was about.
     ///
-    /// Two kinds are of the household or of nobody: a server that the instance admin let the instance reach, and what
-    /// root did at the host or somebody did who showed no account. An entry of any other principal that names no
-    /// member is given to nobody: a rule, an event or an AI process that was refused may have acted on the data of one
-    /// member, and the entry does not say of whom.
+    /// Every other entry without a member is given to nobody. A rule, an event or an AI process that was refused may have
+    /// acted on the data of one member, and a command of root may have been about one, which the entry does not say.
     pub fn concerns(&self, member: Id) -> bool {
+        let is_of = |actions: &[&str]| actions.contains(&self.action.as_str());
+        if self.principal == Principal::Cli
+            && is_of(&ABOUT_THE_FIRST)
+            && self.identifiers.as_slice().first() == Some(&member)
+        {
+            return true;
+        }
         match self.member {
-            Some(theirs) if theirs == member => true,
-            Some(_) => self.destination.is_some(),
-            None => match self.principal {
-                Principal::Cli | Principal::Member => true,
-                Principal::AiTask
-                | Principal::Plugin
-                | Principal::Event
-                | Principal::Rule
-                | Principal::Display
-                | Principal::Adapter
-                | Principal::Playbook => false,
-            },
+            Some(theirs) => theirs == member || is_of(&OF_THE_HOUSEHOLD),
+            None => {
+                matches!(self.principal, Principal::Cli | Principal::Member)
+                    && is_of(&OF_THE_INSTANCE)
+            }
         }
     }
 }
@@ -1257,25 +1303,72 @@ mod tests {
     #[test]
     fn an_entry_concerns_its_member_or_everybody_or_nobody() {
         let (own, other) = (id(2), id(3));
-        for principal in Principal::ALL {
-            let of = |member: Option<Id>, destination: Option<AuditDestination>| {
-                let entry = AuditEntry {
-                    principal: *principal,
-                    member,
-                    destination,
-                    // What an entry says beside that gives nobody a part in it.
-                    assistant: Some(own),
-                    task: Some(own),
-                    identifiers: AuditIdentifiers::new(vec![own]).expect("one"),
-                    ..entry()
-                };
-                entry.concerns(own)
+        let of = |principal: Principal, action: &'static str, member: Option<Id>| {
+            let entry = AuditEntry {
+                principal,
+                member,
+                action: ActionName::from_static(action),
+                // What an entry says beside that gives nobody a part in it, where something was sent least of all.
+                assistant: Some(own),
+                task: Some(own),
+                identifiers: AuditIdentifiers::new(vec![own]).expect("one"),
+                destination: Some(destination("fd00::/8")),
+                ..entry()
             };
-            assert!(of(Some(own), None), "{principal}");
-            assert!(!of(Some(other), None), "{principal}");
-            assert!(of(Some(other), Some(destination("fd00::/8"))));
-            let is_of_nobody = matches!(principal, Principal::Cli | Principal::Member);
-            assert_eq!(of(None, None), is_of_nobody, "{principal}");
+            entry.concerns(own)
+        };
+        for principal in Principal::ALL {
+            assert!(of(*principal, "tasks.create", Some(own)), "{principal}");
+            assert!(!of(*principal, "tasks.create", Some(other)), "{principal}");
+            assert!(!of(*principal, "tasks.create", None), "{principal}");
+            let is_told = matches!(principal, Principal::Cli | Principal::Member);
+            for action in OF_THE_INSTANCE {
+                assert_eq!(
+                    of(*principal, action, None),
+                    is_told,
+                    "{principal}, {action}"
+                );
+                assert!(
+                    !of(*principal, action, Some(other)),
+                    "{principal}, {action}"
+                );
+            }
+            for action in OF_THE_HOUSEHOLD {
+                assert!(of(*principal, action, Some(other)), "{principal}, {action}");
+            }
+        }
+    }
+
+    /// Story 11.10, D208: a suspension is known to the member it was about, and to the adult whose passphrase it was.
+    /// Nobody else reads it, nor the adult whose passphrase was typed wrong.
+    #[test]
+    fn a_suspension_concerns_whom_it_was_about() {
+        let (about, by, other) = (id(2), id(3), id(4));
+        let of = |principal: Principal, action: &'static str, member, named: Vec<Id>| {
+            let entry = AuditEntry {
+                principal,
+                member,
+                action: ActionName::from_static(action),
+                identifiers: AuditIdentifiers::new(named).expect("few"),
+                ..entry()
+            };
+            [about, by, other].map(|reader| entry.concerns(reader))
+        };
+        let (suspend, cli) = ("member.suspend", Principal::Cli);
+        assert_eq!(of(cli, suspend, Some(by), vec![about]), [true, true, false]);
+        assert_eq!(
+            of(cli, suspend, None, vec![about, by]),
+            [true, false, false]
+        );
+        assert_eq!(of(cli, suspend, None, vec![about]), [true, false, false]);
+        assert_eq!(of(cli, suspend, None, vec![]), [false; 3]);
+        assert_eq!(of(cli, "member.find", None, vec![about]), [false; 3]);
+        for principal in Principal::ALL.iter().filter(|one| **one != cli) {
+            assert_eq!(
+                of(*principal, suspend, None, vec![about]),
+                [false; 3],
+                "{principal}"
+            );
         }
     }
 

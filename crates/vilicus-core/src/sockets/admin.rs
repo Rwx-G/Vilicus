@@ -22,7 +22,7 @@ use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
 use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
 use vilicus_types::{
-    ActionName, ClientError, ClientFacingError, ErrorCode, MessageKey, RetryClass, Tier,
+    ActionName, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier,
 };
 
 use health::Parts;
@@ -444,6 +444,7 @@ impl AdminService {
         secret: Option<SecretText>,
     ) -> Result<AdminReply, AdminRefused> {
         let (audited, standing) = audited(&request).ok_or(AdminRefused::NotRecorded)?;
+        let audited = audited.about(self.subject(&request).await);
         if let Some(is_at_terminal) = health::asked_at_terminal(&request) {
             let health = self.health(is_at_terminal, &audited, standing).await;
             return Ok(AdminReply::Health(Box::new(health)));
@@ -490,6 +491,10 @@ impl AdminService {
             Ok((_, None)) => AuditOutcome::Done,
             Err(refused) => outcome::of_command(refused),
         };
+        let audited = match &answered {
+            Ok((AdminReply::MemberFound(found), _)) => audited.about(Some(found.id)),
+            _ => audited,
+        };
         let audited = &audited;
         let event = match about {
             // It did not come to its end, so nothing shows whose passphrase it was.
@@ -512,6 +517,19 @@ impl AdminService {
         let (reply, _) = answered?;
         recorded?;
         Ok(reply)
+    }
+
+    /// Whom `request` is about, whatever comes of it. Of a search that is known once it found them. A command about a
+    /// member that is not here has an entry that nobody is shown.
+    async fn subject(&self, request: &AdminRequest) -> Option<Id> {
+        match request {
+            AdminRequest::Unlock { member, .. } => Some(*member),
+            AdminRequest::FirstMemberSignOut | AdminRequest::FirstMemberSignedIn => {
+                let first = self.names.access.unchecked_member().await;
+                first.ok().flatten()
+            }
+            _ => None,
+        }
     }
 
     async fn run(

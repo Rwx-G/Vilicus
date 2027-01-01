@@ -238,7 +238,7 @@ impl Access {
     }
 
     /// The first member, while nobody said that it is the person whom root named.
-    async fn unchecked_member(&self) -> Result<Option<Id>, NotDue> {
+    pub(crate) async fn unchecked_member(&self) -> Result<Option<Id>, NotDue> {
         let known = self.settled_again().await?;
         if known.is_unsettled {
             return Err(NotDue::Unavailable);

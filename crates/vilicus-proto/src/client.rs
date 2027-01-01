@@ -887,7 +887,8 @@ client_type! {
     AuditedFor [
         /// The member who reads it did it, or it was done for them, or somebody tried it in their name.
         Own => "own",
-        /// It is of no member: somebody at the host did it, or somebody who showed no account.
+        /// Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
+        /// showed no account.
         Nobody => "nobody",
         /// The instance admin did it, for the whole household.
         Administrator => "administrator",

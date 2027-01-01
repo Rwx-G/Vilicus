@@ -926,7 +926,14 @@ fn a_member_is_given_what_concerns_them_alone() {
                 port: 443,
                 range: None,
             }),
+            action: ActionName::from_static("instance.name_private_destination"),
             ..of_member(7, 201)
+        },
+        AuditEntry {
+            principal: Principal::Cli,
+            member: None,
+            action: ActionName::from_static("member.find"),
+            ..entry(8)
         },
     ];
     for entry in &entries {

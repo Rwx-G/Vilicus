@@ -32,6 +32,8 @@ export interface InstanceView {
   readonly server?: PushServer;
   /** Until when the data of the member is open. */
   readonly unlockedUntil?: Date;
+  /** When the time to end the enrollment is over, for a member whom another one adds. By the clock of this device. */
+  readonly overAt?: number;
   /** The language this is told in: that of the member, or the one the browser prefers. The one there is, without it. */
   readonly language?: Language | "of_browser";
   /** The name the instance has, for whoever set it up at its address. */

@@ -228,11 +228,14 @@ pub(crate) fn adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
     Ok(adults)
 }
 
-/// The adults who can do something: those who are not suspended.
+/// The adults who can do something: those who are not suspended, and who do not wait for the key of the household still.
+/// Whoever was added may be somebody else than the person who was named, until they are admitted (D204).
 pub(crate) fn active_adults(tables: &CoreTables<'_>) -> Result<Vec<Id>> {
-    let suspended = tables.suspended_members()?;
+    let (suspended, additions) = (tables.suspended_members()?, tables.additions()?);
     let mut adults = adults(tables)?;
-    adults.retain(|adult| !suspended.contains(adult));
+    adults.retain(|adult| {
+        !suspended.contains(adult) && !additions.iter().any(|row| row.member == *adult)
+    });
     Ok(adults)
 }
 

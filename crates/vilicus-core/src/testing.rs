@@ -138,6 +138,21 @@ impl Host {
         self.ask_with(AdminRequest::EnrollFirst(new), code).await
     }
 
+    /// Has the Core look at `passphrase`, which the adult `by` types at `vilicus member add` for `new`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn add_adult(
+        &self,
+        by: Id,
+        new: NewMember,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        let request = AdminRequest::AddAdult { by, new };
+        self.ask_with(request, passphrase).await
+    }
+
     async fn ask_with(&self, request: AdminRequest, code: &str) -> Result<AdminReply, ErrorCode> {
         let mut incoming = SecretText::incoming(code.len()).expect("room for a secret");
         incoming.space().copy_from_slice(code.as_bytes());

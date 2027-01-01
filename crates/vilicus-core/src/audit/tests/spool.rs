@@ -701,7 +701,8 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::DeviceAdded
             | Authentication::Enrolled
             | Authentication::EnrolledFromHost
-            | Authentication::EnrollmentOpened => false,
+            | Authentication::EnrollmentOpened
+            | Authentication::AuthorizedAddition => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -753,7 +754,8 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::DeviceAdded
                     | Authentication::Enrolled
                     | Authentication::EnrolledFromHost
-                    | Authentication::EnrollmentOpened => core
+                    | Authentication::EnrollmentOpened
+                    | Authentication::AuthorizedAddition => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

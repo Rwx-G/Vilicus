@@ -384,7 +384,7 @@ impl<I> Pipeline<I> {
             Reach::Household => Partition::Household,
         };
         let module = ModuleName::from_static(asked.module.name);
-        let is_unlocked = self.household.serves(member);
+        let is_unlocked = self.household.serves(member, partition);
         let writers = execution.writers(partition).filter(|_| is_unlocked);
         let Some(writers) = writers else {
             let state = match execution.states().state(&module, partition) {
@@ -402,7 +402,7 @@ impl<I> Pipeline<I> {
         let (household, of) = (self.household.clone(), module.clone());
         let job = move |file: &OpenFile<'_>, call: &Call, invocation: &Invocation| {
             // They may have locked while it waited for its turn, and others keep the household open.
-            if !household.serves(member)
+            if !household.serves(member, partition)
                 && let Some(locked) =
                     ModuleUnavailable::of(of, partition, AvailabilityState::Locked)
             {

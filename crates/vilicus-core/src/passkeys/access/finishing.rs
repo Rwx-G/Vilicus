@@ -374,6 +374,7 @@ impl Access {
             proof_minutes: proof_minutes(),
             setup,
             enrollment: None,
+            enrollment_seconds_left: None,
         })
     }
 

@@ -586,6 +586,38 @@ fn a_call_that_waited_is_not_done_once_its_member_lacks_the_household() {
     });
 }
 
+/// Story 9.5: who is not admitted is told so at once, and does not wait for the file of the household.
+#[test]
+fn who_is_not_admitted_does_not_wait_for_the_household() {
+    const TITLE: &str = "keeps the household's file";
+    let home = Home::closed("not-admitted-at-once");
+    home.unlock_noe();
+    home.house
+        .unlock_alone(&home.house.dek, UNLOCK_WINDOW_DEFAULT);
+    let (started, open) = gate(TITLE);
+    let writers = home.writers(Partition::Household);
+    let blocking = home.house.rooms.runtime.spawn(async move {
+        let blocked = call_in(&writers, handlers(), "tasks", "block", TITLE);
+        blocked.await.map(drop)
+    });
+    started.recv_timeout(LONG).expect("the handler runs");
+    let given = arguments(json!({ "partition": "household", "title": "milk" }));
+    let by = Admitted::of_for_tests(ella());
+    let called = home
+        .pipeline
+        .call_by_member(&by, "tasks.add", &given, id(10).into());
+    let runtime = &home.house.rooms.runtime;
+    let refused = runtime.block_on(async { tokio::time::timeout(LONG, called).await });
+    open.send(()).expect("the handler waits");
+    let refused = refused.expect("before the file is free");
+    assert_eq!(
+        refused.expect_err("not admitted").code.as_str(),
+        "module_unavailable"
+    );
+    let blocking = runtime.block_on(blocking);
+    blocking.expect("joined").expect("ran");
+}
+
 /// A call in the household that waits for its turn while `change` is made is refused.
 fn is_not_done_after(label: &str, change: impl FnOnce(&Home)) {
     const TITLE: &str = "holds the household's file";

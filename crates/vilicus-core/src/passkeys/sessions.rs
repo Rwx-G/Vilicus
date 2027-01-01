@@ -20,8 +20,8 @@
 //! A session says who asks, and opens no partition: what a member unlocked has an end of its own, and neither ends
 //! the other. It ends when its member logs out, [`SESSION_IDLE`] after its last use, [`SESSION_LIFETIME`] after its
 //! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). One in which somebody is being enrolled
-//! lasts [`ENROLLMENT_LIFETIME`] at most, until they are a member ([`Sessions::is_of_a_member`]). Its times are of the monotonic clock
-//! (AD-30), which stands still while the host sleeps.
+//! lasts [`ENROLLMENT_LIFETIME`] at most, until they are a member ([`Sessions::is_of_a_member`]), and ends soon after when
+//! root has yet to see who that is. Its times are of the monotonic clock (AD-30), which stands still while the host sleeps.
 
 use std::time::Duration;
 
@@ -80,12 +80,15 @@ pub(crate) struct Session {
     tries: u8,
     /// Whether its member is being enrolled, and is none yet.
     pub(super) is_enrolling: bool,
+    /// When it is over whatever comes, before the time of any other.
+    must_end: Option<Duration>,
 }
 
 impl Session {
     fn is_over(&self, now: Duration) -> bool {
         now.saturating_sub(self.last_used) >= SESSION_IDLE
             || now.saturating_sub(self.opened) >= self.lifetime()
+            || self.must_end.is_some_and(|end| now >= end)
     }
 
     const fn lifetime(&self) -> Duration {
@@ -108,6 +111,7 @@ impl Session {
         (self.last_used + SESSION_IDLE)
             .min(self.opened + self.lifetime())
             .min(self.proof_ends)
+            .min(self.must_end.unwrap_or(Duration::MAX))
     }
 
     /// Whether its member has to show again that it is them.
@@ -198,10 +202,17 @@ impl Sessions {
         self.push(bound, true, now)
     }
 
-    /// The one who was enrolled in the session of `handle` is a member: it is a session as any other from now on.
-    pub(super) fn is_of_a_member(&mut self, handle: SessionHandle, now: Duration) {
+    /// The one who was enrolled in the session of `handle` is a member: it is a session as any other from now on, but
+    /// that it ends at `must_end`, if there is one.
+    pub(super) fn is_of_a_member(
+        &mut self,
+        handle: SessionHandle,
+        must_end: Option<Duration>,
+        now: Duration,
+    ) {
         if let Some(session) = self.find(handle, now) {
             session.is_enrolling = false;
+            session.must_end = must_end;
         }
     }
 
@@ -238,6 +249,7 @@ impl Sessions {
             proof_ends: now + SESSION_PROOF,
             tries: 0,
             is_enrolling,
+            must_end: None,
         });
         Ok((secret, id))
     }
@@ -365,6 +377,12 @@ impl Sessions {
     pub(super) fn has_one_of(&self, member: Id, now: Duration) -> bool {
         let is_theirs = |session: &Session| session.member == member && !session.is_over(now);
         self.0.iter().any(is_theirs)
+    }
+
+    /// Whether the device `id` has a session that lasts.
+    pub(super) fn has_one_on(&self, id: Id, now: Duration) -> bool {
+        let is_its = |session: &Session| session.device.id == id && !session.is_over(now);
+        self.0.iter().any(is_its)
     }
 
     /// Each session, and when it was last used.

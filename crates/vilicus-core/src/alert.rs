@@ -238,6 +238,18 @@ pub enum AdultsAlert {
         /// Whether root had it begun at the host, and not the administrator in a browser.
         from_host: bool,
     },
+    /// A further browser was paired with a member, from the host (FR-16, FR-56). As for one that is enrolled, the numbers
+    /// show whose it was.
+    DevicePaired {
+        /// The member.
+        member: Id,
+        /// How many passkeys they have.
+        passkeys: u32,
+        /// How many devices they are paired with, that one included.
+        devices: u32,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
     /// Another adult is enrolled, whom one there is added at the host (Story 9.5). They have no key of the household yet.
     AdultAdded {
         /// The new member.
@@ -453,6 +465,16 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "member {member} was enrolled{}, with {passkeys} passkey(s) and {devices} paired device(s)",
                 if *from_host { " from the host" } else { "" }
+            ),
+            Self::DevicePaired {
+                member,
+                passkeys,
+                devices,
+                at,
+            } => write!(
+                formatter,
+                "a further browser was paired with member {member} from the host, at {at}: they have {passkeys} passkey(s) and \
+                 {devices} paired device(s) now. If that is more than they know of, one is of somebody else"
             ),
             Self::AdultAdded {
                 member,

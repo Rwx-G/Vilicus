@@ -192,6 +192,22 @@ export function enrollErrorKey(failure: AdministratorFailure): TextKey {
   }
 }
 
+/** What whoever pairs this browser is told when its key was not taken (Story 9.7). */
+export function pairErrorKey(failure: Failure): TextKey {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "pairing.code_mistyped":
+        return "pair.code.mistyped";
+      case "pairing.code_refused":
+        return "pair.code.refused";
+      case "setup.too_many_tries":
+        return "pair.too_many_tries";
+    }
+  }
+  // The same code and key are answered as the first time.
+  return failure.kind !== "unsigned" && isInDoubt(failure) ? "pair.in_doubt" : refusedKey(failure);
+}
+
 /** So many that a random byte gives each as often, and none that is read as another. */
 const SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";
 const GROUPS = 5;

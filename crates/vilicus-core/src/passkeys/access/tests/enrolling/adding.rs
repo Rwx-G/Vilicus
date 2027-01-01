@@ -14,6 +14,7 @@ use crate::member_list;
 use crate::passkeys::access::adding::{Adding, CannotAdd, is_taken};
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::tests::streams;
+use crate::passkeys::access::unchecked::{UNCHECKED_SESSION, Unchecked};
 use crate::sockets::admin::AdminRefused;
 use crate::unlock::FirstFactor;
 
@@ -132,6 +133,14 @@ impl Home {
         let access = &self.core().access;
         self.core()
             .wait(access.added_member_is_checked(member, owed))
+    }
+
+    /// Root had the Gateway started again, and the sessions of `member` end.
+    fn signs_out(&self, member: Id) {
+        let access = &self.core().access;
+        let signed_out = self.core().wait(access.sign_added_member_out(member));
+        assert_eq!(signed_out, Ok(()));
+        self.core().clocks.pass(Duration::from_millis(1));
     }
 
     fn suspend(&self, member: Id, by: Id, passphrase: &str) -> Result<(), CannotSuspend> {
@@ -390,6 +399,7 @@ fn an_adult_is_added_whole() {
         home.core().wait(closing.finished());
     }
     home.wizard.crash();
+    home.signs_out(member);
     let session = home.core().login_on(&noah.device, &noah.soft);
     let state = home.unlock(&session, THEIRS).expect("unlocked");
     assert!(!has_household(&state) && name_and_language(&state).2.is_some());
@@ -859,9 +869,11 @@ fn a_crash_after_the_keys_of_an_added_adult_leaves_them_a_member() {
     drop(intended);
     assert_eq!(home.wizard.members().len(), 1);
     home.wizard.crash();
+    home.signs_out(noah.member);
     home.wizard.login(&noah).expect("signed in");
     home.has_all_of(&noah);
     home.wizard.crash();
+    home.signs_out(noah.member);
     home.wizard.login(&noah).expect("signed in");
     home.has_all_of(&noah);
 }
@@ -955,22 +967,33 @@ fn the_adult_who_was_added_signs_in_once_more() {
     assert_eq!(nobody, Err(CannotAdd::NotUnderWay));
     let noah = home.nearly(3);
     home.ends(&noah).expect("enrolled");
-    home.wizard.crash();
     let noah_to_check = Adult {
         id: noah.member,
         name: "Noah".to_owned(),
     };
     assert_eq!(home.unchecked(), [noah_to_check]);
     assert_eq!(home.add().map(drop), Err(CannotAdd::AddedUnchecked));
-    let session = home.core().login_on(&noah.device, &noah.soft);
     let ella = home.core().login_on(&home.ella.device, &home.ella.soft);
+    let is_signed_in = |home: &Home| {
+        let access = &home.core().access;
+        home.core()
+            .wait(access.is_added_member_signed_in(noah.member))
+    };
+    assert_eq!(is_signed_in(&home), Ok(true));
+    // Nobody signs in as them before the command had their sessions end, nor after a crash before it did again.
+    let unchecked = Err(ApiError::LoginUnchecked);
+    assert_eq!(home.wizard.login(&noah).map(drop), unchecked);
+    home.signs_out(noah.member);
     let core = home.core();
-    let is_signed_in = || core.wait(core.access.is_added_member_signed_in(noah.member));
-    assert_eq!(is_signed_in(), Ok(true));
-    let signed_out = core.wait(core.access.sign_added_member_out(noah.member));
-    assert_eq!(signed_out, Ok(()));
-    assert!(core.session(&session).is_err() && core.session(&ella).is_ok());
-    assert_eq!(is_signed_in(), Ok(false), "Ella is somebody else");
+    assert!(core.session(&noah.session).is_err() && core.session(&ella).is_ok());
+    assert_eq!(is_signed_in(&home), Ok(false), "Ella is somebody else");
+    home.wizard.login(&noah).expect("signed in");
+    home.wizard.crash();
+    assert_eq!(home.wizard.login(&noah).map(drop), unchecked);
+    home.signs_out(noah.member);
+    let core = home.core();
+    let is_signed_in = || is_signed_in(&home);
+    assert_eq!(is_signed_in(), Ok(false));
     core.login_on(&noah.device, &noah.soft);
     assert_eq!(is_signed_in(), Ok(true));
     assert_eq!(home.checks(home.ella.member), Err(CannotAdd::NotUnderWay));
@@ -988,6 +1011,25 @@ fn the_adult_who_was_added_signs_in_once_more() {
     assert_eq!(refused, Err(CannotAdd::NotAdmitted));
     home.add_by(home.ella.member, zoe(), PASSPHRASE)
         .expect("a token");
+}
+
+/// Where no check comes, the session in which they were enrolled ends by itself, whatever is asked in it.
+#[test]
+fn the_session_of_an_added_adult_whom_nobody_checked_ends_soon() {
+    let _alone = alone();
+    let home = Home::new("adding-cut");
+    let mut noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    let core = home.core();
+    let last = Duration::from_secs(1);
+    core.go_on(&mut noah.page, UNCHECKED_SESSION - last);
+    core.clocks.pass(last);
+    let refused = core.session(&noah.session).map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    // Once they were checked, they sign in like anybody, without the command.
+    home.signs_out(noah.member);
+    home.checks(noah.member).expect("checked");
+    home.wizard.login(&noah).expect("signed in");
 }
 
 /// Two may be unchecked at once, after a suspension of one of them was lifted. Root is told whom they check, and the one who
@@ -1017,12 +1059,20 @@ fn of_two_whom_nobody_checked_each_is_checked_as_themselves() {
         home.forgets_what_is_known();
         let ids = || home.unchecked().into_iter().map(|one| one.id);
         assert!(ids().eq([noah.member, lou]));
+        let signs_in = |soft: &SoftPasskey, device: &SoftDevice| {
+            let login = login_for(&core.begin_login(), soft, core.proof_of(device));
+            core.wait(core.access.login(&login)).map(drop)
+        };
+        let unchecked = Err(ApiError::LoginUnchecked);
         let (signed_in, other) = if is_first_signed_in {
+            home.signs_out(noah.member);
+            assert_eq!(signs_in(&of_lou, &core.device_of(&of_lou)), unchecked);
             core.login_on(&noah.device, &noah.soft);
             (noah.member, lou)
         } else {
-            core.wait(core.access.sign_added_member_out(noah.member))
-                .expect("signed out");
+            core.access.end_sessions_of(noah.member);
+            home.signs_out(lou);
+            assert_eq!(signs_in(&noah.soft, &noah.device), unchecked);
             core.login(&of_lou);
             (lou, noah.member)
         };
@@ -1048,6 +1098,8 @@ fn a_suspended_addition_stays_and_holds_nobody_up() {
         home.ends(&noah).expect("enrolled");
         if is_checked {
             home.checks(noah.member).expect("checked");
+        } else {
+            home.signs_out(noah.member);
         }
         core.login_on(&noah.device, &noah.soft);
         home.suspend(noah.member, ella, PASSPHRASE)
@@ -1065,6 +1117,11 @@ fn a_suspended_addition_stays_and_holds_nobody_up() {
         assert_eq!(out, Err(CannotAdd::Suspended));
         assert_eq!(home.checks(noah.member), Err(CannotAdd::Suspended));
         assert!(!home.additions()[0].is_checked);
+        // Whoever lifts it has them signed out once more first: what was before it lets nobody in.
+        assert!(core.wait(access.is_unchecked(noah.member)));
+        let of_noah = [Unchecked::Member(noah.member)];
+        let barred = access.may_sign_in(&of_noah, u64::MAX);
+        assert_eq!(barred, Err(ApiError::LoginUnchecked));
         // Their name stays taken, or two would have it once the suspension is lifted.
         assert_eq!(home.add().map(drop), Err(CannotAdd::NameTaken));
         home.add_by(ella, zoe(), PASSPHRASE).expect("a token");
@@ -1226,6 +1283,8 @@ fn what_root_does_to_add_somebody_is_read_by_the_two() {
     );
     assert!(asked(sign_out.clone(), None).is_ok());
     assert_eq!(readers("member.sign_added_out", member), [true, true]);
+    // What was asked before the sign-out is not good after it.
+    home.core().clocks.pass(Duration::from_millis(1));
     assert_eq!(
         asked(signed_in.clone(), None),
         Ok(AdminReply::SignedIn(false))

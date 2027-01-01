@@ -144,7 +144,7 @@ test -n "$left" || failed "no admin recovery code"
 test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
 echo "ok: the Gateway was started again"
 shown=$(cat "$work/second")
-shows "the setup is being finished, the administrator brought back, or a member enrolled, at another terminal"
+shows "the setup is being finished, the administrator brought back, a member enrolled, or a browser paired, at another terminal"
 root_runs "vilicus status, after the command was cut short" 5 status
 shows "sudo vilicus bootstrap finish"
 # Root finishes at the terminal: the code that is good from then on is in `kept`. The passkey is checked, and the operator
@@ -344,6 +344,7 @@ is_signed_out() { does signed GET /api/v1/session; echo "$came" | grep -q sessio
 root_checks() {
   root_runs "vilicus status, before the check" 5 status
   shows "NOBODY CHECKED WHO THE FIRST MEMBER IS"
+  gets "nobody signs in as them before it" 403 login.unchecked sign-in
   types ""
   wait_for "the member is signed out" is_signed_out
   types yes
@@ -442,13 +443,59 @@ at_a_terminal "theirs at the host" 0 expect "Enter alone" send '2\n' $hidden ech
 gets "the browser has the time that is left" 200 '"unlocked_minutes":120' signed GET /api/v1/session
 gets "and locks it" 200 own_data signed POST /api/v1/lock '{"kind":"own_data"}'
 gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
+
+# --- Story 9.7: root and the member pair a further browser, which has the passkey of the member, as with a security key,
+# and a key of its own
+further=$work/further
+mkdir "$further"
+cp "$work/member/passkey" "$further/passkey"
+root_runs "without a terminal no browser is paired" 1 device pair
+shows "no terminal"
+(umask 077 && printf '%s\n' "$passphrase" >"$work/typed")
+to_the_passphrase=(expect "The name of the member" expect ": " send 'Ella\n' expect "asks for a code. " send '\n' expect "to stop: " echo off)
+at_a_terminal "a wrong passphrase gives no code" 1 "${to_the_passphrase[@]}" send 'quartz umbrella ninety candle\n' \
+  expect "That is not the passphrase of Ella" expect "again: " send '\n' expect "No browser was paired" -- /usr/bin/vilicus device pair
+sleep 1
+at_a_terminal "a name on the command line is taken" 1 expect "Press Enter to go on" send '\n' expect "asks for a code. " send '\n' \
+  expect "to stop: " send '\n' expect "nothing was typed" -- /usr/bin/vilicus device pair Ella
+at_a_terminal "the number of another key pairs nothing" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
+  answer "python3 $here/administrator_browser.py $further $setup $authority pair >/dev/null && echo 0000 0000 0000" \
+  expect "Another number belongs" expect "or stop: " send 'stop\n' expect "it was stopped" -- /usr/bin/vilicus device pair
+# One that its member cannot sign in with is taken back, as after a false page
+at_a_terminal "a browser nobody can sign in with is taken back" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" expect "or stop: " \
+  answer "python3 $here/administrator_browser.py $further $setup $authority pair" expect "the page went on: " send '\n' \
+  expect "yes or no: " send 'no\n' expect "yes or no: " send 'no\n' expect "is taken away again" -- /usr/bin/vilicus device pair
+sudo chown -R "$(id -u)" "$further"
+browser=(python3 "$here/administrator_browser.py" "$further")
+gets "the Core knows nothing of it any more" 200 '"over"' paired
+# The command is cut off before its check, and the next one begins with it
+at_a_terminal "a further browser is paired, and the command is stopped" 1 "${to_the_passphrase[@]}" answer "cat $work/typed" \
+  expect "or stop: " answer "tee $work/screen | python3 $here/administrator_browser.py $further $setup $authority pair" \
+  expect "1 passkey(s) and 2 paired device(s)" expect "the page went on: " send '\x04' \
+  expect "nobody checked that it is theirs" -- /usr/bin/vilicus device pair
+code=$(sudo grep -aoE '\b[0-9]{3}-[0-9]{4}-[0-9]{4}\b' "$work/screen" | tail -1)
+sudo chown -R "$(id -u)" "$further"
+gets "the browser is told that it is paired" 200 '"kind":"paired"' paired
+gets "nobody signs in there before the check" 403 login.unchecked sign-in
+root_runs "vilicus status, before the check of a browser" 5 status
+shows "NOBODY CHECKED THE BROWSER THAT WAS PAIRED LAST, for a member"
+at_a_terminal "the next command checks it" 0 expect "Type yes to go on: " send 'yes\n' expect "yes or no: " \
+  answer "python3 $here/administrator_browser.py $further $setup $authority enter-paired >/dev/null && echo yes" \
+  expect "The browser of Ella is paired" -- /usr/bin/vilicus device pair
+sudo chown -R "$(id -u)" "$further"
+sudo systemctl kill --signal=KILL $core
+wait_for "the Core is back" is_pending "last used to sign in"
+gets "the browser learns of it after a crash too" 200 '"kind":"paired"' paired
+gets "the member signs in there" 200 '"name":"Ella"' sign-in
+again=$(echo "$code" | "${browser[@]}" $setup $authority pair 2>&1) && failed "the code is good twice"
+echo "$again" | grep -q '^403 .*pairing.code_refused' || failed "the code is good once: $again"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in
 root_runs "root enrolls no first member beside one" 1 member enroll-first
 shows "has a member"
 
 # --- Story 9.5: they add another adult with their passphrase, in a browser that has nothing of the instance
-secrets=("$passphrase" "$recovery" "$token")
+secrets=("$passphrase" "$recovery" "$token" "$code")
 root_runs "without a terminal" 1 member add
 shows "no terminal"
 adds() {
@@ -484,6 +531,7 @@ household_adds() {
 }
 enrolls 1 household_adds
 gets "the adult is added, without the household" 200 '"has_household":false' signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+gets "nobody signs in as them before the check" 403 login.unchecked sign-in
 types ""
 wait_for "they are signed out" is_signed_out
 types yes

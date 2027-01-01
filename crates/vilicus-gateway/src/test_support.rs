@@ -23,8 +23,9 @@ use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
     InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList, NamedDestinations,
-    NamedMember, NewMember, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId, SessionState,
-    SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
+    NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice,
+    RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking,
+    StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -496,6 +497,10 @@ impl FakeCore {
                     secret: secret(),
                     state: SetupState::NameNeeded,
                 }),
+                GatewayRequest::OpenPairing(_) => GatewayReply::PairingOpened(PendingDevice {
+                    device: new_passkey().device,
+                }),
+                GatewayRequest::Pairing(_) => GatewayReply::Pairing(PairingState::Waiting),
                 GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
                 GatewayRequest::CheckChallenge => GatewayReply::CheckChallenge(login_challenge()),
                 GatewayRequest::CheckPasskey(_) => GatewayReply::PasskeyChecked(CheckNumber {

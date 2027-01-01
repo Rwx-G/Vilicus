@@ -20,6 +20,7 @@
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
 //! - [`audit_sink`]: what the remote audit sink is sent.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
+//! - [`pairing`]: the code that pairs a further browser, and the number of its key.
 //! - [`plugin`]: what a plugin asks the Core.
 //! - [`plugin_state`]: what a plugin asks of its own state store.
 //! - [`capability_token`]: what either shows with each request.
@@ -62,6 +63,7 @@ pub mod health;
 pub mod mcp;
 pub mod message;
 pub mod one_time_token;
+pub mod pairing;
 pub mod plugin;
 pub mod plugin_state;
 pub mod profile;

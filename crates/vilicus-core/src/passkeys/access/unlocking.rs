@@ -218,7 +218,7 @@ impl Access {
     }
 
     /// What there is to say of a key that did not open. Every adult is told of a wrapper that no Core writes.
-    fn not_opened(&self, refused: UnlockRefused) -> Failed {
+    pub(super) fn not_opened(&self, refused: UnlockRefused) -> Failed {
         if let Some(alert) = refused.alert() {
             self.0.alerts.raise(alert);
         }
@@ -227,6 +227,20 @@ impl Access {
             told: told_of(&refused),
             outcome: outcome::of_unlock::<()>(&Err(refused)),
         }
+    }
+
+    /// The same of a passphrase that was typed at the host for `member`, and whose failures it counts with.
+    pub(super) fn not_opened_at_host(
+        &self,
+        member: Id,
+        refused: UnlockRefused,
+    ) -> (Counted, Failed) {
+        let of = match refused {
+            UnlockRefused::WrongPassphrase => Counted::WrongAtHost(member),
+            _ => Counted::AtHost(member),
+        };
+        self.told_of_guesses(member, &refused);
+        (of, self.not_opened(refused))
     }
 
     /// Steps 3 to 5, with the key of the member, unless they were locked `since` or whom it is for is gone: `lasts`
@@ -285,12 +299,16 @@ impl Access {
         let name = normalized(name.trim());
         let known = self.known().await?;
         let rows = known.members.iter().filter(|row| row.name == name);
-        let named = rows.map(|row| Named {
+        Ok(rows.map(|row| self.named(row)).collect())
+    }
+
+    /// The member of `row`, for root.
+    pub(super) fn named(&self, row: &MemberRow) -> Named {
+        Named {
             id: row.id,
             name: row.name.clone(),
             unlocked_until: self.unlocked_until(row.id),
-        });
-        Ok(named.collect())
+        }
     }
 
     /// Unlocks `member`, whose `passphrase` was typed at the terminal of root, or sets another end to their window, and
@@ -316,11 +334,9 @@ impl Access {
             // No session can end under it.
             Ok(opened) => self.open_window(opened, length, since, || true).await,
             Err(refused) => {
-                if matches!(refused, UnlockRefused::WrongPassphrase) {
-                    of = Counted::WrongAtHost(member);
-                }
-                self.told_of_guesses(member, &refused);
-                Err(self.not_opened(refused))
+                let (counted, failed) = self.not_opened_at_host(member, refused);
+                of = counted;
+                Err(failed)
             }
         };
         if let Err(failed) = unlocked {

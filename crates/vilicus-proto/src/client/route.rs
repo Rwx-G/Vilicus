@@ -8,13 +8,14 @@ use crate::changes::OpenedStream;
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
     ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
-    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, ExternalLinks,
-    InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
-    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
-    NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, to_json,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair,
+    ExternalLinks, InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope,
+    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck,
+    PendingDevice, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
+    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    UnlockRequest, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -710,6 +711,24 @@ client_routes! {
         changes: MadePasskey => TokenRequest::Enroll,
         sample: crate::client::sample::made_passkey(),
         answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
+    }
+
+    /// Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+    /// same code and key again are answered as before. Any other code is refused in the same words.
+    openPairing {
+        method: Post,
+        path: "pairing/open",
+        changes: DeviceToPair => GatewayRequest::OpenPairing,
+        sample: crate::client::sample::device_to_pair(),
+        answer: PairingOpened(PendingDevice),
+    }
+
+    /// Whether the number of that browser was typed at the host, by the id it was given.
+    pairing {
+        method: Get,
+        path: "pairing",
+        reads_by_id: GatewayRequest::Pairing,
+        answer: Pairing(PairingState),
     }
 
     /// Begins a login. The server keeps nothing of it.
@@ -1423,8 +1442,11 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 6] = [
+        // Whoever pairs a browser has no device there yet: the code is all they show.
+        const OF_ANYBODY: [&str; 8] = [
             "instance",
+            "openPairing",
+            "pairing",
             "loginChallenge",
             "deviceNonce",
             "login",

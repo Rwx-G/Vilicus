@@ -1553,6 +1553,31 @@ fn push_destination(number: u8) -> PushDestinationRow {
     }
 }
 
+/// Story 9.7: the device that waits to be checked is kept over a restart, and goes with its row.
+#[test]
+fn a_device_waits_to_be_checked() {
+    let (dir, mut store) = created("core-unchecked-device");
+    within(&mut store, |tables| {
+        assert!(tables.insert_device(&device(1))? && tables.insert_device(&device(2))?);
+        assert_eq!(tables.unchecked_devices()?, []);
+        tables.set_device_unchecked(device(2).id, true)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.unchecked_devices()?, [device(2)]);
+        tables.set_device_unchecked(device(2).id, false)?;
+        assert_eq!(tables.unchecked_devices()?, []);
+        tables.set_device_unchecked(device(1).id, true)?;
+        assert!(tables.remove_device(device(1).id)?);
+        assert_eq!(tables.unchecked_devices()?, []);
+        Ok(())
+    });
+    let gone: Result<()> =
+        store.transaction(|tables| tables.set_device_unchecked(device(1).id, true));
+    assert!(matches!(gone, Err(Error::CoreDbMixed)));
+}
+
 /// Story 8.1: each recipient has one destination in each place, read back as it was stored.
 #[test]
 fn a_destination_takes_the_place_of_the_one_before() {

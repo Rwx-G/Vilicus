@@ -265,7 +265,7 @@ is stored ends it for good, but for the check of step 4. An adult of the househo
 | The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
 | The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
 | The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
-| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: it asks whether to check, and goes straight to step 4. `vilicus status` says until then that nobody checked |
+| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: it asks whether to check, and goes straight to step 4. `vilicus status` says until then that nobody checked. Nobody signs in as that member meanwhile, and the page they were enrolled in is signed out after 15 minutes |
 | They cannot sign in at step 4 with the passkey they made | First make sure that it is the same browser, no private window, and the passkey that begins with "Member" ("Membre" in French). A private window that was closed has lost the key for good, and cannot be told from what follows. If they still cannot, somebody else may be the member: a false page used the token. Trust neither the browser it was typed in nor this Gateway. Stop `vilicus.target`, find out how it came there, and set up a new instance ("A new instance" above). This one has no data yet |
 | An alert says that there is a first member from the host, and you did not run the command | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance |
 
@@ -293,7 +293,7 @@ sudo vilicus member add
    much of the 15 minutes is left, which are for all of it. Press Enter at the terminal once the page says that they are a member.
 4. As for the first member, the command starts the Gateway once more and signs the new member out, and they sign in again in the same
    browser, with every tab of Vilicus closed before. Type yes only when you see on their device that they are signed in, and no if they
-   cannot. **Only what you see there counts.**
+   cannot. **Only what you see there counts.** Nobody signs in as them before this step.
 
 Every adult gets a notification when somebody was added. It says that there is something, and not what: tell them yourself. Who was
 added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
@@ -306,7 +306,7 @@ nobody checked at step 4 is to be let in by no version.
 | The time is over, the adult who adds locked their data or their time to be unlocked ended, or Vilicus stopped meanwhile | The command again. Nothing of the new one is stored, and what they wrote down opens nothing. Every adult gets a notification of this too. Delete the passkey that begins with "Member" on the device |
 | The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
 | The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
-| The command ended before step 4, and there is a new member | Run it again: it names them, goes straight to that step, and adds nobody else before |
+| The command ended before step 4, and there is a new member | Run it again: it names them, goes straight to that step, and adds nobody else before. Nobody signs in as them meanwhile, and the page they were enrolled in is signed out after 15 minutes |
 | They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. Keep them out with `sudo vilicus member suspend` (below), and others can be added again. This version has no way to remove them, and their name stays taken: add the person under another name |
 | The command says that the new member is suspended | Another adult did it meanwhile. Nobody checks them while they are |
 | A notification comes that nobody can explain, and the log of the Core says that an adult was added whom none of you added | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
@@ -449,6 +449,67 @@ The setup page is then at the address again, port 8444, with a new code from `vi
   name that address is closed: close the proxy to the outside until there is an administrator, then wait half a minute.
 - **Through a tunnel,** such as `ssh -L`, forward port 8444 to the same port 8444 of your device. From another port the
   page opens, and its check of the name always fails.
+
+## One more browser
+
+A browser that is not paired lets nobody in, not even with their passkey. A member pairs one more with their own passphrase, typed
+at a terminal of the host. You need root there, the member, and the new browser, best with its screen in sight.
+
+Log in as root at the console if you can, or with an account that does nothing else. In a desktop session every program of your account
+can read what is typed after `sudo`, also where it is not shown.
+
+**The passkey first.** A paired browser still asks for a passkey, so the member has to be able to use theirs in it:
+
+| Where the passkey is | What to do |
+|---|---|
+| It follows an account or a password manager | Sign in to that on the new device first. If that is not possible there, use the phone that has the passkey, as below |
+| On a phone, and the new browser is on a computer or on another phone | Have the phone there, with Bluetooth on for both. As the browser asks for the passkey, choose to use another phone and scan the code it shows. If the browser does not offer that, take another browser |
+| On a security key | Have the key there: it is plugged in, or held to a phone |
+| On another computer alone | It cannot be used here. Pair a browser on a device that has the passkey |
+
+```
+sudo vilicus device pair
+```
+
+1. Type the name of the member. It may also stand after the command, as with `vilicus unlock`; the history of the shell keeps it then, and
+   other users of the host can see it while the command runs. The command starts the Gateway again, and whoever uses Vilicus waits a moment. It does so once each time
+   it is run, also when no browser is paired in the end, and once more in step 7.
+2. Open the page it names in the new browser, and reload it. A browser that never opened this instance is best: what a Gateway that was
+   taken over once left in another could show a false page. Take no private window: it forgets its key as it is closed.
+3. The member types their own passphrase at the terminal, which does not show it. That of another adult is refused. **The pairing
+   asks for it there and nowhere else: a page `/pair` that asks for it is not this instance.** It unlocks nothing.
+4. Type the code that is shown into the page, within two minutes. The page then shows a number.
+5. **Read the number from the screen of the new browser** and type it at the terminal. It shows that the key Vilicus was sent is the one
+   of that browser. If it is refused although you typed what the page shows, type `stop` and run the command again: the last four digits
+   of the code may have been mistyped in the browser, which is the only one to know them. If a code that was typed right is refused so,
+   somebody sent another key: do not use that browser.
+6. Wait until the page goes on by itself, then press Enter. Nobody signs in there yet: Vilicus refuses it until step 7.
+7. The command starts the Gateway again. The member closes every tab of Vilicus in the new browser, opens the address in a new one,
+   reloads it and signs in with their passkey. **They type no passphrase into that browser before the command has ended well.** Look at
+   their page, and type `yes` when it says that they are signed in. After two times `no` the command takes the browser away again.
+
+The last step finds a false page that paired another browser and showed the same: Vilicus does not know the one in front of the member
+then. It does not find one that keeps a copy of the key of this browser. Such a copy opens nothing without the passkey. A command that was
+cut off before this step begins there when it is run again. Until then nobody signs in in the new browser, no other one is paired, and
+`vilicus status` says that one waits.
+
+The terminal says how many passkeys and paired devices the member has now, and so does an alert to every adult.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment. The wait doubles with each wrong one up to five minutes, and nothing locks for good |
+| The code is refused | It is over after two minutes, after a few wrong ones, and once it was used. Run the command again |
+| The page was closed or loaded again before the number was typed | Type `stop` and run the command again: the key went with the page |
+| The command says that it is not known whether the number had an effect | The page goes on by itself if it did. Run the command again: it begins with the check then |
+| The member cannot sign in at the end | Type `no` twice: the browser is taken away. If the page said that Vilicus does not know this browser, take it that somebody is between it and Vilicus, and do not use it. If the member typed their passphrase into it, they change it |
+| The member has more passkeys or devices than they know of | One is of somebody else, or of a browser that lost its key. There is no command yet that shows or removes a single one. The command removes the browser it just paired, if the member types `no` at the end. For any other, stop `vilicus.target` until you know whose it is: a device alone opens no session, and one with a passkey does. `sudo vilicus member suspend` takes all browsers of the member away at once and keeps them out, and no command lifts that yet |
+| The page says that the browser is paired with a member already | Two members who share a computer each take a browser profile of their own |
+| More than one member has the name | The command does not guess, and pairs nothing |
+| The command says that the member is suspended | Nobody pairs a browser with them until another adult lifts that |
+| An alert says that a browser was paired, and it was not you | Somebody knows your passphrase and is root on this host. Stop `vilicus.target` and find out who |
+
+A page that is false from the beginning can show a number that fits. That is why the Gateway is started again before the page is opened
+and once more before the member signs in, and why the sign-in is looked at.
 
 ## The two keys
 

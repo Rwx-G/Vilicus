@@ -481,6 +481,10 @@ impl Access {
             enrolling,
             // Nor is an enrollment token of these.
             from_host: _,
+            // Nor is a pairing.
+            pairing: _,
+            // Only root changes it.
+            signed_out: _,
             // Who is added is of the tests of an addition.
             adding: _,
             clock_news: _,

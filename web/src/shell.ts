@@ -85,6 +85,7 @@ class Shell extends Component {
     windowEnd: { state: true },
     isLockedHere: { state: true },
     isChanging: { state: true },
+    isOvertaken: { state: true },
   };
 
   static override styles = [
@@ -168,6 +169,8 @@ class Shell extends Component {
   declare private isLockedHere: boolean;
   /** The member sets another end to it. */
   declare private isChanging: boolean;
+  /** A lock came before what the member asked for last. The form that says so may be another one than they used. */
+  declare private isOvertaken: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   /** Counts the views that were to be shown: one that comes late is not. */
@@ -191,6 +194,7 @@ class Shell extends Component {
     this.windowEnd = undefined;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
@@ -341,6 +345,12 @@ class Shell extends Component {
     this.timeIsOver();
   };
 
+  /** What was asked for is refused, as the member was locked meanwhile. */
+  private readonly wasOvertaken = (): void => {
+    this.isOvertaken = true;
+    this.timeIsOver();
+  };
+
   private readonly changeEnd = async (): Promise<void> => {
     this.isChanging = !this.isChanging;
     await this.updateComplete;
@@ -417,6 +427,9 @@ class Shell extends Component {
     }
     if (view.offer !== "unlocked") {
       this.isChanging = false;
+    }
+    if (view.offer !== "unlock") {
+      this.isOvertaken = false;
     }
     if (view.language !== undefined) {
       setLanguage(view.language === "of_browser" ? undefined : view.language);
@@ -848,10 +861,11 @@ class Shell extends Component {
     return html`<vilicus-unlock
       .proposed=${this.instance.member?.window_minutes}
       .isUnlocked=${isUnlocked}
+      .isOvertaken=${this.isOvertaken}
       .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
       @exhausted=${this.triesAreUsed}
-      @over=${this.timeIsOver}
+      @overtaken=${this.wasOvertaken}
     ></vilicus-unlock>`;
   }
 

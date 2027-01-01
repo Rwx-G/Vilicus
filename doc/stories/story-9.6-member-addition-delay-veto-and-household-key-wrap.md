@@ -97,7 +97,7 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 
 ## Open points
 
-- A member who was unlocked as they were admitted locks and unlocks once. The page says so. Story 9.3's follow-up opens what a window was left without at another end, which will do for this too once it is merged.
+- A member who was unlocked as they were admitted locks and unlocks once. The page says so. It stays so: another end opens nothing of the household for a window that began without its key, since the file writers of the member would have to start again with it.
 - An enrollment made under another version of the household key is refused and logged, and waits until somebody refuses it: there is no rotation yet that makes one.
 - The name in an alert about somebody who was refused is gone with them once their keys are deleted; Story 9.16 shows that they are no member any more.
 - **Story 9.11, the lift of a suspension.** In the transaction in which a lift takes effect (`CoreDb::with_delays`) it calls `Delays::answer_for_addition`, with the adult who added them, for each addition that is of the member who comes back or was added by them, unless the other of the two is suspended still, and tells every adult that the delay runs again. A lift without it admits nobody either: `waits_since` is empty, and `standing` waits for an adult to take the addition over. It sets no `is_checked`: the suspension took that back, and root checks them again. Its test: suspend, wait for the delay, lift, say yes, unlock, and nobody is admitted.

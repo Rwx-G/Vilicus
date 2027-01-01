@@ -44,6 +44,7 @@ use crate::clock::Clocks;
 use crate::instances::{AiProcess, AiRole, Instance, Provider};
 use crate::log;
 use crate::passkeys::access::{ENTRIES_AT_ONCE, ENTRY_EVERY, Entries, Entry};
+use crate::plugin_state::StateRefused;
 use crate::record::Consumed;
 use crate::sockets::race::{First, first};
 use crate::sockets::{Connection, PeerUnit, Stop};
@@ -243,7 +244,7 @@ fn may_have_tools(instance: &Instance) -> bool {
 pub enum NotIssued {
     /// The member is suspended.
     Suspended,
-    /// The AI process is that of another member.
+    /// The AI process, or the plugin, is that of another member.
     OtherMember,
     /// The task is that of another instance.
     OtherTask,
@@ -263,7 +264,7 @@ impl fmt::Display for NotIssued {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Suspended => "its member is suspended",
-            Self::OtherMember => "the AI process acts for another member",
+            Self::OtherMember => "the instance acts for another member",
             Self::OtherTask => "the task is another instance's",
             Self::NoTools => "the instance may have no tool",
             Self::TaskOver => "the tokens of its member were revoked since its task began",
@@ -299,6 +300,8 @@ pub(crate) enum TokenRefused {
     Malformed,
     /// It calls no tool, or with other arguments than those of the tool.
     Invalid,
+    /// It is for the state of the plugin, and needs no token: it was refused for what it asks.
+    State(StateRefused),
 }
 
 impl TokenRefused {
@@ -315,6 +318,7 @@ impl TokenRefused {
             Self::Revoked => "token.revoked",
             Self::Malformed => "request.malformed",
             Self::Invalid => "call.invalid",
+            Self::State(why) => why.audited(),
         }
     }
 }
@@ -330,6 +334,7 @@ impl ClientFacingError for TokenRefused {
 
     fn message_key(&self) -> MessageKey {
         MessageKey::from_static(match self {
+            Self::State(why) => return why.message_key(),
             Self::Missing => "error.token.missing",
             Self::Unknown | Self::OtherPeer | Self::OtherConnection => "error.token.unknown",
             Self::Expired => "error.token.expired",
@@ -345,6 +350,7 @@ impl ClientFacingError for TokenRefused {
         match self {
             // What it had begun may be done.
             Self::Revoked => RetryClass::UnknownOutcome,
+            Self::State(why) => why.retry_class(),
             _ => RetryClass::NotRetryable,
         }
     }
@@ -359,6 +365,8 @@ pub(crate) enum Ask {
     Call,
     /// Something that breaks the protocol.
     Malformed,
+    /// For the state of the plugin itself. It takes nothing from the budget.
+    State,
 }
 
 /// A request that goes on.
@@ -606,6 +614,17 @@ impl Tokens {
             .await;
     }
 
+    /// Records that a request of the plugin `instance` for its state was refused, and gives what it is told.
+    pub(crate) async fn state_refused(
+        &self,
+        instance: &Arc<Instance>,
+        why: StateRefused,
+    ) -> ClientError {
+        let why = TokenRefused::State(why);
+        self.record(instance, None, Ask::State, why).await;
+        why.to_client_error()
+    }
+
     async fn record(
         &self,
         instance: &Arc<Instance>,
@@ -695,6 +714,13 @@ impl Held {
             if matches!(process.role, AiRole::Researcher { task } if task != grant.task) {
                 return Err(NotIssued::OtherTask);
             }
+        }
+        if self
+            .instance
+            .owner()
+            .is_some_and(|owner| owner != grant.member)
+        {
+            return Err(NotIssued::OtherMember);
         }
         if !may_have_tools(&self.instance) && !grant.actions.is_empty() {
             return Err(NotIssued::NoTools);

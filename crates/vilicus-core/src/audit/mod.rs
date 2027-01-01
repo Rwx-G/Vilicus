@@ -457,10 +457,12 @@ impl Trail {
         const LIST: ActionName = ActionName::from_static("tool.list");
         const CALL: ActionName = ActionName::from_static("tool.call");
         const MALFORMED: ActionName = ActionName::from_static("tool.request");
+        const STATE: ActionName = ActionName::from_static("plugin.state");
         let action = match refused.ask {
             crate::tokens::Ask::List => LIST,
             crate::tokens::Ask::Call => CALL,
             crate::tokens::Ask::Malformed => MALFORMED,
+            crate::tokens::Ask::State => STATE,
         };
         // The tier is that of a read, since nothing was looked at, not even which tool it is. Short text has an encoding.
         let Ok(audited) = Audited::new(action, Tier::Read, &refused.by.to_string()) else {

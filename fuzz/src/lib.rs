@@ -69,7 +69,7 @@ use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
-use vilicus_proto::plugin::{CallTool, Returned};
+use vilicus_proto::plugin::{CallTool, PluginReply, PluginRequest, Returned};
 use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
@@ -1333,6 +1333,8 @@ closed_types!(
     Arguments,
     CallTool,
     Returned,
+    PluginRequest,
+    PluginReply,
     StateName,
     StateValue,
     StateRequest,

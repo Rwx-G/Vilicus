@@ -337,7 +337,7 @@ impl Authentication {
     }
 }
 
-/// A request that was refused for its capability token.
+/// A request of an instance that was refused before it was a call: for its capability token first.
 pub(crate) struct RefusedCall {
     /// The instance that asked.
     pub(crate) by: Arc<Instance>,
@@ -547,7 +547,8 @@ impl Event<'_> {
                     },
                     member: process
                         .map(|process| process.member)
-                        .or(own.map(Scope::member)),
+                        .or(own.map(Scope::member))
+                        .or(by.owner()),
                     task: own.map(Scope::task),
                     capability_token: token.as_ref().map(Caller::token),
                     taint: Taint::External,

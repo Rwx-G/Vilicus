@@ -23,6 +23,7 @@ use tokio::time::{Instant, sleep, timeout};
 use vilicus_types::Id;
 
 use crate::log;
+use crate::plugin_state::OwnedPlugin;
 use crate::sockets::{
     Change, Changed, Limits, PeerUnit, Running, SocketError, Sockets, Tools, UnitCgroups,
     UnitsHelper,
@@ -119,8 +120,8 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Ai(AiProcess),
-    /// By the id that what it writes has as its source.
-    Plugin(Id),
+    /// By the id that what it writes has as its source, with whose it is.
+    Plugin(OwnedPlugin),
 }
 
 impl Instance {
@@ -135,9 +136,17 @@ impl Instance {
         Self::named(AI, &process.name(), Kind::Ai(process))
     }
 
-    /// The plugin `name`, `vilicus-plugin@<name>.service`, whose id is `id`; `None` for a name the units helper refuses.
+    /// The plugin `name` of the household, `vilicus-plugin@<name>.service`, whose id is `id`; `None` for a name the units
+    /// helper refuses.
     pub fn plugin(name: &str, id: Id) -> Option<Self> {
-        Self::named(PLUGIN, name, Kind::Plugin(id))
+        Self::named(PLUGIN, name, Kind::Plugin(OwnedPlugin { id, owner: None }))
+    }
+
+    /// The plugin `name` of `member`, as [`plugin`](Self::plugin) has one of the household. It runs while they are
+    /// unlocked, and acts for nobody else (D95, D111).
+    pub fn plugin_of(name: &str, id: Id, member: Id) -> Option<Self> {
+        let owner = Some(member);
+        Self::named(PLUGIN, name, Kind::Plugin(OwnedPlugin { id, owner }))
     }
 
     fn named(template: &str, name: &str, kind: Kind) -> Option<Self> {
@@ -162,10 +171,20 @@ impl Instance {
 
     /// The id of the plugin it is; `None` for an AI process.
     pub fn plugin_id(&self) -> Option<Id> {
+        self.owned_plugin().map(|plugin| plugin.id)
+    }
+
+    /// The plugin it is, with whose it is; `None` for an AI process.
+    pub(crate) fn owned_plugin(&self) -> Option<OwnedPlugin> {
         match self.kind {
             Kind::Ai(_) => None,
-            Kind::Plugin(id) => Some(id),
+            Kind::Plugin(plugin) => Some(plugin),
         }
+    }
+
+    /// The member whose plugin it is; `None` for an AI process and for a plugin of the household.
+    pub fn owner(&self) -> Option<Id> {
+        self.owned_plugin()?.owner
     }
 }
 

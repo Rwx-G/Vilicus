@@ -8,9 +8,11 @@ use std::sync::mpsc as std_mpsc;
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::frame;
 use vilicus_proto::mcp::{Arguments, Object};
+use vilicus_proto::message::RequestBody;
 use vilicus_proto::message::{Message, Response};
 use vilicus_proto::plugin::PluginMessage;
-use vilicus_types::{ErrorCode, Principal};
+use vilicus_proto::plugin_state::{StateName, StateValue};
+use vilicus_types::{DataType, ErrorCode, Principal};
 
 use super::*;
 use crate::instances::{AiProcess, AiRole, Provider};
@@ -18,8 +20,8 @@ use crate::sockets::mcp::tests::{Counted, serve};
 use crate::sockets::tests::{
     Client, Core, GROUP, LIMITS, LONG, MCP, Said, list, make_peer, peer, until,
 };
-use crate::tokens::Held;
 use crate::tokens::tests::{grant, id};
+use crate::tokens::{Grant, Held, NotIssued};
 
 fn plugin() -> Instance {
     Instance::plugin("double", crate::tokens::tests::id(90)).expect("a plugin")
@@ -46,10 +48,14 @@ fn held(tools: &Counted) -> Held {
 
 /// A plugin that is connected, with a token for a task of the member 1.
 fn connect(core: &Core, tools: &Counted) -> (Client, CapabilityToken) {
+    connect_for(core, tools, grant(id(1)))
+}
+
+fn connect_for(core: &Core, tools: &Counted, grant: Grant) -> (Client, CapabilityToken) {
     let unit = plugin().unit().to_string();
     let mut client = Client::connect(&core.path(&unit));
     client.greet(&unit);
-    held(tools).issue(grant(id(1))).expect("issued");
+    held(tools).issue(grant).expect("issued");
     let token = given_token(&mut client);
     (client, token)
 }
@@ -69,11 +75,13 @@ fn call(client: &mut Client, token: Option<&CapabilityToken>, name: &str) -> Str
         name: name.to_owned(),
         arguments: Arguments::of(&label.into_iter().collect::<Object>()).expect("JSON"),
     };
-    let request = Request::write(id(7), id(8).into(), body).expect("writes");
+    let request = PluginRequest::Call(body);
+    let request = Request::write(id(7), id(8).into(), request).expect("writes");
     client.send(&PluginMessage::Request(request));
     match client.receive::<PluginMessage>() {
         Message::Response(Response { result, .. }) => match result {
-            Ok(returned) => returned.as_json().to_owned(),
+            Ok(PluginReply::Returned(returned)) => returned.as_json().to_owned(),
+            Ok(other) => panic!("{other:?}"),
             Err(error) => error.code.to_string(),
         },
         other => panic!("{other:?}"),
@@ -243,6 +251,127 @@ fn a_call_of_a_plugin_that_waits_ends_with_its_token() {
     assert_eq!(call(&mut client, Some(&token), "slow"), "token.revoked");
     assert_eq!(revoking.join().expect("revoked"), 1);
     assert_eq!(call(&mut client, Some(&token), "echo"), "token.unknown");
+}
+
+/// What a plugin is answered to `asked`, or the code of its refusal.
+fn state(client: &mut Client, asked: StateRequest) -> Result<StateReply, String> {
+    let body = PluginRequest::State(asked);
+    let request = if body.writes() {
+        Request::write(id(9), id(10).into(), body)
+    } else {
+        Request::read(id(9), body)
+    };
+    client.send(&PluginMessage::Request(request.expect("a request")));
+    match client.receive::<PluginMessage>() {
+        Message::Response(Response { result, .. }) => match result {
+            Ok(PluginReply::State(reply)) => Ok(reply),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.code.to_string()),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn put(name: &str) -> StateRequest {
+    StateRequest::Put {
+        name: StateName::parse(name).expect("a name"),
+        value: StateValue::new(vec![1]).expect("short"),
+    }
+}
+
+fn get() -> StateRequest {
+    StateRequest::Get(StateName::parse("a").expect("a name"))
+}
+
+/// Story 10.13: the Core says which plugin it is, and a refusal has its entry, with the member whose plugin it is.
+#[test]
+fn a_plugin_is_served_its_own_state() {
+    let core = Core::with_this_process(LIMITS);
+    let tools = Arc::default();
+    let of_member = Instance::plugin_of("double", id(91), id(1)).expect("a plugin");
+    serve(&core, of_member, &tools);
+    let (mut client, _) = connect(&core, &tools);
+    let own = StateValue::new(id(91).to_bytes().to_vec()).expect("short");
+    assert_eq!(state(&mut client, get()), Ok(StateReply::Found(own)));
+    assert_eq!(state(&mut client, put("a")), Ok(StateReply::Stored));
+    assert_eq!(
+        state(&mut client, put("full")),
+        Err("state.full".to_owned())
+    );
+    let entry = &core.writer.wait_for(1)[0];
+    assert_eq!(entry.action.as_str(), "plugin.state");
+    assert_eq!(entry.principal, Principal::Plugin);
+    assert_eq!(entry.member, Some(id(1)));
+    let full = AuditOutcome::Refused(ErrorCode::from_static("state.full"));
+    assert_eq!(entry.outcome, full);
+    assert_eq!(tools.calls(), 0);
+}
+
+/// Story 10.13: a value goes with all that the process was given until then, and what it reads back counts for each task
+/// it goes on with, another one of another member included.
+#[test]
+fn what_a_plugin_stores_launders_nothing() {
+    let core = Core::with_this_process(LIMITS);
+    let tools: Arc<Counted> = Arc::default();
+    serve(&core, plugin(), &tools);
+    let (mut client, token) = connect(&core, &tools);
+    let stored = |client: &mut Client| {
+        assert_eq!(state(client, put("a")), Ok(StateReply::Stored));
+        tools.stored.lock().expect("held").pop().expect("stored")
+    };
+    assert_eq!(stored(&mut client), Consumed::NOTHING);
+    let clean = call(&mut client, Some(&token), "given");
+    assert!(
+        clean.contains("Trusted") && !clean.contains("External"),
+        "{clean}"
+    );
+
+    call(&mut client, Some(&token), "health");
+    let with = stored(&mut client);
+    assert_eq!(with.data_types, [DataType::Health]);
+    assert_eq!(with.taint, EffectiveTaint::Trusted);
+
+    state(&mut client, get()).expect("found");
+    let with = stored(&mut client);
+    assert_eq!(with.data_types, [DataType::Health, DataType::MailRaw]);
+    assert_eq!(with.taint, EffectiveTaint::External);
+    let given = call(&mut client, Some(&token), "given");
+    assert!(
+        given.contains("MailRaw") && given.contains("(External"),
+        "{given}"
+    );
+
+    // The process is the same one over another connection, and a new task of it read what it stored.
+    drop(client);
+    let another = Grant {
+        task: id(77),
+        ..grant(id(2))
+    };
+    let (mut client, token) = connect_for(&core, &tools, another);
+    let given = call(&mut client, Some(&token), "given");
+    assert!(
+        given.contains("MailRaw") && given.contains("(External"),
+        "{given}"
+    );
+    assert!(
+        !given.contains("Health"),
+        "that was never in the store: {given}"
+    );
+}
+
+/// A plugin of a member gets no token to act for another one.
+#[test]
+fn a_plugin_of_a_member_acts_for_nobody_else() {
+    let core = Core::with_this_process(LIMITS);
+    let tools = Arc::default();
+    let of_member = Instance::plugin_of("double", id(91), id(1)).expect("a plugin");
+    serve(&core, of_member, &tools);
+    let unit = plugin().unit().to_string();
+    let mut client = Client::connect(&core.path(&unit));
+    client.greet(&unit);
+    let held = held(&tools);
+    assert_eq!(held.issue(grant(id(2))), Err(NotIssued::OtherMember));
+    held.issue(grant(id(1))).expect("issued");
 }
 
 /// A request of another type ends the connection, as on every socket.

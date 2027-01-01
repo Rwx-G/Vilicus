@@ -12,9 +12,12 @@ use std::sync::{Mutex as StdMutex, MutexGuard};
 
 use vilicus_proto::mcp::{Arguments, Fault, Object, Tool};
 use vilicus_proto::message::PEER_PROTOCOL;
+use vilicus_proto::plugin_state::{StateReply, StateRequest};
 use vilicus_types::{CallId, ClientError, UtcMillis};
 
 use super::*;
+use crate::plugin_state::StateRefused;
+use crate::record::Consumed;
 use crate::sockets::Sealed;
 use crate::sockets::race::{First, first};
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
@@ -53,6 +56,19 @@ impl Tools for NoTools {
 
     async fn call(&self, _: &Caller, (): (), _: Option<CallId>) -> Result<Object, ClientError> {
         Ok(Object::new())
+    }
+
+    async fn state(
+        &self,
+        _: OwnedPlugin,
+        _: StateRequest,
+        _: Consumed,
+    ) -> Result<(StateReply, Consumed), StateRefused> {
+        Err(StateRefused::Unavailable)
+    }
+
+    async fn remove_state(&self, _: Id) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

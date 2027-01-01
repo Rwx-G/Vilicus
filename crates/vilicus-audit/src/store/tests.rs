@@ -4,9 +4,11 @@
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
+use vilicus_proto::audit::{
+    AuditDestination, AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash,
+};
 use vilicus_proto::message::Message;
-use vilicus_types::{ActionName, Principal, Taint, Tier};
+use vilicus_types::{ActionName, ErrorCode, InstanceName, Principal, Taint, Tier};
 
 use super::*;
 
@@ -870,6 +872,154 @@ fn a_check_ends_when_its_time_is_over() {
     };
     assert_eq!(last, turns);
     assert!((1..=4).contains(&turns), "{turns}");
+}
+
+fn reading(member: u8, before: Option<u64>, most: u16) -> AuditReading {
+    AuditReading {
+        member: id(member),
+        before,
+        most,
+    }
+}
+
+fn of_member(number: u8, member: u8) -> AuditEntry {
+    AuditEntry {
+        member: Some(id(member)),
+        ..entry(number)
+    }
+}
+
+fn ids(page: &AuditPage) -> Vec<Id> {
+    page.entries.iter().map(|entry| entry.id).collect()
+}
+
+/// Story 11.10, AC2: what leaves the writer for a member is what concerns them, the last one first.
+#[test]
+fn a_member_is_given_what_concerns_them_alone() {
+    let (_directory, mut store) = begun("read-own");
+    let entries = [
+        of_member(1, 200),
+        of_member(2, 201),
+        AuditEntry {
+            principal: Principal::Cli,
+            member: None,
+            action: ActionName::from_static("instance.status"),
+            ..entry(3)
+        },
+        AuditEntry {
+            principal: Principal::AiTask,
+            outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
+            ..of_member(4, 200)
+        },
+        AuditEntry {
+            principal: Principal::AiTask,
+            ..of_member(5, 201)
+        },
+        AuditEntry {
+            principal: Principal::AiTask,
+            member: None,
+            ..entry(6)
+        },
+        AuditEntry {
+            destination: Some(AuditDestination {
+                host: InstanceName::new("push.home.arpa").expect("a name"),
+                port: 443,
+                range: None,
+            }),
+            ..of_member(7, 201)
+        },
+    ];
+    for entry in &entries {
+        store.serve(request(entry.clone())).expect("recorded");
+    }
+    let (opening, head) = status(&mut store).expect("open");
+    let store = Mutex::new(store);
+    let page = |member| {
+        let asked = AuditRequest::read(id(9), reading(member, None, 25));
+        let Message::Request(asked) = asked else {
+            panic!("a request");
+        };
+        match Store::serve_core(&store, asked).expect("read") {
+            AuditReply::Read(page) => page,
+            other => panic!("{other:?}"),
+        }
+    };
+    let own = page(200);
+    assert_eq!((own.log, own.end, own.reached), (opening.log, head, 0));
+    let expected = [6, 3, 2, 0].map(|place: usize| entries[place].clone());
+    assert_eq!(own.entries, expected);
+    assert_eq!(ids(&page(201)), [7, 5, 3, 2].map(id));
+    // Somebody the log never named.
+    assert_eq!(ids(&page(202)), [7, 3].map(id));
+}
+
+/// Pages follow one another without a gap and without an entry twice, whatever is added between two of them.
+#[test]
+fn pages_stay_right_while_entries_are_added() {
+    let (_directory, mut store) = begun("read-pages");
+    for number in 1..=60 {
+        let member = if number % 3 == 0 { 201 } else { 200 };
+        let entry = of_member(number, member);
+        store.serve(request(entry)).expect("recorded");
+    }
+    let store = Mutex::new(store);
+    let (mut before, mut read, mut added) = (None, Vec::new(), 100);
+    loop {
+        let page = Store::read(&store, reading(200, before, 7), CheckTimes::READING);
+        let page = page.expect("read");
+        assert!(page.entries.len() <= 7);
+        read.extend(ids(&page));
+        added += 1;
+        let new = request(of_member(added, 200));
+        Store::held(&store).serve(new).expect("recorded");
+        if page.reached == 0 {
+            break;
+        }
+        before = Some(page.reached);
+    }
+    let expected: Vec<Id> = (1..=60).rev().filter(|n| n % 3 != 0).map(id).collect();
+    assert_eq!(read, expected);
+}
+
+/// A step of a reading ends when its time is over, with what it found, which may be nothing, and says up to where it
+/// looked: a member of whom the log says little does not hold it.
+#[test]
+fn a_reading_ends_when_its_time_is_over() {
+    let (_directory, mut store) = begun("read-time");
+    store.serve(request(of_member(1, 200))).expect("recorded");
+    for number in 2..=6 {
+        store
+            .serve(request(of_member(number, 201)))
+            .expect("recorded");
+    }
+    let store = Mutex::new(store);
+    let times = CheckTimes {
+        step: Duration::ZERO,
+        hold: Duration::ZERO,
+    };
+    let step = |before| {
+        let page = Store::read(&store, reading(200, before, 25), times).expect("read");
+        (page.reached, ids(&page))
+    };
+    let mut before = None;
+    for expected in (2..=6).rev() {
+        assert_eq!(step(before), (expected, vec![]));
+        before = Some(expected);
+    }
+    assert_eq!(step(before), (0, vec![id(1)]));
+}
+
+/// Without a key or without a log, nothing is said to be in it.
+#[test]
+fn what_cannot_be_read_is_not_said_to_be_empty() {
+    let read = |store: Store| {
+        let store = Mutex::new(store);
+        Store::read(&store, reading(200, None, 25), CheckTimes::READING)
+    };
+    let no_key = Store::new(directory("read-no-key"), None);
+    assert_eq!(read(no_key), Err(AuditError::NoKey));
+    let no_log = Store::new(directory("read-no-log"), Some(keys(7)));
+    assert_eq!(read(no_log), Err(AuditError::NoLog));
 }
 
 /// D174 has the figures: how long the check of a million entries takes, and how long it keeps an entry waiting.

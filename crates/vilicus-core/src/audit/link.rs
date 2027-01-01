@@ -947,8 +947,10 @@ impl Link {
             AuditReply::Recorded(receipt) => receipt.log,
             AuditReply::Ready(log) => log,
             AuditReply::Compared(compared) => compared.log,
-            // Nothing asks for a step of a check on this connection, and `answer_to` takes no other answer.
-            AuditReply::CheckedTo(_) | AuditReply::Found(_) => return Ok(reply),
+            // Nothing asks for a step of a check or for entries on this connection, and `answer_to` takes no other answer.
+            AuditReply::CheckedTo(_) | AuditReply::Found(_) | AuditReply::Read(_) => {
+                return Ok(reply);
+            }
         };
         self.note(log);
         if self.compared.is_some_and(|compared| compared != log) {

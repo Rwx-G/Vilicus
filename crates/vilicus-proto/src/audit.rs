@@ -8,6 +8,9 @@
 //! stood for (D189, D192). The writer stores the canonical encoding of an [`AuditRecord`] and
 //! hashes those bytes into its chain; another kind of record, or another request, is another variant.
 //!
+//! [`AuditRequest::Read`] is the one request that gives entries back: those that concern one member
+//! ([`AuditEntry::concerns`]), which the writer tells apart by their fields before any of them leaves it (Story 11.10).
+//!
 //! No request changes or removes an entry. An answer [`AuditReply::Recorded`] means that the entry is on
 //! disk; until it comes the entry may or may not be there, and it is sent again **as it was**: the writer
 //! knows it by its id, and answers with the place it has.
@@ -40,6 +43,14 @@ pub const AUDIT_CHECK_TIME: Duration = Duration::from_secs(2);
 
 /// How long a check keeps an entry waiting at a time: the Core waits for longer. `[ASSUMPTION]`
 pub const AUDIT_CHECK_HOLD: Duration = Duration::from_millis(50);
+
+/// How long the writer looks for entries before it answers one [`AuditRequest::Read`]: whoever asks waits for longer,
+/// and asks again when the page is not full. It holds an entry back as a check does ([`AUDIT_CHECK_HOLD`]).
+/// `[ASSUMPTION]`
+pub const AUDIT_READ_TIME: Duration = Duration::from_millis(500);
+
+/// Most entries of one answer to an [`AuditRequest::Read`]. `[ASSUMPTION]`
+pub const AUDIT_READ_MAX: u16 = 25;
 
 /// Every message of the append socket after the handshake.
 pub type AuditMessage = Message<AuditRequest, AuditReply>;
@@ -245,6 +256,30 @@ impl AuditEntry {
             body: AuditRequest::Append(Box::new(self)),
         })
     }
+
+    /// Whether `member` may read this entry in their view of the log (Story 11.10): it is of something they did or that
+    /// was done for them, of the household as a whole, or of nobody.
+    ///
+    /// Two kinds are of the household or of nobody: a server that the instance admin let the instance reach, and what
+    /// root did at the host or somebody did who showed no account. An entry of any other principal that names no
+    /// member is given to nobody: a rule, an event or an AI process that was refused may have acted on the data of one
+    /// member, and the entry does not say of whom.
+    pub fn concerns(&self, member: Id) -> bool {
+        match self.member {
+            Some(theirs) if theirs == member => true,
+            Some(_) => self.destination.is_some(),
+            None => match self.principal {
+                Principal::Cli | Principal::Member => true,
+                Principal::AiTask
+                | Principal::Plugin
+                | Principal::Event
+                | Principal::Rule
+                | Principal::Display
+                | Principal::Adapter
+                | Principal::Playbook => false,
+            },
+        }
+    }
 }
 
 impl Wire for AuditEntry {
@@ -375,13 +410,64 @@ pub enum AuditRequest {
     /// Check the chain for a bounded time, from after this place on, or from its beginning: the weekly check of the
     /// Core (D195). It is told how the chain stands, and nothing of an entry.
     CheckChain(Option<AuditPosition>),
+    /// Give the entries that concern one member, for a bounded time, the last one first.
+    Read(AuditReading),
+}
+
+/// Which entries are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditReading {
+    /// Those that concern this member ([`AuditEntry::concerns`]).
+    pub member: Id,
+    /// Those before this sequence number, as [`AuditPage::reached`] gave it; `None` begins with the last one.
+    pub before: Option<u64>,
+    /// How many at most: from one to [`AUDIT_READ_MAX`].
+    pub most: u16,
+}
+
+impl Wire for AuditReading {
+    fn to_cbor(&self) -> Cbor {
+        let mut fields = vec![
+            ("member", self.member.to_cbor()),
+            ("most", self.most.to_cbor()),
+        ];
+        if let Some(before) = self.before {
+            fields.push(("before", before.to_cbor()));
+        }
+        wire::record(fields)
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditReading";
+        let invalid = |reason| DecodeError::Invalid {
+            type_name: TYPE,
+            reason,
+        };
+        let mut fields = Fields::open(value, TYPE)?;
+        let reading = Self {
+            member: fields.required("member")?,
+            before: fields.optional("before")?,
+            most: fields.required("most")?,
+        };
+        fields.finish()?;
+        if reading
+            .before
+            .is_some_and(|before| before > AUDIT_SEQUENCE_MAX)
+        {
+            return Err(invalid("a sequence number no log can have"));
+        }
+        if !(1..=AUDIT_READ_MAX).contains(&reading.most) {
+            return Err(invalid("no such number of entries"));
+        }
+        Ok(reading)
+    }
 }
 
 impl RequestBody for AuditRequest {
     fn writes(&self) -> bool {
         match self {
             Self::Append(_) => true,
-            Self::Check | Self::Compare(_) | Self::CheckChain(_) => false,
+            Self::Check | Self::Compare(_) | Self::CheckChain(_) | Self::Read(_) => false,
         }
     }
 }
@@ -413,6 +499,15 @@ impl AuditRequest {
             body: Self::CheckChain(after),
         })
     }
+
+    /// The message that asks for [`Read`](Self::Read).
+    pub fn read(request_id: Id, reading: AuditReading) -> AuditMessage {
+        Message::Request(Request {
+            request_id,
+            call_id: None,
+            body: Self::Read(reading),
+        })
+    }
 }
 
 impl Wire for AuditRequest {
@@ -428,6 +523,7 @@ impl Wire for AuditRequest {
                 let after = after.iter().map(|after| ("after", after.to_cbor()));
                 wire::tagged("check_chain", wire::record(after))
             }
+            Self::Read(reading) => wire::tagged("read", reading.to_cbor()),
         }
     }
 
@@ -450,6 +546,7 @@ impl Wire for AuditRequest {
                 fields.finish()?;
                 Ok(Self::CheckChain(after))
             }
+            "read" => AuditReading::from_cbor(read.payload(TYPE)?).map(Self::Read),
             _ => Err(read.unknown(TYPE)),
         }
     }
@@ -562,8 +659,52 @@ impl Wire for AuditCompared {
     }
 }
 
+/// Some of the entries that concern a member ([`AuditRequest::Read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditPage {
+    /// The [`AuditOpening::log`] of the log.
+    pub log: Id,
+    /// Its last record, as the reading of this page began.
+    pub end: AuditPosition,
+    /// The entries, the last one first, at most as many as were asked for.
+    pub entries: Vec<AuditEntry>,
+    /// Every entry from this sequence number on was looked at: the next page is before it. 0 when that is all of
+    /// them. The page may have fewer entries than it could, or none, before that: the time of the step was over.
+    pub reached: u64,
+}
+
+impl Wire for AuditPage {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("log", self.log.to_cbor()),
+            ("end", self.end.to_cbor()),
+            ("entries", self.entries.to_cbor()),
+            ("reached", self.reached.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        const TYPE: &str = "AuditPage";
+        let mut fields = Fields::open(value, TYPE)?;
+        let page = Self {
+            log: fields.required("log")?,
+            end: fields.required("end")?,
+            entries: fields.required("entries")?,
+            reached: fields.required("reached")?,
+        };
+        fields.finish()?;
+        if page.entries.len() > usize::from(AUDIT_READ_MAX) || page.reached > AUDIT_SEQUENCE_MAX {
+            return Err(DecodeError::Invalid {
+                type_name: TYPE,
+                reason: "more than was asked for",
+            });
+        }
+        Ok(page)
+    }
+}
+
 /// The writer's answer to the Core.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditReply {
     /// The entry is on disk, at this place: since now, or since the first time it was sent.
     Recorded(AuditReceipt),
@@ -576,6 +717,8 @@ pub enum AuditReply {
     CheckedTo(AuditPosition),
     /// The check of the chain ended, with this.
     Found(AuditFinding),
+    /// To [`AuditRequest::Read`].
+    Read(AuditPage),
 }
 
 impl Wire for AuditReply {
@@ -584,6 +727,7 @@ impl Wire for AuditReply {
             Self::Recorded(receipt) => wire::tagged("recorded", receipt.to_cbor()),
             Self::Ready(log) => wire::tagged("ready", log.to_cbor()),
             Self::Compared(compared) => wire::tagged("compared", compared.to_cbor()),
+            Self::Read(page) => wire::tagged("read", page.to_cbor()),
             Self::CheckedTo(place) => wire::tagged("checked_to", place.to_cbor()),
             Self::Found(finding) => wire::tagged("found", finding.to_cbor()),
         }
@@ -596,6 +740,7 @@ impl Wire for AuditReply {
             "recorded" => AuditReceipt::from_cbor(read.payload(TYPE)?).map(Self::Recorded),
             "ready" => Id::from_cbor(read.payload(TYPE)?).map(Self::Ready),
             "compared" => AuditCompared::from_cbor(read.payload(TYPE)?).map(Self::Compared),
+            "read" => AuditPage::from_cbor(read.payload(TYPE)?).map(Self::Read),
             "checked_to" => AuditPosition::from_cbor(read.payload(TYPE)?).map(Self::CheckedTo),
             "found" => AuditFinding::from_cbor(read.payload(TYPE)?).map(Self::Found),
             _ => Err(read.unknown(TYPE)),
@@ -1063,6 +1208,74 @@ mod tests {
         for finding in broken.chain([whole, not_as_noted]) {
             round_trips(&AuditAdminReply::Found(finding));
             round_trips(&AuditReply::Found(finding));
+        }
+    }
+
+    fn reading(before: Option<u64>, most: u16) -> AuditReading {
+        AuditReading {
+            member: id(2),
+            before,
+            most,
+        }
+    }
+
+    fn page(entries: usize) -> AuditPage {
+        AuditPage {
+            log: opening().log,
+            end: position(),
+            entries: vec![entry(); entries],
+            reached: 3,
+        }
+    }
+
+    /// Whoever asks for more than one page at once, or gives more, is refused.
+    #[test]
+    fn a_reading_is_bounded_on_both_sides() {
+        let most = usize::from(AUDIT_READ_MAX);
+        for (before, count) in [(None, 1), (Some(9), AUDIT_READ_MAX)] {
+            round_trips(&AuditRequest::read(id(9), reading(before, count)));
+        }
+        for count in [0, 1, most] {
+            round_trips(&AuditReply::Read(page(count)));
+        }
+        for count in [0, AUDIT_READ_MAX + 1, u16::MAX] {
+            assert!(AuditReading::from_cbor(&reading(None, count).to_cbor()).is_err());
+        }
+        assert!(AuditPage::from_cbor(&page(most + 1).to_cbor()).is_err());
+        for (sequence, is_read) in [(AUDIT_SEQUENCE_MAX, true), (AUDIT_SEQUENCE_MAX + 1, false)] {
+            let asked = AuditReading::from_cbor(&reading(Some(sequence), 1).to_cbor());
+            let given = AuditPage {
+                reached: sequence,
+                ..page(1)
+            };
+            let given = AuditPage::from_cbor(&given.to_cbor());
+            assert_eq!([asked.is_ok(), given.is_ok()], [is_read; 2]);
+        }
+    }
+
+    /// Story 11.10, AC2: whom an entry concerns, for every principal, with and without a member and a server.
+    #[test]
+    fn an_entry_concerns_its_member_or_everybody_or_nobody() {
+        let (own, other) = (id(2), id(3));
+        for principal in Principal::ALL {
+            let of = |member: Option<Id>, destination: Option<AuditDestination>| {
+                let entry = AuditEntry {
+                    principal: *principal,
+                    member,
+                    destination,
+                    // What an entry says beside that gives nobody a part in it.
+                    assistant: Some(own),
+                    task: Some(own),
+                    identifiers: AuditIdentifiers::new(vec![own]).expect("one"),
+                    ..entry()
+                };
+                entry.concerns(own)
+            };
+            assert!(of(Some(own), None), "{principal}");
+            assert!(!of(Some(other), None), "{principal}");
+            assert!(of(Some(other), Some(destination("fd00::/8"))));
+            let is_of_nobody = matches!(principal, Principal::Cli | Principal::Member);
+            assert_eq!(of(None, None), is_of_nobody, "{principal}");
         }
     }
 

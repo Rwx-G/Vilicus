@@ -703,7 +703,7 @@ for (const browser of BROWSERS) {
           [{ state: { ...delay, kind: "unreached" }, is_checked: false }, [["additions.unreached", until], ["additions.not_checked"]], []],
           [{ state: { kind: "suspended" } }, [["additions.suspended"], ["additions.refuse"]], ["additions.take_over", "additions.due"]],
           [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due"]],
-          [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned"]], ["additions.take_over"]],
+          [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned.yours"]], ["additions.orphaned", "additions.take_over"]],
           [{ state: { kind: "unchecked" }, is_checked: false }, [["additions.unchecked"]], ["additions.not_checked"]],
           [{ state: { kind: "due" }, is_own: true }, [["additions.due"], ["additions.by_you"], ["additions.take_back"]], ["additions.by", "additions.refuse"]],
           [{ state: { kind: "due" }, may_refuse: false }, [["additions.due.yours"]], ["additions.refuse", "additions.take_back", "additions.due"]],
@@ -731,6 +731,67 @@ for (const browser of BROWSERS) {
         session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
         await page.goto(`${ANSWERED}/additions`);
         await title("page.not_found").waitFor();
+        await assertClean();
+      });
+
+      test("Story 9.6: each page of an adult says that somebody waits, for as long as they do", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = ofElla();
+        const at = new Date(Date.now() + 3_600_000).toISOString();
+        const noah = { member: "n", name: "<b>Noah</b>", added_by: "Zoe", is_own: false, may_refuse: true, enrolled_at: at, is_checked: true };
+        const delay = { kind: "delay", value: { ends_at: at } };
+        const until = { until: new Date(at) };
+        const notice = page.locator("vilicus-additions-notice");
+        const noticed = (key, ...given) => notice.getByText(text(key, ...given), { exact: true });
+        const waitingIs = (additions) => {
+          ofAdministrator[routes.pendingAdditions.path] = json(200, { additions });
+          ofAdministrator[`${routes.pendingAdditions.path}?${byItself}`] = json(200, { additions });
+        };
+        waitingIs([{ ...noah, state: delay }, { ...noah, member: "l", name: "Lou", is_own: true, state: { kind: "due" } }]);
+        for (const path of ["/", "/nothing"]) {
+          await page.goto(`${ANSWERED}${path}`);
+          // A name is a text, whatever is in it.
+          for (const name of ["<b>Noah</b>", "Lou", "Zoe"]) {
+            await notice.getByText(name, { exact: true }).waitFor();
+          }
+          await noticed("additions.delay", until).waitFor();
+          await noticed("additions.due").waitFor();
+          assert.equal(await notice.getByRole("button").count(), 0, "nothing puts it away");
+        }
+        await notice.getByRole("link", { name: text("additions.notice.look"), exact: true }).first().click();
+        await title("additions.title").waitFor();
+        assert.equal(await notice.count(), 0, "the page has each of them");
+
+        // Whoever waits reads of themselves alone.
+        waitingIs([{ ...noah, may_refuse: false, state: delay }]);
+        await page.goto(`${ANSWERED}/`);
+        await noticed("additions.yours").waitFor();
+        await noticed("additions.delay.yours", until).waitFor();
+        assert.equal(await noticed("additions.notice").count(), 0);
+        assert.equal(await notice.getByRole("link").count(), 0);
+
+        // The Core is asked again once the time that it told is over, though nothing says that something changed.
+        await context.addInitScript(() => {
+          const later = globalThis.setTimeout;
+          globalThis.setTimeout = (what, time, ...given) => later(what, time === 60_000 ? 50 : time, ...given);
+        });
+        const over = { ends_at: new Date(Date.now() - 1000).toISOString() };
+        waitingIs([{ ...noah, state: { ...delay, value: over } }]);
+        await page.goto(`${ANSWERED}/`);
+        await noticed("additions.notice").waitFor();
+        waitingIs([{ ...noah, state: { kind: "due" } }]);
+        await noticed("additions.due").waitFor();
+
+        // It goes with the addition, and is on no page of the instance admin.
+        waitingIs([]);
+        await page.goto(`${ANSWERED}/`);
+        await title("member.locked").waitFor();
+        assert.equal(await notice.getByRole("heading").count(), 0);
+        session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
+        waitingIs([{ ...noah, state: delay }]);
+        await page.goto(`${ANSWERED}/`);
+        await page.getByRole("heading", { level: 1 }).waitFor();
+        assert.equal(await notice.count(), 0);
         await assertClean();
       });
 

@@ -79,25 +79,97 @@ function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextK
   }
 }
 
-/** How far the addition is, to whoever may refuse it and to the one who waits. */
-function stateOf({ state, may_refuse: mayRefuse }: PendingAddition): TemplateResult {
+/** How far the addition is, to whoever may refuse it and, in words of their own, to the one who waits. */
+export function stateOf({ state, may_refuse: mayRefuse }: PendingAddition): TemplateResult {
   switch (state.kind) {
     case "delay":
-      return html`${text("additions.delay", { until: new Date(state.value.ends_at) })}`;
+      return html`${text(mayRefuse ? "additions.delay" : "additions.delay.yours", { until: new Date(state.value.ends_at) })}`;
     case "unreached":
-      return html`${text("additions.unreached", { until: new Date(state.value.ends_at) })}`;
+      return html`${text(mayRefuse ? "additions.unreached" : "additions.unreached.yours", { until: new Date(state.value.ends_at) })}`;
     case "suspended":
       return html`${text("additions.suspended")}`;
     case "orphaned":
-      return html`${text("additions.orphaned")}`;
+      return html`${text(mayRefuse ? "additions.orphaned" : "additions.orphaned.yours")}`;
     case "unchecked":
-      return html`${text("additions.unchecked")}`;
+      return html`${text(mayRefuse ? "additions.unchecked" : "additions.unchecked.yours")}`;
     case "due":
       return html`${text(mayRefuse ? "additions.due" : "additions.due.yours")}`;
   }
 }
 
-class Additions extends Component {
+/** The least time between two readings that no notice of a change brought. */
+const AGAIN_MS = 60_000;
+
+/**
+ * Has the additions that wait, as the Core has them: they are read again at each change, as soon as one of the times that
+ * it told is over, and after a while where no answer came.
+ */
+export abstract class WaitingAdditions extends Component {
+  static override properties = {
+    waiting: { state: true },
+  };
+
+  /** `null` until they were told. */
+  declare protected waiting: ReadonlyArray<PendingAddition> | null;
+  private stopListening: (() => void) | undefined;
+  private gone = new AbortController();
+  private next: number | undefined;
+
+  constructor() {
+    super();
+    this.waiting = null;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readAgain();
+      }
+    });
+    void this.readFirst();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    clearTimeout(this.next);
+    this.gone.abort();
+  }
+
+  protected abstract readFirst(): Promise<void>;
+
+  protected take(waiting: ReadonlyArray<PendingAddition>): void {
+    this.waiting = waiting;
+    this.plan();
+  }
+
+  /** Reads them by the page itself. Where no answer comes, what is on the screen stays. */
+  protected async readAgain(): Promise<void> {
+    const outcome = await readAgain(this.gone.signal, routes.pendingAdditions, isPendingAdditions);
+    if (outcome.kind === "answered") {
+      this.take(outcome.answer.additions);
+    } else {
+      this.plan();
+    }
+  }
+
+  /** The Core tells nobody that a time is over: it is asked then, and until it says so too. */
+  private plan(): void {
+    clearTimeout(this.next);
+    const ends = (this.waiting ?? []).map(({ state }) =>
+      state.kind === "delay" || state.kind === "unreached" ? new Date(state.value.ends_at).getTime() : null,
+    );
+    const [first] = ends.filter((end) => end !== null).sort((one, other) => one - other);
+    if (this.isConnected && (first !== undefined || this.waiting === null)) {
+      const left = (first ?? 0) - Date.now();
+      this.next = setTimeout(() => void this.readAgain(), left > AGAIN_MS ? left : AGAIN_MS);
+    }
+  }
+}
+
+class Additions extends WaitingAdditions {
   static override properties = {
     waiting: { state: true },
     asked: { state: true },
@@ -129,54 +201,24 @@ class Additions extends Component {
     `,
   ];
 
-  /** `null` until they were told. */
-  declare private waiting: ReadonlyArray<PendingAddition> | null;
   declare private asked: Asked | null;
   declare private error: TextKey | null;
   declare private isTrying: boolean;
-  private stopListening: (() => void) | undefined;
-  private gone = new AbortController();
 
   constructor() {
     super();
-    this.waiting = null;
     this.asked = null;
     this.error = null;
     this.isTrying = false;
   }
 
-  override connectedCallback(): void {
-    super.connectedCallback();
-    this.gone = new AbortController();
-    this.stopListening = whenChanged(({ everything }) => {
-      if (everything) {
-        void this.readAgain();
-      }
-    });
-    void this.readThem();
-  }
-
-  override disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.stopListening?.();
-    this.gone.abort();
-  }
-
-  private readonly readThem = async (): Promise<void> => {
+  protected override async readFirst(): Promise<void> {
     const outcome = await read(routes.pendingAdditions, isPendingAdditions);
     if (outcome.kind === "answered") {
-      this.waiting = outcome.answer.additions;
+      this.take(outcome.answer.additions);
       this.error = null;
     } else {
       this.error = reasonOf(outcome);
-    }
-  };
-
-  /** The same by the page itself. Where no answer comes, what is on the screen stays. */
-  private async readAgain(): Promise<void> {
-    const outcome = await readAgain(this.gone.signal, routes.pendingAdditions, isPendingAdditions);
-    if (outcome.kind === "answered") {
-      this.waiting = outcome.answer.additions;
     }
   }
 
@@ -200,7 +242,7 @@ class Additions extends Component {
   /** Goes back to the list, which says what there is now. */
   private readonly goBack = async (): Promise<void> => {
     this.asked = null;
-    await this.readThem();
+    await this.readFirst();
   };
 
   protected override render(): TemplateResult {

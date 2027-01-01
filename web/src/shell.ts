@@ -27,6 +27,7 @@ import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./additions.ts";
+import "./additions-notice.ts";
 import "./admin-recovery.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";
@@ -627,6 +628,9 @@ class Shell extends Component {
           ></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
+        ${this.isOfInstance && this.isOfMember && this.shown !== "additions"
+          ? html`<vilicus-additions-notice @click=${this.follow}></vilicus-additions-notice>`
+          : nothing}
         ${this.pageShown()}
       </main>
     `;

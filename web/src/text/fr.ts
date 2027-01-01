@@ -657,18 +657,29 @@ export const fr = {
   "additions.explanation":
     "Un adulte ajouté reçoit ce que le foyer partage au bout d’un jour au moins, quand un autre adulte déverrouille. D’ici là, chaque adulte peut refuser cette personne.",
   "additions.none": "Personne n’attend.",
+  "additions.notice": "Une personne a été ajoutée comme adulte et va recevoir ce que le foyer partage",
+  "additions.notice.look": "Voir cet ajout, et refuser cette personne si besoin",
+  "additions.yours": "Ton ajout à ce foyer est en attente\u202f: tu n’as pas encore ce qu’il partage",
   "additions.by": "Ajout fait par",
   "additions.by_you": "C’est toi qui as ajouté cette personne.",
   "additions.since": "Inscription le {when:instant}.",
   "additions.delay": "Un refus est possible au moins jusqu’au {until:instant}.",
   "additions.unreached":
     "Les notifications d’un adulte n’arrivent pas, donc il reste plus de temps pour refuser\u202f: jusqu’à ce qu’elles arrivent, et au plus tard jusqu’au {until:instant}.",
+  "additions.delay.yours":
+    "Un adulte peut te refuser au moins jusqu’au {until:instant}. Ensuite, tu reçois ce partage quand un autre adulte déverrouille.",
+  "additions.unreached.yours":
+    "Cela prend plus de temps, car les notifications d’un adulte n’arrivent pas\u202f: jusqu’à ce qu’elles arrivent, et au plus tard jusqu’au {until:instant}.",
   "additions.suspended":
     "Cette personne est suspendue et ne reçoit rien. Si elle ne doit pas revenir, refuse-la\u202f: c’est définitif.",
   "additions.orphaned":
     "Depuis une suspension, aucun adulte ne répond de cette personne. Elle ne reçoit rien tant qu’un adulte ne reprend pas cet ajout à son compte.",
+  "additions.orphaned.yours":
+    "Depuis une suspension, aucun adulte ne répond de toi. Demande à un adulte de reprendre ton ajout à son compte dans Vilicus.",
   "additions.unchecked":
     "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien la personne nommée. Elle ne reçoit rien avant.",
+  "additions.unchecked.yours":
+    "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien toi. Demande à la personne qui a fait ton ajout.",
   "additions.not_checked": "Personne n’a encore confirmé sur le serveur que c’est bien la personne nommée.",
   "additions.due":
     "Le délai est passé\u202f: cette personne reçoit ce que le foyer partage dès qu’un adulte déverrouille. D’ici là, un refus reste possible.",

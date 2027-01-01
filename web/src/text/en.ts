@@ -616,16 +616,26 @@ export const en = {
   "additions.explanation":
     "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
   "additions.none": "Nobody waits.",
+  "additions.notice": "Somebody was added as an adult and will get what the household shares",
+  "additions.notice.look": "Look at it, and refuse this person if needed",
+  "additions.yours": "You were added to this household, and do not have what it shares yet",
   "additions.by": "Added by",
   "additions.by_you": "You added them.",
   "additions.since": "Enrolled on {when:instant}.",
   "additions.delay": "They can be refused at least until {until:instant}.",
   "additions.unreached":
     "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and no longer than {until:instant}.",
+  "additions.delay.yours":
+    "An adult can refuse you at least until {until:instant}. After that you get it once another adult unlocks.",
+  "additions.unreached.yours":
+    "It takes longer, since the notifications of an adult do not arrive: until they do, and no longer than {until:instant}.",
   "additions.suspended": "They are suspended, and get nothing. If they are not to come back, refuse them: that ends it for good.",
   "additions.orphaned": "Since a suspension no adult answers for them. They get nothing until one takes this over.",
+  "additions.orphaned.yours": "Since a suspension no adult answers for you. Ask one to take your addition over in Vilicus.",
   "additions.unchecked":
     "The time is over, but nobody confirmed at the server that this is the person who was named. They get nothing before that.",
+  "additions.unchecked.yours":
+    "The time is over, but nobody confirmed at the server that it is you. Ask the person who added you.",
   "additions.not_checked": "Nobody confirmed at the server yet that this is the person who was named.",
   "additions.due": "The time is over: they get what the household shares as soon as an adult unlocks. Until then they can still be refused.",
   "additions.due.yours":

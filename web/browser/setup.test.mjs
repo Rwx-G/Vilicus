@@ -775,7 +775,9 @@ async function refuseTheAdded() {
   const shown = (key) => page.getByRole("heading", { level: 1, name: textIn(spoken, key), exact: true });
   const told = (words) => page.getByText(words, { exact: true }).waitFor();
   await page.goto(`${ORIGIN}/`);
-  await page.getByRole("link", { name: textIn(spoken, "additions.title"), exact: true }).click();
+  await told(textIn(spoken, "additions.notice"));
+  await shoot("additions-notice");
+  await page.getByRole("link", { name: textIn(spoken, "additions.notice.look"), exact: true }).click();
   await shown("additions.title").waitFor();
   await told("Bob");
   await told(textIn(spoken, "additions.by_you"));

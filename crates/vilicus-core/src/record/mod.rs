@@ -84,8 +84,8 @@ use crate::execution::commit_clock;
 
 pub use call::{
     Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, FOUND_BYTES,
-    FOUND_RECORDS, Given, GivenRecord, Invocation, MAX_WRITE_INPUTS, RecordChange, RequestedEffect,
-    Stamper, run_call,
+    FOUND_RECORDS, GIVEN_BYTES, GIVEN_RECORDS, Given, GivenRecord, Invocation, MAX_WRITE_INPUTS,
+    RecordChange, RequestedEffect, Stamper, run_call,
 };
 pub(crate) use call::{
     EntryOf, call_member, leave_refusal, read_record, record_replayed, repeated_call,

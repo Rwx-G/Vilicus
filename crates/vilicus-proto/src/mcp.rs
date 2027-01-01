@@ -419,11 +419,29 @@ pub struct Shown<'a> {
     pub revision: Option<i64>,
     /// Each field that was read, with its value; `None` for one that holds none.
     pub fields: Vec<(&'a str, Option<Scalar>)>,
+    /// The fields that were read and do not fit in an answer.
+    pub left_out: Vec<&'a str>,
 }
 
-/// What a call that read gives back: that it changed nothing, what it read, and whether there is more after the last of
-/// it.
-pub fn has_read<'a>(shown: impl IntoIterator<Item = Shown<'a>>, has_more: bool) -> Object {
+/// The bytes that `text` takes in the answer of a call, which has it twice: as JSON, and as JSON in a text.
+pub fn written_len(text: &str) -> usize {
+    let lens = text.chars().map(|character| match character {
+        '"' | '\\' => r#"\""#.len() + r#"\\\""#.len(),
+        '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => r"\n".len() + r"\\n".len(),
+        '\0'..='\u{1f}' => r"\u0000".len() + r"\\u0000".len(),
+        other => 2 * other.len_utf8(),
+    });
+    lens.sum()
+}
+
+/// What a call that read gives back: that it changed nothing, what it read, and whether there is more. `after` is the
+/// record to go on after, if there is more and one is known. A record names the fields that it is given without, if there
+/// are any.
+pub fn has_read<'a>(
+    shown: impl IntoIterator<Item = Shown<'a>>,
+    has_more: bool,
+    after: Option<Id>,
+) -> Object {
     let shown = shown.into_iter().map(|one| {
         let fields = one.fields.into_iter().map(|(name, value)| {
             let value = match value {
@@ -433,16 +451,23 @@ pub fn has_read<'a>(shown: impl IntoIterator<Item = Shown<'a>>, has_more: bool) 
             };
             (name.to_owned(), value)
         });
-        json!({
+        let mut record = json!({
             "kind": one.kind,
             "id": one.id.to_string(),
             "revision": one.revision,
             "fields": Value::Object(fields.collect()),
-        })
+        });
+        if !one.left_out.is_empty() {
+            record["left_out"] = json!(one.left_out);
+        }
+        record
     });
     let mut given = changed([]);
     given.insert("read".to_owned(), shown.collect());
     given.insert("more".to_owned(), has_more.into());
+    if let Some(after) = after {
+        given.insert("after".to_owned(), after.to_string().into());
+    }
     given
 }
 

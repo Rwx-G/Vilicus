@@ -10,6 +10,7 @@ use super::*;
 use crate::audit::tests::Mode;
 use crate::record::FOUND_RECORDS;
 use crate::record::tests::noon;
+use crate::tokens::may_have_tools;
 
 /// What Noé's partition holds, and nothing else does.
 const MARKER: &str = "Mirabelles for the surprise";
@@ -82,7 +83,7 @@ impl Home {
 /// what a read looks for.
 fn calls_of(tool: &Tool, theirs: &[String]) -> Vec<String> {
     let mut calls = Vec::new();
-    for partition in [Reach::Own, Reach::Household].map(name_of) {
+    for partition in Reach::all().map(name_of) {
         for of in theirs {
             let arguments = tool.arguments.iter().map(|field| {
                 let value = match field.kind {
@@ -106,7 +107,28 @@ fn calls_of(tool: &Tool, theirs: &[String]) -> Vec<String> {
     calls
 }
 
-/// AC1, AC2, AC4 (I5): every tool, for an assistant, a plugin and the member, while the other adult is unlocked too.
+/// Every instance that may have a tool and acts for Ella. A role that is added has to be given its place here.
+fn askers() -> Vec<Instance> {
+    let roles = std::iter::successors(Some(AiRole::Reader), |role| match role {
+        AiRole::Reader => Some(AiRole::Planner),
+        AiRole::Planner => Some(AiRole::Drafter),
+        AiRole::Drafter => Some(AiRole::Researcher { task: id(TASK) }),
+        AiRole::Researcher { .. } => None,
+    });
+    let processes = roles.map(|role| {
+        Instance::ai(AiProcess {
+            role,
+            member: ella(),
+            provider: Provider::parse("local").expect("a name"),
+        })
+        .expect("an instance")
+    });
+    processes.chain([plugin()]).filter(may_have_tools).collect()
+}
+
+/// AC1, AC2, AC4 (I5): every tool, for each kind of instance and for the member, while the other adult is unlocked too.
+/// Each tool that reads is shown to find the marker for that other adult, with the same arguments, and has one entry for
+/// each call.
 #[test]
 fn no_tool_gives_or_opens_anything_of_another_member() {
     let home = Home::of_both("every-tool");
@@ -120,6 +142,7 @@ fn no_tool_gives_or_opens_anything_of_another_member() {
     let listed = home.in_session(noe(), "notes.list", in_partition("own", ""));
     let listed = text_of(&listed.expect("listed"));
     assert!(listed.contains(MARKER), "{listed}");
+    let mut entries = theirs.len() + 1;
 
     let registry = home.pipeline.registry().expect("it runs");
     let mut all: Vec<_> = tools(&registry).collect();
@@ -127,23 +150,40 @@ fn no_tool_gives_or_opens_anything_of_another_member() {
     all.sort_by_key(|(_, tool, _)| tool.tier != Tier::Read);
     let mut number = 10;
     for (_, tool, action) in &all {
-        for given in calls_of(tool, &theirs) {
+        let (is_read, calls) = (tool.tier == Tier::Read, calls_of(tool, &theirs));
+        if is_read {
+            let finds = |given: &String| {
+                let found = home.in_session(noe(), action.as_str(), given.clone());
+                found.is_ok_and(|found| text_of(&found).contains(MARKER))
+            };
+            let found = calls.iter().filter(|given| finds(given)).count();
+            assert!(found > 0, "{action} finds the marker for nobody");
+            entries += calls.len();
+        }
+        let mut is_audited = |token: Option<Id>| {
+            if is_read {
+                entries += 1;
+                let entry = home.entry(entries);
+                assert_eq!(entry.action, *action);
+                assert_eq!(entry.member, Some(ella()));
+                assert_eq!(entry.capability_token, token);
+            }
+        };
+        for given in calls {
             number += 1;
-            let answers = [
-                home.call(
-                    &home.asker(planner(), every_tool(&home)),
-                    action.as_str(),
-                    given.clone(),
-                    call_id(number),
-                ),
-                home.call(
-                    &home.asker(plugin(), every_tool(&home)),
-                    action.as_str(),
-                    given.clone(),
-                    call_id(number),
-                ),
-                home.in_session(ella(), action.as_str(), given.clone()),
-            ];
+            let mut answers = Vec::new();
+            for (task, instance) in (TASK..).zip(askers()) {
+                let grant = Grant {
+                    task: id(task),
+                    ..every_tool(&home)
+                };
+                let by = home.asker(instance, grant);
+                let call_id = call_id(number);
+                answers.push(home.call(&by, action.as_str(), given.clone(), call_id));
+                is_audited(Some(by.id));
+            }
+            answers.push(home.in_session(ella(), action.as_str(), given.clone()));
+            is_audited(None);
             for answer in answers {
                 let said = match &answer {
                     Ok(answer) => text_of(answer),
@@ -246,11 +286,13 @@ fn a_list_that_is_cut_says_so() {
     };
     let page = list("");
     assert_eq!(page["more"], true);
+    assert_eq!(page["after"], page["read"][FOUND_RECORDS - 1]["id"]);
     let first = ids(&page, "read");
     assert_eq!(first.len(), FOUND_RECORDS);
     let last = first.last().expect("one");
     let rest = list(&format!(r#", "after": "{last}""#));
     assert_eq!(rest["more"], false);
+    assert!(!rest.contains_key("after"));
     let rest = ids(&rest, "read");
     assert_eq!(rest.len(), 1);
     assert!(!first.contains(&rest[0]));

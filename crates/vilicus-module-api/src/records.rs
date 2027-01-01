@@ -145,7 +145,9 @@ pub trait Records {
 
     /// Gives the record `record` to whoever called the tool, as [`find`](Self::find) or [`read`](Self::read) last
     /// returned it to this call. The Core takes the record from what it read itself, so a module decides which records
-    /// are in an answer, and never what they say nor where they come from. One that this call did not read is
+    /// are in an answer, and never what they say nor where they come from. The Core bounds the answer, and says itself that
+    /// there is more, also when the module gave none of a page that was cut. Records are given in the order they were
+    /// found: what does not fit is the end of it. One that this call did not read is
     /// [`WriteError::NotRead`]. Only a tool of tier 0 gives anything ([`WriteError::NotDeclared`]).
     fn give(&mut self, record: Id) -> Result<(), WriteError>;
 }

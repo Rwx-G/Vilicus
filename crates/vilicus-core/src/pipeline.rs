@@ -525,14 +525,15 @@ fn answer(
 }
 
 /// What the caller of a tool that reads is given.
-fn shown(given: Given) -> Object {
-    let has_more = given.has_more;
+pub(crate) fn shown(given: Given) -> Object {
+    let (has_more, after) = (given.has_more, given.after);
     let records = given.records.into_iter().map(|record| {
         let GivenRecord {
             module,
             table,
             rev,
             fields,
+            left_out,
             provenance,
         } = record;
         let fields = fields.into_iter();
@@ -543,9 +544,10 @@ fn shown(given: Given) -> Object {
             fields: fields
                 .map(|(field, value)| (field.name, scalar(value)))
                 .collect(),
+            left_out,
         }
     });
-    mcp::has_read(records, has_more)
+    mcp::has_read(records, has_more, after)
 }
 
 /// `value` as the arguments of a tool have it.

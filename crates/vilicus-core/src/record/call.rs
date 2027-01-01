@@ -12,6 +12,7 @@ use vilicus_module_api::{
     Records, Table, Value, WriteError, Written, is_identifier, topic_module,
 };
 use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::mcp;
 use vilicus_storage::{
     AuditIntent, AuthorityKind, CallKey, EffectIntent, EventIntent, Handle, JournalEntry,
     JournalRow, LinkIntent, Role, SqlValue, Write,
@@ -182,9 +183,22 @@ pub const MAX_WRITE_INPUTS: usize = 4096;
 /// The most records that [`Records::find`] returns at once. `[ASSUMPTION]`: a page that a model reads.
 pub const FOUND_RECORDS: usize = 100;
 
-/// The bytes of values past which [`Records::find`] returns no further record. An answer over a control socket has each
-/// value twice, as JSON and as JSON in a text, and is to fit its frame whatever the values are escaped to.
+/// The bytes of values past which [`Records::find`] returns no further record. It bounds what a page holds in memory; what
+/// a call gives is bounded by [`GIVEN_BYTES`].
 pub const FOUND_BYTES: usize = 128 << 10;
+
+/// The most records that one call gives, over all it read.
+pub const GIVEN_RECORDS: usize = FOUND_RECORDS;
+
+/// The most bytes that one call gives, as its answer has them: each value twice, and escaped. `[ASSUMPTION]`: half of the
+/// frame of a control socket, which leaves the rest of it to the envelope of the answer.
+pub const GIVEN_BYTES: usize = 512 << 10;
+
+/// More than the answer has for a record beside its names and its values.
+const RECORD_ROOM: usize = 512;
+
+/// More than the answer has for a field beside its name and its value.
+const FIELD_ROOM: usize = 32;
 
 /// A record that a call gives to whoever made it, as the Core read it.
 #[derive(Clone, PartialEq)]
@@ -195,8 +209,10 @@ pub struct GivenRecord {
     pub table: &'static str,
     /// Its revision; `None` for a record of another module, whose typed API tells none.
     pub rev: Option<Rev>,
-    /// The fields that were read, each with its value.
+    /// The fields that were read, each with its value, without those of `left_out`.
     pub fields: Vec<(&'static Field, Value)>,
+    /// The fields that were read and do not fit in an answer, even in one of this record alone.
+    pub left_out: Vec<&'static str>,
     /// Where it comes from, its id included.
     pub provenance: RecordProvenance,
 }
@@ -215,6 +231,37 @@ impl fmt::Debug for GivenRecord {
 }
 
 impl GivenRecord {
+    /// The bytes that an answer has for it without its values.
+    fn bare_len(&self) -> usize {
+        let names = self.fields.iter().map(|(field, _)| field.name);
+        let names = names.map(|name| FIELD_ROOM + mcp::written_len(name));
+        let kind = mcp::written_len(self.module) + mcp::written_len(self.table);
+        RECORD_ROOM + kind + names.sum::<usize>()
+    }
+
+    /// The bytes that an answer has for it.
+    fn written_len(&self) -> usize {
+        let values = self.fields.iter().map(|(_, value)| written_len(value));
+        self.bare_len() + values.sum::<usize>()
+    }
+
+    /// Leaves out each field whose value does not fit in an answer beside those before it.
+    fn shorten(&mut self) {
+        let mut len = self.bare_len();
+        let (kept, left_out): (Vec<_>, Vec<_>) = std::mem::take(&mut self.fields)
+            .into_iter()
+            .partition(|(_, value)| {
+                let longer = len + written_len(value);
+                let fits = longer <= GIVEN_BYTES;
+                if fits {
+                    len = longer;
+                }
+                fits
+            });
+        self.fields = kept;
+        self.left_out = left_out.iter().map(|(field, _)| field.name).collect();
+    }
+
     /// The taint that reading what is given has for `viewer`, and that of a task acting for them once it read it: free
     /// text of another member taints it, and a structured field of theirs does not (D70).
     pub(crate) fn taint_for(&self, viewer: Id) -> (EffectiveTaint, Taint) {
@@ -245,8 +292,21 @@ impl GivenRecord {
 pub struct Given {
     /// The records, in the order the module's code gave them.
     pub records: Vec<GivenRecord>,
-    /// Whether the last record of a page that was cut is among them: there are others after it.
+    /// Whether there are others: a page of what the call read was cut and it did not read on, whichever records of it are
+    /// given, or some that it gave do not fit.
     pub has_more: bool,
+    /// The record to go on after, so that none of the others is missed: one that the call read, given or not. `None` if
+    /// there are no others, or if no place in the order comes before all of them.
+    pub after: Option<Id>,
+}
+
+/// A page that was cut.
+struct CutPage {
+    table: &'static str,
+    /// What it was looked for with.
+    matching: Vec<(&'static str, Value)>,
+    /// The last record on it.
+    last: Id,
 }
 
 /// A record a call changed: what the write journal of the call records (AD-26).
@@ -393,11 +453,15 @@ pub(crate) fn run_call_reading<T>(
             reads,
             read_records: Vec::new(),
             seen: Vec::new(),
-            cut_after: Vec::new(),
-            given: Given::default(),
+            found: Vec::new(),
+            cut: Vec::new(),
+            given: Vec::new(),
+            given_len: 0,
+            not_given: Vec::new(),
             refusal: None,
         };
         let returned = body(&mut records);
+        let given = records.take_given();
         let stamps = Stamps {
             at: started,
             random: records.stamper.id_random(),
@@ -405,7 +469,6 @@ pub(crate) fn run_call_reading<T>(
         };
         let CallRecords {
             changes,
-            given,
             effects,
             left_mail,
             refusal,
@@ -728,9 +791,15 @@ struct CallRecords<'a> {
     read_records: Vec<RecordProvenance>,
     /// What the module's code was last shown of each of them.
     seen: Vec<GivenRecord>,
-    /// The last record of each page that was cut.
-    cut_after: Vec<Id>,
-    given: Given,
+    /// The id of each record the call found in its own file.
+    found: Vec<Id>,
+    /// The pages that were cut and that the call did not read on from.
+    cut: Vec<CutPage>,
+    given: Vec<GivenRecord>,
+    /// The bytes that the answer has for them.
+    given_len: usize,
+    /// The records that the module gave and that do not fit beside those before them.
+    not_given: Vec<Id>,
     /// The first refused write of the call, which ends it.
     refusal: Option<RecordError>,
 }
@@ -1280,6 +1349,7 @@ impl CallRecords<'_> {
             table: served.table.name,
             rev: None,
             fields: fields.collect(),
+            left_out: Vec::new(),
             provenance: served.provenance,
         });
         Ok(served.record)
@@ -1308,19 +1378,19 @@ impl CallRecords<'_> {
     ) -> Result<Found, RecordError> {
         let table = declared_table(self.module, table)?;
         let (mut conditions, mut values) = (Vec::new(), Vec::new());
-        let mut named: Vec<&str> = Vec::new();
+        let mut looked_for: Vec<(&'static str, Value)> = Vec::new();
         for (name, value) in matching {
             let mut fields = table.fields.iter();
             let field = fields
                 .find(|field| field.name == *name)
                 .ok_or(RecordError::UnknownColumn { table: table.name })?;
-            if named.contains(name) {
+            if looked_for.iter().any(|(earlier, _)| earlier == name) {
                 return Err(RecordError::DuplicateColumn {
                     table: table.name,
                     column: field.name,
                 });
             }
-            named.push(name);
+            looked_for.push((field.name, value.clone()));
             field
                 .check_value(value)
                 .map_err(|error| RecordError::Invalid {
@@ -1334,6 +1404,9 @@ impl CallRecords<'_> {
         if let Some(after) = after {
             values.push(SqlValue::Blob(after.to_bytes().to_vec()));
             conditions.push(format!("id < ?{}", values.len()));
+            self.cut.retain(|page| {
+                (page.table, page.last) != (table.name, after) || page.matching != looked_for
+            });
         }
         let which = if conditions.is_empty() {
             String::new()
@@ -1366,34 +1439,73 @@ impl CallRecords<'_> {
                 rev,
                 fields: names.zip(stored.held.iter().cloned()).collect(),
             });
+            self.found.push(id);
             self.has_seen(GivenRecord {
                 module: self.module.name,
                 table: table.name,
                 rev: Some(rev),
                 fields: table.fields.iter().zip(stored.held).collect(),
+                left_out: Vec::new(),
                 provenance: stored.provenance,
             });
         }
-        if found.has_more {
-            self.cut_after
-                .extend(found.records.last().map(|last| last.id));
+        if let Some(last) = found.records.last().filter(|_| found.has_more) {
+            self.cut.push(CutPage {
+                table: table.name,
+                matching: looked_for,
+                last: last.id,
+            });
         }
         Ok(found)
     }
 
-    /// Puts the record `id`, as the module's code last saw it, in what the call gives, once.
+    /// Puts the record `id`, as the module's code last saw it, in what the call gives, once. From the first one that does
+    /// not fit on, none is given, so that the answer ends at one place.
     fn give_record(&mut self, id: Id) -> Result<(), RecordError> {
         if self.call.principal == Principal::Event {
             return Err(RecordError::NotInConsumer);
         }
         let is_it = |record: &&GivenRecord| record.provenance.id == id;
-        if self.given.records.iter().any(|record| is_it(&record)) {
+        let is_given = self.given.iter().any(|record| is_it(&record));
+        if is_given || self.not_given.contains(&id) {
             return Ok(());
         }
         let seen = self.seen.iter().find(is_it).ok_or(RecordError::NotRead)?;
-        self.given.records.push(seen.clone());
-        self.given.has_more |= self.cut_after.contains(&id);
+        let len = self.given_len + seen.written_len();
+        let fits = self.given.len() < GIVEN_RECORDS && len <= GIVEN_BYTES;
+        if self.given.is_empty() || (fits && self.not_given.is_empty()) {
+            let mut record = seen.clone();
+            if !fits {
+                record.shorten();
+            }
+            self.given_len += record.written_len();
+            self.given.push(record);
+        } else {
+            self.not_given.push(id);
+        }
         Ok(())
+    }
+
+    /// What the call gives, once the module's code is over.
+    fn take_given(&mut self) -> Given {
+        let cut = self.cut.iter().map(|page| page.last);
+        let found = || self.found.iter().copied();
+        // The order of the files, newest first: what comes after a record is older, and the newest place misses nothing.
+        let place = |id: &Id| id.to_bytes();
+        let not_given = found().filter(|id| self.not_given.contains(id));
+        let after = match not_given.max_by_key(place) {
+            Some(newest) => {
+                let before = found().filter(|id| place(id) > place(&newest));
+                let before = before.min_by_key(place);
+                before.and_then(|before| cut.chain([before]).max_by_key(place))
+            }
+            None => cut.max_by_key(place),
+        };
+        Given {
+            records: std::mem::take(&mut self.given),
+            has_more: !self.cut.is_empty() || !self.not_given.is_empty(),
+            after,
+        }
     }
 
     /// The provenance of the record `id` of this file, in whichever of the module's tables holds
@@ -1558,6 +1670,15 @@ fn size_of_value(value: &Value) -> usize {
         Value::Null | Value::Integer(_) | Value::Real(_) => size_of::<i64>(),
         Value::Text(text) => text.len(),
         Value::Blob(bytes) => bytes.len(),
+    }
+}
+
+/// The bytes that an answer has for `value`, in which an id is its text.
+fn written_len(value: &Value) -> usize {
+    match value {
+        Value::Text(text) => mcp::written_len(text),
+        Value::Null | Value::Integer(_) | Value::Real(_) => 2 * "-9223372036854775808".len(),
+        Value::Blob(_) => 2 * "00000000-0000-0000-0000-000000000000".len(),
     }
 }
 

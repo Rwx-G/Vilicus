@@ -13,15 +13,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use vilicus_crypto::{MemberDek, PartitionRoot, SecretText};
+use vilicus_crypto::{
+    FoundedHousehold, HouseholdKey, MemberDek, MemberKeyPairs, PartitionRoot, SecretText,
+};
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::client::NewMember;
-use vilicus_types::{ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName};
+use vilicus_types::{
+    ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName, UNLOCK_WINDOW_DEFAULT,
+};
 
 use crate::alert::queue::{self, QueuedAlert};
 use crate::audit::ParameterHashes;
 use crate::clock::HostClocks;
 use crate::core_db::{self, BesideNewCoreDb, CorePaths};
+use crate::deadlines::UnlockWindowLength;
 use crate::execution::ScopeFile;
 use crate::keys::{HeldFileKey, KeyError, create_file};
 use crate::passkeys::access::Access;
@@ -182,6 +187,50 @@ pub fn create_keyed_file(
     create_file(&file, &key)?.close()?;
     let key = Arc::new(HeldFileKey::for_file(key, &file)?);
     Ok(ScopeFile { file, key })
+}
+
+/// The household key, as an unlock has it from what is stored.
+pub(crate) fn key_of(
+    founded: &FoundedHousehold,
+    key_pairs: &MemberKeyPairs,
+    dek: &MemberDek,
+) -> HouseholdKey {
+    let opened = key_pairs.member_key();
+    let opened = opened.open_household_key(&founded.wrapped, &founded.permanent_mac);
+    let confirmed = opened
+        .expect("opened")
+        .confirm_commitment(dek, &founded.commitment);
+    confirmed.expect("confirmed")
+}
+
+/// Unlocks `member`, alone in a household that is founded here, as an unlock of the product does once it has the keys, and
+/// returns once their files serve. Files that an earlier run left have keys that nobody has any more, and are removed.
+pub(crate) async fn unlock_anew(access: &Access, member: Id) {
+    let household = access.household();
+    let data = household.data().expect("the directory is known");
+    let execution = household.execution().expect("the Core runs");
+    for module in execution.handlers().registry().modules() {
+        for partition in [Partition::Household, Partition::Member(member)] {
+            let file = ModuleFile::new(data, ModuleName::from_static(module.name), partition);
+            for beside in ["", "-wal", "-shm"] {
+                let mut path = file.path().as_os_str().to_owned();
+                path.push(beside);
+                if let Err(error) = std::fs::remove_file(path) {
+                    assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+                }
+            }
+        }
+    }
+    let now = household.stamper().now();
+    let dek = Arc::new(MemberDek::generate(member, 1).expect("a key"));
+    let key_pairs = MemberKeyPairs::generate(member).expect("keys");
+    let founded = FoundedHousehold::create(1, &key_pairs, &dek, now).expect("founded");
+    let key = key_of(&founded, &key_pairs, &dek);
+    let length = UnlockWindowLength::new(UNLOCK_WINDOW_DEFAULT).expect("in bounds");
+    let asked = household.asked(member);
+    let openings = household.unlock(dek, Some(key), length, asked).await;
+    let openings = openings.expect("unlocked").expect("locked before");
+    assert!(household.open(openings).await, "the files serve");
 }
 
 /// Where a Core run by a test finds its instance key and its `core.db`: in `directory`.

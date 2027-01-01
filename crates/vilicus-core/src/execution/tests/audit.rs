@@ -8,6 +8,7 @@ use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditReceipt, Parameter
 use vilicus_proto::client::sample;
 use vilicus_proto::egress::EgressRefusalReason;
 use vilicus_proto::exposure::{Exposure, ListenEnd};
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_storage::CommitError;
 use vilicus_types::{ActionName, RecordLabels, TimeZoneName};
 
@@ -29,6 +30,13 @@ use crate::sockets::admin::AdminService;
 use crate::sockets::{Connection, Peer, PeerUnit};
 use crate::tokens::{Ask, TokenRefused, Tokens};
 use crate::unlock::UnlockRefused;
+
+const ACCEPTED: AcceptedSwap = AcceptedSwap {
+    hibernation: true,
+    unbounded: false,
+    devices: 1,
+    files: 1,
+};
 
 /// Declares the kinds with the list of all of them.
 macro_rules! kinds {
@@ -74,6 +82,7 @@ kinds!(
     EventReplay,
     Listen,
     ListenEnded,
+    SwapAcknowledged,
     BootstrapToken,
     BootstrapRestart,
     FinishBegin,
@@ -135,6 +144,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::EventReplay { .. }) => Kind::EventReplay,
             Some(AdminRequest::Listen { .. }) => Kind::Listen,
             Some(AdminRequest::ListenEnded { .. }) => Kind::ListenEnded,
+            Some(AdminRequest::SwapAcknowledged { .. }) => Kind::SwapAcknowledged,
             Some(AdminRequest::BootstrapToken) => Kind::BootstrapToken,
             Some(AdminRequest::BootstrapRestart) => Kind::BootstrapRestart,
             Some(AdminRequest::FinishBegin) => Kind::FinishBegin,
@@ -582,6 +592,14 @@ impl Core {
                 self.wait(asked).expect("kept");
                 "instance.listen"
             }
+            Kind::SwapAcknowledged => {
+                let asked = self
+                    .admin
+                    .answer(AdminRequest::SwapAcknowledged { accepted: ACCEPTED });
+                let kept = self.wait(asked).expect("kept");
+                assert_eq!(kept, AdminReply::SwapAcknowledgementKept);
+                "host.acknowledge_swap"
+            }
             Kind::BootstrapToken => {
                 let asked = self.admin.answer(AdminRequest::BootstrapToken);
                 self.wait(asked).expect("made");
@@ -752,6 +770,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::EventReplay
             | Kind::Listen
             | Kind::ListenEnded
+            | Kind::SwapAcknowledged
             | Kind::BootstrapToken
             | Kind::BootstrapRestart
             | Kind::FinishBegin
@@ -790,6 +809,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::Intrusion => Principal::Cli,
         };
         assert_eq!(entries[0].principal, principal, "{kind:?}");
+        let accepted = (*kind == Kind::SwapAcknowledged).then_some(ACCEPTED);
+        assert_eq!(entries[0].accepted_swap, accepted, "{kind:?}");
         assert_ne!(entries[0].parameters, ParametersHash::NONE, "{kind:?}");
     }
 }
@@ -913,6 +934,7 @@ fn the_entry_of_a_tainted_call_of_an_assistant_says_all_of_it() {
         parameters: hash_of(entry.id, &parameters),
         destination: None,
         own_delay: None,
+        accepted_swap: None,
         taint: Taint::External,
         outcome: AuditOutcome::Done,
     };

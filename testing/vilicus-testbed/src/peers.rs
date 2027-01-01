@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use vilicus_core::execution::Execution;
 use vilicus_core::instances::{AiProcess, AiRole, Instance, Provider};
 use vilicus_core::pipeline::Issuer;
 use vilicus_core::process::{StartError, run_with_instances, run_with_peers};
@@ -16,7 +15,6 @@ use vilicus_mod_reference::REFERENCE;
 use vilicus_types::{ActionName, Id, ModuleName};
 
 use crate::registry::HANDLERS;
-use crate::replay;
 
 /// The member both doubles act for.
 const MEMBER: &str = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
@@ -34,9 +32,10 @@ pub(crate) fn run(units: &[&str]) -> Result<(), StartError> {
     run_with_peers(HANDLERS, units, Arc::new(Held(units_helper())))
 }
 
-/// Runs the Core, which has systemd start the plugin `plugin` and an AI process and stop them once the file
-/// `until` exists, until SIGTERM.
-pub(crate) fn run_instances(until: &str, plugin: &str) -> Result<(), StartError> {
+/// Runs the Core, which has systemd start the plugin `plugin` and an AI process, unlocks the member they act for once the
+/// file `unlock` exists, and stops both once the file `until` does, until SIGTERM. The instance of the gate has no member
+/// who would unlock it.
+pub(crate) fn run_instances(unlock: &str, until: &str, plugin: &str) -> Result<(), StartError> {
     let member: Id = MEMBER.parse().expect("an id");
     // Nothing installed it, so it has no id of its own.
     let plugin = Instance::plugin(plugin, member).expect("a name of a plugin");
@@ -50,21 +49,9 @@ pub(crate) fn run_instances(until: &str, plugin: &str) -> Result<(), StartError>
         HANDLERS,
         vec![plugin, ai],
         OneTool,
-        |execution| async move { open_the_household(&execution).await },
+        (member, unlock.into()),
         until.into(),
     )
-}
-
-/// Opens the shared partition with new files, for as long as the Core runs: the instance of the gate has no member who
-/// unlocks it.
-async fn open_the_household(execution: &Execution) {
-    // Of this service alone, and gone with it.
-    let directory = std::env::temp_dir().join("vilicus-gate-files");
-    if directory.exists() {
-        std::fs::remove_dir_all(&directory).expect("removed");
-    }
-    std::fs::create_dir(&directory).expect("made");
-    replay::open(execution, &replay::new_files(&directory)).await;
 }
 
 /// Gives both doubles, as they connect, a token for one tool of the reference module: its other tool is for them to be

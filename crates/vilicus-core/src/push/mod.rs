@@ -126,18 +126,22 @@ pub(crate) struct Due {
 }
 
 /// Settles who receives each alert that is new, or whose recipients are all gone. One for the adults is for the instance
-/// admin while there are none, and for the first adults as well once they are there.
+/// admin while there are none, and for the first adults as well once they are there. While every adult is suspended none
+/// can open it, so it is for the instance admin beside them.
 fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
     let adults: Vec<AlertRecipient> = queue::adults(tables)?
         .into_iter()
         .map(AlertRecipient::Member)
         .collect();
     queue::forget_gone(tables, &adults)?;
+    let mut household = adults.clone();
+    if queue::active_adults(tables)?.is_empty() {
+        household.push(AlertRecipient::InstanceAdmin);
+    }
     for one in queue::all(tables)? {
         let recipients: &[AlertRecipient] = match one.alert.audience() {
             AlertAudience::InstanceAdmin => &[AlertRecipient::InstanceAdmin],
-            AlertAudience::EveryAdult if adults.is_empty() => &[AlertRecipient::InstanceAdmin],
-            AlertAudience::EveryAdult => &adults,
+            AlertAudience::EveryAdult => &household,
         };
         if one.deliveries.is_empty() {
             // The queue refuses none of these.
@@ -358,7 +362,8 @@ pub struct Reached {
     pub is_too_long: bool,
 }
 
-/// Whether the instance admin and each member are reached.
+/// Whether the instance admin and each member are reached. One who is suspended is left out: they cannot put their
+/// destination right, and would hold up every delay of the others.
 pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Reached>> {
     let found: HashMap<_, _> = by_recipient(tables.push_destinations()?)
         .into_iter()
@@ -374,7 +379,7 @@ pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Rea
     }];
     let passkeys = tables.passkeys()?;
     let now = tables.moment(now)?;
-    for member in queue::adults(tables)? {
+    for member in queue::active_adults(tables)? {
         let of_member = passkeys.iter().filter(|one| one.member == member);
         let joined = of_member
             .map(|one| one.registered_at)

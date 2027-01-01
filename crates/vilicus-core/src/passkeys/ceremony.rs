@@ -225,7 +225,13 @@ pub enum Refusal {
     KnownCredential,
     /// The signature counter did not go up: a copy of the passkey may have been used.
     Counter,
+    /// The passkey signed, and its member is suspended (D208). Whoever verifies an assertion finds this, in the
+    /// transaction that would store its use.
+    Suspended,
 }
+
+/// What the audit log says of whatever was refused because its member is suspended (D208).
+pub(crate) const SUSPENDED: &str = "member.suspended";
 
 impl Refusal {
     /// The name of the refusal, for the audit log.
@@ -250,6 +256,7 @@ impl Refusal {
             Self::Signature => "passkey.signature",
             Self::KnownCredential => "passkey.known_credential",
             Self::Counter => "passkey.counter",
+            Self::Suspended => SUSPENDED,
         }
     }
 

@@ -66,6 +66,7 @@ So that I can use Vilicus on a second device without a QR scan and without the c
 **And** `opaque-ke`'s key stretching function (`Ksf`) is implemented over the Core's `argon2` 0.6, so the `argon2` 0.5 that `opaque-ke` 4.0.1 pulls is gone and `deny.toml` needs no duplicate entry for it; no document calls these libraries audited at their pinned versions; an external review comes before V1 (gate E22-2).
 
 **Dependencies:**
+- Story 9.10: `register_device` refuses a suspended member in its transaction; the command says so before it gives a token
 - Story 9.1 (a paired browser)
 - Story 8.1 (out-of-browser alerts)
 - Story 7.7 (device key, proof of possession)

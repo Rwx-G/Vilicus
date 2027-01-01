@@ -728,17 +728,14 @@ var routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
   /** The adults who were added and wait, for the adults of the household and for who waits. */
   pendingAdditions: { method: "GET", path: "/api/v1/additions", takesId: false, changesState: false, inSession: true },
   /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
   refuseAddition: { method: "POST", path: "/api/v1/additions/refuse", takesId: false, changesState: true, inSession: true },
   /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
   takeOverAddition: { method: "POST", path: "/api/v1/additions/take-over", takesId: false, changesState: true, inSession: true },
-========
   /** The members, for the instance admin. */
   members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -1330,16 +1327,14 @@ function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
 function isPendingAdditions(value) {
   const isState = (state) => hasFields(state) && (state["kind"] === "unchecked" || state["kind"] === "due" || state["kind"] === "suspended" || state["kind"] === "orphaned" || (state["kind"] === "delay" || state["kind"] === "unreached") && hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string");
   const isOne = (one) => hasFields(one) && typeof one["member"] === "string" && typeof one["name"] === "string" && ["undefined", "string"].includes(typeof one["added_by"]) && typeof one["is_own"] === "boolean" && typeof one["may_refuse"] === "boolean" && typeof one["enrolled_at"] === "string" && typeof one["is_checked"] === "boolean" && isState(one["state"]);
   return hasFields(value) && Array.isArray(value["additions"]) && value["additions"].every(isOne);
-========
+}
 function isMemberList(value) {
   const isOne = (one) => hasFields(one) && typeof one["name"] === "string" && typeof one["is_unlocked"] === "boolean" && typeof one["is_suspended"] === "boolean" && typeof one["is_waiting"] === "boolean";
   return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
 }
 function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
@@ -2258,7 +2253,6 @@ var en = {
   "clock.confirm.goes_on": "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
   "additions.title": "Adults who were added",
   "additions.explanation": "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
   "additions.none": "Nobody waits.",
@@ -2290,7 +2284,6 @@ var en = {
   "additions.confirm.lost": "They are signed out at once and cannot sign in any more. What they stored since they enrolled is lost for good. They never had anything of the household.",
   "additions.confirm.keys": "Their keys are deleted from the server the next time an adult unlocks.",
   "additions.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
-========
   "audit.title": "What the audit log says about you",
   "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
@@ -2345,6 +2338,12 @@ var en = {
   "audit.did.member.add_adult": "Begin to add an adult",
   "audit.did.member.authorize_addition": "Allow an adult to be added",
   "audit.did.member.cancel_addition": "Stop adding an adult",
+  "audit.did.member.refuse_addition": "Refuse an adult who was added",
+  "audit.did.member.take_over_addition": "Take over the addition of an adult",
+  "audit.did.member.admitted": "Get what the household shares",
+  "audit.did.member.may_refuse_adult": "Ask who can be refused",
+  "audit.did.member.refuse_adult": "Begin to refuse an adult",
+  "audit.did.member.authorize_refusal": "Allow an adult to be refused",
   "audit.did.member.sign_added_out": "Sign out the adult who was added",
   "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
@@ -2412,7 +2411,6 @@ var en = {
   "audit.did.tool.request": "Ask for something that Vilicus did not understand",
   "audit.did.plugin.state": "Use what a plugin keeps for itself",
   "audit.did.events.replay": "Give an event to a module again",
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
   "sink.learns": "Whoever runs it learns the address your connection comes from, when Vilicus runs and when it is backed up. Not what is in the log, nor when something happens.",
@@ -3090,7 +3088,6 @@ var fr = {
   "clock.confirm.goes_on": "Les délais reprennent alors. Aucun ne raccourcit : chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
   "additions.title": "Adultes ajoutés",
   "additions.explanation": "Un adulte ajouté reçoit ce que le foyer partage au bout d’un jour au moins, quand un autre adulte déverrouille. D’ici là, chaque adulte peut refuser cette personne.",
   "additions.none": "Personne n’attend.",
@@ -3122,7 +3119,6 @@ var fr = {
   "additions.confirm.lost": "Sa session se ferme tout de suite et elle ne peut plus se connecter. Ce qu’elle a enregistré depuis son inscription est perdu pour de bon. Elle n’a jamais rien eu du foyer.",
   "additions.confirm.keys": "Ses clés sont effacées du serveur la prochaine fois qu’un adulte déverrouille.",
   "additions.confirm.told": "Chaque adulte apprend que c’est toi. Le journal d’audit le garde.",
-========
   "audit.title": "Ce que le journal d’audit dit de toi",
   "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi ou en ton nom, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
   "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
@@ -3177,6 +3173,12 @@ var fr = {
   "audit.did.member.add_adult": "Commencer l’ajout d’un adulte",
   "audit.did.member.authorize_addition": "Autoriser l’ajout d’un adulte",
   "audit.did.member.cancel_addition": "Arrêter l’ajout d’un adulte",
+  "audit.did.member.refuse_addition": "Refuser un adulte ajouté",
+  "audit.did.member.take_over_addition": "Reprendre l’ajout d’un adulte à son compte",
+  "audit.did.member.admitted": "Recevoir ce que le foyer partage",
+  "audit.did.member.may_refuse_adult": "Demander qui peut être refusé",
+  "audit.did.member.refuse_adult": "Commencer à refuser un adulte",
+  "audit.did.member.authorize_refusal": "Autoriser le refus d’un adulte",
   "audit.did.member.sign_added_out": "Déconnecter l’adulte ajouté",
   "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
@@ -3244,7 +3246,6 @@ var fr = {
   "audit.did.tool.request": "Demander quelque chose que Vilicus n’a pas compris",
   "audit.did.plugin.state": "Utiliser ce qu’un plugin garde pour lui",
   "audit.did.events.replay": "Redonner un événement à un module",
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
   "sink.learns": "Qui s’en occupe apprend l’adresse d’où vient ta connexion, quand Vilicus tourne et quand il est sauvegardé. Ni ce que contient le journal, ni quand il se passe quelque chose.",
@@ -4287,11 +4288,8 @@ var pages = {
   "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
-  "/additions": "additions"
-========
+  "/additions": "additions",
   "/audit-log": "audit_log"
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
 };
 function pageAt(path) {
   return isPath(path) ? pages[path] : "not_found";
@@ -6344,6 +6342,12 @@ var ACTIONS = {
   "member.add_adult": "audit.did.member.add_adult",
   "member.authorize_addition": "audit.did.member.authorize_addition",
   "member.cancel_addition": "audit.did.member.cancel_addition",
+  "member.refuse_addition": "audit.did.member.refuse_addition",
+  "member.take_over_addition": "audit.did.member.take_over_addition",
+  "member.admitted": "audit.did.member.admitted",
+  "member.may_refuse_adult": "audit.did.member.may_refuse_adult",
+  "member.refuse_adult": "audit.did.member.refuse_adult",
+  "member.authorize_refusal": "audit.did.member.authorize_refusal",
   "member.sign_added_out": "audit.did.member.sign_added_out",
   "member.added_signed_in": "audit.did.member.added_signed_in",
   "member.lock": "audit.did.member.lock",
@@ -6418,7 +6422,7 @@ var TIERS = {
   "2": "audit.tier.2",
   H: "audit.tier.H"
 };
-function reasonOf2(outcome) {
+function reasonOf3(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6517,7 +6521,7 @@ var AuditLog = class extends Component {
       this.last = outcome.answer;
       this.error = null;
     } else {
-      this.error = reasonOf2(outcome);
+      this.error = reasonOf3(outcome);
     }
   }
   readLatest = () => this.readPage(() => read(routes.auditLog, isAuditView), false);
@@ -6642,7 +6646,7 @@ var ConfirmRemoval2 = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval2);
-function reasonOf3(outcome) {
+function reasonOf4(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6713,7 +6717,7 @@ var AuditSink = class extends Component {
       this.sink = outcome.answer.sink;
       this.error = null;
     } else {
-      this.error = reasonOf3(outcome);
+      this.error = reasonOf4(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -6725,7 +6729,7 @@ var AuditSink = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf3(outcome);
+      this.error = reasonOf4(outcome);
     }
   }
   beginSetting = async (submit) => {
@@ -7957,12 +7961,7 @@ function ownersOf({ administrator, member }) {
   }
   return OWNERS.filter((owner) => (owner === "member" ? member : administrator) !== void 0);
 }
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
-var ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" };
-var MEMBER_PAGES = { additions: "additions.title" };
-========
 var ADMIN_PAGES = { members: "members.title", private_destinations: "private.title", audit_sink: "sink.title" };
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
 var Shell = class extends Component {
   static properties = {
     page: { state: true },
@@ -8346,12 +8345,8 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
-    const page = this.renderRoot.querySelector("vilicus-private-destinations, vilicus-audit-sink, vilicus-additions");
-========
-    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log";
+    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions";
     const page = this.renderRoot.querySelector(pages2);
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -8360,21 +8355,12 @@ var Shell = class extends Component {
    * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
-    const [isOfAdmin, isOfMember] = [ADMIN_PAGES, MEMBER_PAGES].map((pages2) => Object.hasOwn(pages2, this.page));
+    const isOfAdmin = Object.hasOwn(ADMIN_PAGES, this.page);
+    const isOfMember = this.page === "additions" || this.page === "audit_log" && !this.isAdmin;
     if (isOfAdmin && this.isOfMember || isOfMember && this.isAdmin) {
       return "not_found";
     }
     return isOfAdmin && !this.isAdmin || isOfMember && !this.isOfMember ? "home" : this.page;
-========
-    if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
-      return this.page;
-    }
-    if (this.page === "audit_log") {
-      return this.isOfMember ? this.page : "home";
-    }
-    return this.isOfMember ? "not_found" : "home";
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
   }
   /** Whether it is the instance admin who is there, with the setup done. */
   get isAdmin() {
@@ -8406,13 +8392,10 @@ var Shell = class extends Component {
         return "check.title";
       case "not_found":
         return "page.not_found";
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
       case "additions":
-        return MEMBER_PAGES.additions;
-========
+        return "additions.title";
       case "audit_log":
         return "audit.title";
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -8511,16 +8494,13 @@ var Shell = class extends Component {
           <vilicus-audit-sink></vilicus-audit-sink>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
-<<<<<<<< HEAD:crates/vilicus-gateway/client/assets/client-HYTE6TJ3.js
       case "additions":
         return b2`
           <vilicus-additions></vilicus-additions>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
-========
       case "audit_log":
         return this.auditLog();
->>>>>>>> feat/epic-9-members:crates/vilicus-gateway/client/assets/client-KH5QSNJV.js
     }
   }
   /** What a member did is locked with their data, and leaves the page with it. */
@@ -8683,7 +8663,7 @@ var Shell = class extends Component {
   }
   leavingSession() {
     return b2`
-      <p>${this.linkTo("/additions", MEMBER_PAGES.additions)}</p>
+      <p>${this.linkTo("/additions", "additions.title")}</p>
       <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }

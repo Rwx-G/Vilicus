@@ -21,7 +21,10 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember, NewPasskey, PasskeyAlgorithm, PendingAdditions, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
+    Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
+    InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember,
+    NewPasskey, PasskeyAlgorithm, PendingAdditions, RecoveryStep, SessionId, SessionState,
+    SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{

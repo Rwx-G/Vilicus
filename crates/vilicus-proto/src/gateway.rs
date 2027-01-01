@@ -11,7 +11,14 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    AdditionToSettle, AuditView, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PendingAdditions, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
+    AdditionToSettle, AuditView, CertificateFinding, CheckNumber, ClockStatus, ClockToAcknowledge,
+    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, InstanceState, LockScope,
+    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck, PendingAdditions,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;

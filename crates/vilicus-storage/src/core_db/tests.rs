@@ -4,17 +4,21 @@
 
 use std::fs;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::*;
 use crate::tests::{KEY, TestKey, key_text, raw_connection, scratch_dir};
 
-/// Stands for the Core's MAC: its stored form is what it covers.
+/// Stands for the Core's MAC: it covers each row, whatever their order, and is as short, so that its table is one page.
 struct PlainSeal;
 
 impl RowSeal for PlainSeal {
     fn seal(&self, rows: &[&[u8]]) -> Result<Vec<u8>> {
         let mut rows = rows.to_vec();
         rows.sort_unstable();
-        Ok([b"sealed", rows.concat().as_slice()].concat())
+        let mut hasher = DefaultHasher::new();
+        rows.hash(&mut hasher);
+        Ok(hasher.finish().to_be_bytes().to_vec())
     }
 
     fn verify(&self, stored: &[u8], rows: &[&[u8]]) -> Result<bool> {

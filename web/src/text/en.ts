@@ -730,6 +730,7 @@ export const en = {
   "audit.did.tool.list": "Ask which tools there are",
   "audit.did.tool.call": "Use a tool",
   "audit.did.tool.request": "Ask for something that Vilicus did not understand",
+  "audit.did.plugin.state": "Use what a plugin keeps for itself",
   "audit.did.events.replay": "Give an event to a module again",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation":

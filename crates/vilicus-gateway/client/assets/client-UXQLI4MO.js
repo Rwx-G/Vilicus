@@ -2346,6 +2346,7 @@ var en = {
   "audit.did.tool.list": "Ask which tools there are",
   "audit.did.tool.call": "Use a tool",
   "audit.did.tool.request": "Ask for something that Vilicus did not understand",
+  "audit.did.plugin.state": "Use what a plugin keeps for itself",
   "audit.did.events.replay": "Give an event to a module again",
   "sink.title": "A copy of the end of the audit log",
   "sink.explanation": "Whoever has full control of this server could write another audit log. A server elsewhere, the remote audit sink, is sent the end of the log every quarter of an hour, so that such a change can be found afterwards. Set it on a machine that nobody can reach from this one.",
@@ -3133,6 +3134,7 @@ var fr = {
   "audit.did.tool.list": "Demander quels outils existent",
   "audit.did.tool.call": "Utiliser un outil",
   "audit.did.tool.request": "Demander quelque chose que Vilicus n’a pas compris",
+  "audit.did.plugin.state": "Utiliser ce qu’un plugin garde pour lui",
   "audit.did.events.replay": "Redonner un événement à un module",
   "sink.title": "Une copie de la fin du journal d’audit",
   "sink.explanation": "Quelqu’un qui a la main sur ce serveur pourrait écrire un autre journal d’audit. Un serveur ailleurs, le puits d’audit distant, reçoit la fin du journal tous les quarts d’heure, pour qu’un tel changement se voie après coup. Installe-le sur une machine que personne ne peut atteindre depuis celle-ci.",
@@ -5989,6 +5991,7 @@ var ACTIONS = {
   "tool.list": "audit.did.tool.list",
   "tool.call": "audit.did.tool.call",
   "tool.request": "audit.did.tool.request",
+  "plugin.state": "audit.did.plugin.state",
   "events.replay": "audit.did.events.replay"
 };
 var PRINCIPALS = {

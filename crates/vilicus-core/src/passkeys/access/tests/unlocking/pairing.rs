@@ -10,6 +10,7 @@ use super::at_host::NOES;
 use super::*;
 use crate::alert::queue;
 use crate::keys::tests::secret_text;
+use crate::passkeys::access::kill_switch::Triggered;
 use crate::passkeys::access::pairing::CannotPair;
 use crate::passkeys::access::unlocking::TOLD_FROM;
 use crate::push::tests::at_once;
@@ -228,6 +229,29 @@ fn a_member_pairs_a_further_browser() {
     home.starts_again();
     paired(&home);
     home.sign_in_on(&device);
+}
+
+/// With Story 10.9: the kill switch stops what acts for the members and not the members. While it holds, and when it is
+/// triggered once more in between, they pair a browser and sign in there after the check. What it locked stays locked, and
+/// it goes on to hold.
+#[test]
+fn a_browser_is_paired_while_the_kill_switch_holds() {
+    let _alone = alone();
+    let home = Home::locked("pair-stopped");
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    assert_eq!(home.triggers(), Triggered::Recorded);
+    let (device, number) = home.claimed();
+    assert_eq!(home.triggers(), Triggered::Recorded);
+    home.types(number).expect("paired");
+
+    // The check ends the sessions of that browser alone, and the one that the member has beside it goes on, locked.
+    home.is_signed_out();
+    home.sign_in_on(&device);
+    assert_eq!(home.is_seen(), Ok(true));
+    assert_eq!(home.minutes(), None);
+    home.wizard.has_partitions(home.ella.member, false);
+    assert!(home.core().access.tokens().stopped().is_some());
+    assert_eq!(home.unlock(PASSPHRASE, HOUR), Ok(Some(HOUR)));
 }
 
 /// AC1, and the passphrase of another adult (D77): each pairs for themselves alone.

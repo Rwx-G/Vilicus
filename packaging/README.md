@@ -354,7 +354,7 @@ sudo vilicus killswitch
 ```
 
 It asks nothing and works at once. No assistant and no plugin may do anything from then on, their processes are stopped, and what
-every member unlocked is locked. Members can sign in and unlock as before. Every adult is told.
+every member unlocked is locked. Members can sign in, unlock and pair a browser as before. Every adult is told.
 
 - **An adult has them act again**, in Vilicus, with their passkey. Neither root nor the administrator can: whoever stops them by
   mistake asks an adult. What they were doing is not taken up again.

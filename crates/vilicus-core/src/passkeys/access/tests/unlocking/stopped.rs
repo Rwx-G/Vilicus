@@ -4,7 +4,7 @@ use super::*;
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 
 impl Home {
-    fn triggers(&self) -> Triggered {
+    pub(super) fn triggers(&self) -> Triggered {
         let by = TriggeredBy::Member(self.ella.member);
         let core = self.core();
         core.wait(core.access.trigger_kill_switch(by))

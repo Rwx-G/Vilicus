@@ -362,7 +362,8 @@ class Shell extends Component {
   };
 
   private readonly hearStopped = async (told: Told): Promise<void> => {
-    const isAtButton = this.shadowRoot?.activeElement?.localName === "vilicus-stop-everything";
+    const button = this.renderRoot.querySelector("vilicus-stop-everything");
+    const isAtButton = button !== null && this.shadowRoot?.activeElement === button;
     this.told = told;
     if (told.isStopped && isAtButton) {
       // What had the focus gives place to the notice.

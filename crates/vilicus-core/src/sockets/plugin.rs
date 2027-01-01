@@ -96,10 +96,11 @@ impl<T: Tools> PluginCalls<T> {
     /// It needs no token, and is of no task: what is stored goes with all that the process was given, and what is read
     /// marks each of its tasks.
     async fn state(&self, asked: StateRequest) -> Result<StateReply, ClientError> {
-        let stores = matches!(asked, StateRequest::Put { .. });
+        // What is not there any more tells something too, at the next start, and has no mark.
+        let changes = matches!(asked, StateRequest::Put { .. } | StateRequest::Delete(_));
         let done = match self.instance.owned_plugin() {
             Some(plugin)
-                if stores && plugin.owner.is_none() && self.is_personal.load(Ordering::SeqCst) =>
+                if changes && plugin.owner.is_none() && self.is_personal.load(Ordering::SeqCst) =>
             {
                 Err(StateRefused::Personal)
             }

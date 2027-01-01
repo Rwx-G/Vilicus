@@ -389,6 +389,8 @@ fn a_household_plugin_stores_nothing_once_it_acted_in_the_partition_of_a_member(
     serve(&core, plugin(), &tools);
     let (mut client, _) = connect(&core, &tools);
     assert_eq!(state(&mut client, put("a")), Ok(StateReply::Stored));
+    let free = StateRequest::Delete(StateName::parse("b").expect("a name"));
+    assert_eq!(state(&mut client, free), Ok(StateReply::Deleted));
     drop(client);
     let (mut client, token) = connect(&core, &tools);
     call(&mut client, Some(&token), "echo");
@@ -397,7 +399,9 @@ fn a_household_plugin_stores_nothing_once_it_acted_in_the_partition_of_a_member(
     let entry = &core.writer.wait_for(1)[0];
     let code = ErrorCode::from_static("state.personal");
     assert_eq!(entry.outcome, AuditOutcome::Refused(code));
-    // It may read and delete, and goes on so in its next task.
+    let delete = || StateRequest::Delete(StateName::parse("a").expect("a name"));
+    assert_eq!(state(&mut client, delete()), personal);
+    // It may read, and goes on so in its next task.
     state(&mut client, get()).expect("found");
     drop(client);
     let (mut client, _) = connect_for(&core, &tools, shared(77, 2));

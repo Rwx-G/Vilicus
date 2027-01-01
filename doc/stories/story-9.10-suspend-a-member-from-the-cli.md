@@ -67,6 +67,7 @@ So that a compromised account or a departing adult loses every access immediatel
 | `vilicus-core`, `alert/queue`, `push` | `active_adults`, the adults who are not suspended, beside `adults`, who are told |
 | `vilicus-core`, `sockets/admin` | `AdminRequest::Members` and `AdminRequest::SuspendMember`, with an entry that says whom it is about |
 | `vilicus-core`, `unlock`, `household` | The host has a request in flight of its own beside the browsers, for this command and for `vilicus unlock`; windows are begun one after the other |
+| `vilicus-core`, `tokens` | `Tokens::suspend` once the suspension is stored. `suspended_are` says at each start what `core.db` has, as it is read for the first time; before that no token is issued at all (`NotIssued::NotKnown`) |
 | `vilicus`, `cli/member_suspend` | What the operator is asked and told |
 
 **The order.** The passphrase is looked at first, and changes nothing. Then one job of the writer of `core.db` reads again who may,
@@ -93,7 +94,6 @@ stores it.
 | 9.6 | An addition or a veto delay that a member began stays when they are suspended, and they count for no vote after. Who votes is `active_adults` |
 | 9.9 | A passkey is refused already. A changed passphrase and a new destination have to ask |
 | 9.11 | It removes the row. `queue::active_adults` says who may ask, approve or veto. What the command, the README of the package and R248 say of the way back changes then |
-| 10.2 | `Tokens::suspend` beside `end_sessions_of` in the job of `store_suspension`, given back with `resume` if the commit fails, and at each start of the Core for each of `suspended_members()` before an instance starts, with a test of a restart. Whichever of the two stories is merged second connects them |
 | 9.12, 9.13 | They ask before a token is given and as the new passkey is stored |
 
 ## Deviations
@@ -103,8 +103,7 @@ stores it.
 - **Story 9.4 AC4, "one request per member":** one for the browsers of a member and one for the host (D208), since whoever unlocks in a loop
   could keep the command out.
 - **AC1, "the passphrase of an adult":** of one who is not suspended themselves.
-- **AC2, channel bindings and capability tokens (FR-107):** neither exists yet. The stories that bring them revoke them in the job of
-  `store_suspension`.
+- **AC2, channel bindings (FR-107):** there are none yet. The story that brings them revokes them in the job of `store_suspension`.
 - **AC3, re-enroll:** the command does not exist yet (Story 9.12). The unlock from the host is that of Story 9.4, and root is told that
   the member is suspended.
 - **AC3, a login after the suspension:** the devices are gone, so it is refused as one of a browser that is not paired, before the
@@ -142,12 +141,16 @@ For the owner, each Proposed in D208:
 | F5: whose passphrase a wrong one was to be | It is in the identifiers of the refused command, after whom it was about |
 | F6: the emergency set | With the owner (Open points, 3) |
 
+After the review: a wrong passphrase that is typed for this command counts with those of `vilicus unlock`, and the adults are told of
+several in a row (`guesses_by_a_suspension_are_told`).
+
 ## Result
 
 | Criterion | Test |
 |---|---|
 | AC1: the passphrase of another adult, or their own, and a failure is audited | `an_adult_suspends_another_with_their_passphrase_alone`, `another_adult_with_keys_of_their_own_suspends_the_first_member`, `everything_ends_at_once_and_the_keys_stay`, `a_wrapper_that_does_not_open_the_household_suspends_nobody`, `who_may_suspend_whom_is_what_core_db_says_then`, `nobody_is_suspended_without_a_record`; at the terminal `a_member_is_suspended_with_another_adult`, `the_last_adult_reads_that_nobody_could_lift_it`, `nobody_is_suspended_who_was_not_chosen`, `a_refusal_and_a_late_entry_say_what_became_of_it` |
 | AC2: sessions, devices, window and keys end at once; what is theirs stays | `everything_ends_at_once_and_the_keys_stay`, `an_unlocked_member_is_locked_when_the_command_answers`, `an_unlock_under_way_opens_nothing`, `no_window_is_stored_for_a_suspended_member`, `a_suspended_member_loses_their_devices_and_nothing_else` |
+| AC2: capability tokens (Story 10.2, AC6) | `nothing_acts_for_a_suspended_member`, `no_token_is_issued_before_it_is_known_who_is_suspended` |
 | AC2: a clock jump | `a_suspended_member_acknowledges_nothing` |
 | AC3: refused and audited after it | `a_suspended_member_comes_in_nowhere`, `a_suspended_member_is_not_unlocked_at_the_host`; re-enroll: open (Deviations) |
 | AC4: every adult is told, the member too | `everything_ends_at_once_and_the_keys_stay` for the alert, `a_suspended_adult_is_told_and_counts_for_nothing_else` for the pushes |

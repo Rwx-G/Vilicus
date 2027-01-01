@@ -387,6 +387,17 @@ pub fn run_with_setup<F: Future<Output = ()>>(
     run_with_gateway(handlers, paths, audit, cgroups, false, work)
 }
 
+/// What root does at the host of the Core that [`run_with`] runs over `paths` as `execution`. It needs no runtime
+/// directory, without which [`run_with_setup`] has no socket and begins no work.
+#[cfg(feature = "testing")]
+pub fn root_at(execution: &Arc<Execution>, paths: &CorePaths) -> crate::testing::Host {
+    let names = setup_of(execution, paths, &Settings::default());
+    names.access.household().is_of(execution, &paths.data);
+    let (core_db, trail) = (execution.core_db_opening(), execution.trail().clone());
+    let service = AdminService::new(core_db, trail, names.clone());
+    crate::testing::Host::new(service, names.access, crate::testing::PushServer::default())
+}
+
 #[cfg(feature = "testing")]
 fn run_with_gateway<F: Future<Output = ()>>(
     handlers: Handlers,

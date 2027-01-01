@@ -588,3 +588,97 @@ fn a_delivery_is_dead_lettered_without_an_attempt() {
     ));
     assert_eq!(writer.dead_letters().expect("read").len(), 2);
 }
+
+/// Leaves the event `event` in the dead letters of `meals.react` as `letter`, failed at `millis`.
+fn leave_a_dead_letter(writer: &Handle<Write>, event_id: Id, letter: Id, millis: i64) {
+    let source = Source::Member(id(1));
+    let call = CallKey {
+        principal: Principal::Member,
+        source: &source,
+        call_id: event_id.into(),
+    };
+    in_transaction(writer, || {
+        writer
+            .append_event(&event(call, event_id, at(0)))
+            .expect("event");
+    });
+    writer
+        .dead_letter_delivery(event_id, "meals.react", at(millis), letter)
+        .expect("dead-lettered");
+    writer
+        .close_outbox_row(event_id, OutboxState::Delivered, at(millis))
+        .expect("closed");
+}
+
+/// Story 11.5: a dead letter is replayed once, with its delivery, and nothing is recorded that rolls back.
+#[test]
+fn a_dead_letter_is_replayed_once() {
+    let writer = new_writer("outbox-replayed");
+    leave_a_dead_letter(&writer, id(60), id(90), 2);
+    leave_a_dead_letter(&writer, id(61), id(91), 1);
+    assert!(matches!(
+        writer.record_replayed(id(90), at(3)),
+        Err(Error::NoTransaction)
+    ));
+    in_transaction(&writer, || {
+        assert!(matches!(
+            writer.record_replayed(id(92), at(3)),
+            Err(Error::OutboxRowNotFound)
+        ));
+    });
+    let state = || {
+        let delivery = writer.delivery(id(60), "meals.react").expect("read");
+        let letter = writer.dead_letter(id(90)).expect("read").expect("there");
+        (delivery.expect("there").state, letter.replayed_at)
+    };
+    writer.execute_batch("BEGIN IMMEDIATE").expect("begin");
+    writer.record_replayed(id(90), at(3)).expect("replayed");
+    writer.execute_batch("ROLLBACK").expect("rolled back");
+    assert_eq!(state(), (DeliveryState::DeadLetter, None));
+    let (oldest, count) = writer.waiting_dead_letters(1).expect("read");
+    assert_eq!((oldest[0].id, oldest.len(), count), (id(91), 1, 2));
+
+    in_transaction(&writer, || {
+        writer.record_replayed(id(90), at(3)).expect("replayed");
+    });
+    assert_eq!(state(), (DeliveryState::Delivered, Some(at(3))));
+    in_transaction(&writer, || {
+        assert!(matches!(
+            writer.record_replayed(id(90), at(4)),
+            Err(Error::OutboxRowNotPending)
+        ));
+    });
+    assert_eq!(state(), (DeliveryState::Delivered, Some(at(3))));
+    let (waiting, count) = writer.waiting_dead_letters(9).expect("read");
+    assert_eq!((waiting.len(), waiting[0].id, count), (1, id(91), 1));
+    assert_eq!(writer.dead_letters().expect("read").len(), 2);
+    assert_eq!(writer.dead_letter(id(92)).expect("read"), None);
+    assert_eq!(writer.outbox_event(id(60)).expect("read").id, id(60));
+    assert!(matches!(
+        writer.outbox_event(id(62)),
+        Err(Error::OutboxRowNotFound)
+    ));
+}
+
+/// Story 11.5: the retention keeps an event until each of its dead letters is replayed, and then takes them with it.
+#[test]
+fn the_retention_takes_a_replayed_dead_letter_with_its_event() {
+    let writer = new_writer("outbox-replayed-purge");
+    leave_a_dead_letter(&writer, id(60), id(90), 1);
+    writer
+        .dead_letter_delivery(id(60), "tasks.react", at(1), id(91))
+        .expect("another consumer");
+    let replay = |letter| {
+        in_transaction(&writer, || {
+            writer.record_replayed(letter, at(2)).expect("replayed");
+        });
+    };
+    replay(id(90));
+    assert_eq!(writer.purge_outbox(at(9)).expect("purged").deleted, 0);
+    replay(id(91));
+    assert_eq!(writer.purge_outbox(at(0)).expect("purged").deleted, 0);
+    // The event, its two deliveries and its two dead letters.
+    assert_eq!(writer.purge_outbox(at(9)).expect("purged").deleted, 5);
+    assert!(writer.dead_letters().expect("read").is_empty());
+    assert!(writer.outbox_events().expect("read").is_empty());
+}

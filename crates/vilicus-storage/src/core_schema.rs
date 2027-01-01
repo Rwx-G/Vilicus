@@ -28,7 +28,7 @@
 //! - `_deliveries`, where the delivery of each event of the file to each of its consumers stands:
 //!   the failed attempts, and whether it was delivered or moved to the dead letters (AD-29);
 //! - `_consumed`, the event ids a consumer recorded in the transaction of its effect (AD-10);
-//! - `_dead_letter`, the events a consumer kept failing (AD-29);
+//! - `_dead_letter`, the events a consumer kept failing (AD-29), and when one was replayed (D205);
 //! - `_record_keys`, the wrapped record key of each record that has one (`doc/architecture.md`
 //!   section 5.1): a Core table that module SQL can neither read nor copy, and that no journal
 //!   image holds, so destroying a key row shreds the record (D132).
@@ -122,13 +122,14 @@ pub(crate) const CORE_MIGRATIONS: &[FrozenMigration<'static>] = &[FrozenMigratio
         event_id BLOB NOT NULL,
         consumer TEXT NOT NULL,
         attempts INTEGER NOT NULL,
-        failed_at INTEGER NOT NULL
+        failed_at INTEGER NOT NULL,
+        replayed_at INTEGER
     ) STRICT, WITHOUT ROWID;
     CREATE TABLE _record_keys (
         record_id BLOB NOT NULL PRIMARY KEY,
         wrapped_key BLOB NOT NULL
     ) STRICT, WITHOUT ROWID;",
-    sha256: sha256_hex("725cc317db2d5c551461e7c761a4ff9a1f902b7aa6a0e8cdcbf2011dc449bca6"),
+    sha256: sha256_hex("b2992a1288c2b9a8d243d9b1c2835928623c377b0c8f4cb6d195d03aa3d90d7e"),
 }];
 
 /// The Core track's migrations with their frozen hashes, which the Core checks against the

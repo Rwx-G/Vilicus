@@ -86,7 +86,9 @@ pub use call::{
     Authority, Call, CallOutcome, CallResult, Consumed, EarlierCall, EventDelivery, Invocation,
     MAX_WRITE_INPUTS, RecordChange, RequestedEffect, Stamper, run_call,
 };
-pub(crate) use call::{EntryOf, call_member, leave_refusal, read_record, run_call_reading};
+pub(crate) use call::{
+    EntryOf, call_member, leave_refusal, read_record, record_replayed, run_call_reading,
+};
 pub use effect::{
     ReportTo, UnknownEffect, effects_to_perform, record_effect_outcome, retry_failed_effect,
 };

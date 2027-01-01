@@ -6,22 +6,23 @@
 //! once, whatever the writer did of it.
 //! Story 6.3, AC1: a write is answered while the writer records nothing, and its entry, which waits in the spool,
 //! outlives the Core.
+//! Story 11.5: root has the reference module take an event that it kept failing, once it is mended.
 
 use std::io::{BufRead, BufReader, Lines, Read};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditCompared, AuditEntry, AuditHash, AuditMessage, AuditOutcome,
-    AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
+    AUDIT_HASH_LEN, AuditCompared, AuditEntry, AuditHash, AuditIdentifiers, AuditMessage,
+    AuditOutcome, AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
-use vilicus_types::Id;
+use vilicus_types::{ErrorCode, Id};
 
 const SIGABRT: i32 = 6;
 
@@ -261,6 +262,21 @@ impl Core {
         }
     }
 
+    /// Kills the Core after `limit`, unless what this gives is dropped before: a line that does not come then fails the
+    /// test.
+    fn ends_within(&self, limit: Duration) -> mpsc::Sender<()> {
+        let (done, is_done) = mpsc::channel();
+        let process = self.process.id().to_string();
+        std::thread::spawn(move || {
+            if is_done.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = Command::new("sh")
+                    .args(["-c", &format!("kill -KILL {process}")])
+                    .status();
+            }
+        });
+        done
+    }
+
     fn line(&mut self) -> String {
         self.lines.next().expect("a line").expect("UTF-8")
     }
@@ -492,4 +508,50 @@ fn a_core_without_its_storage_library_never_reports_ready() {
     let told = systemd.recv(&mut [0; 64]);
     assert!(told.is_err(), "systemd was told something");
     let _ = std::fs::remove_file(&path);
+}
+
+/// Story 11.5, AC1, AC2, AC4: the event is a dead letter after its last attempt, and stays one while its consumer fails.
+/// The later event goes ahead once the consumer is mended, and the replay then has its effect once. Each replay has its
+/// entry, with the id.
+#[test]
+fn an_event_that_the_reference_module_kept_failing_is_replayed_once() {
+    let directory = scratch("-replay");
+    let socket = directory.join("append.sock");
+    let writer = Writer::new(&socket);
+    let mut core = Core::spawn("--replay", directory, Some(&socket));
+    let _ended = core.ends_within(Duration::from_secs(120));
+    let mut line = || {
+        let is_of_a_call = |line: &String| line == "answered";
+        std::iter::repeat_with(|| core.line())
+            .find(|line| !is_of_a_call(line))
+            .expect("a line")
+    };
+    assert_eq!(line(), "waiting: 1, tallies: 0");
+    let id = line();
+    let id = Id::parse(id.strip_prefix("id: ").expect("the id")).expect("an id");
+    assert_eq!(line(), "replay: admin.replay_failed");
+    assert_eq!(line(), "the later one: 1");
+    assert_eq!(line(), "replay: done");
+    assert_eq!(line(), "replay: admin.already_replayed");
+    assert_eq!(line(), "waiting: 0, tallies: 2");
+    core.terminate();
+    let status = core.process.wait().expect("ended");
+    assert_eq!(status.code(), Some(0), "{}", core.messages());
+    let code = |code| ErrorCode::parse(code).expect("a code");
+    assert_eq!(
+        writer.outcomes("events.replay"),
+        [
+            AuditOutcome::Failed(code("admin.replay_failed")),
+            AuditOutcome::Done,
+            AuditOutcome::Refused(code("admin.already_replayed")),
+        ]
+    );
+    let of_the_letter = AuditIdentifiers::new(vec![id]).expect("one");
+    let entries = &writer.0.0.lock().expect("held").entries;
+    let replays = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "events.replay");
+    for entry in replays {
+        assert_eq!(entry.identifiers, of_the_letter);
+    }
 }

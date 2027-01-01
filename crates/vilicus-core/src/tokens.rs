@@ -36,7 +36,8 @@ use vilicus_crypto::{os_random, sha256};
 use vilicus_proto::capability_token::{CAPABILITY_TOKEN_LEN, CapabilityToken};
 use vilicus_types::{
     ActionName, CAPABILITY_TOKEN_DEFAULT_BUDGET, CAPABILITY_TOKEN_LIFETIME, ClientError,
-    ClientFacingError, ErrorCode, Id, MessageKey, ModuleName, RetryClass, SHA256_LEN, Taint,
+    ClientFacingError, EffectiveTaint, ErrorCode, Id, MessageKey, ModuleName, RetryClass,
+    SHA256_LEN, Taint,
 };
 
 use crate::audit::{RefusedCall, Trail};
@@ -127,11 +128,119 @@ impl Scope {
     }
 }
 
-/// What a task has read so far.
-#[derive(Clone, Debug)]
-struct HasRead {
-    taint: Taint,
-    consumed: Consumed,
+/// What a task or a process was given so far. It only ever grows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HasRead {
+    /// Whether anything of it taints an AI session, whoever it is for (D70).
+    pub(crate) taint: Taint,
+    /// The data types of all of it, and its most restrictive taint as the member saw it.
+    pub(crate) consumed: Consumed,
+    /// The authors of the `trusted` records in it. A record of theirs is that of another member for everybody else, and a
+    /// process may serve several.
+    pub(crate) written_by: Vec<Id>,
+    /// Those of them whose free text is in it.
+    pub(crate) texts_by: Vec<Id>,
+    /// The members whose own partition any of it is from.
+    pub(crate) own_of: Vec<Id>,
+    /// Whether free text from the own partition of a member is in it, whoever wrote that (D104).
+    pub(crate) has_personal_text: bool,
+}
+
+impl HasRead {
+    /// Of one that was given nothing.
+    pub(crate) const NOTHING: Self = Self {
+        taint: Taint::Trusted,
+        consumed: Consumed::NOTHING,
+        written_by: Vec::new(),
+        texts_by: Vec::new(),
+        own_of: Vec::new(),
+        has_personal_text: false,
+    };
+
+    fn join(&mut self, other: &Self) {
+        if other.taint == Taint::External {
+            self.taint = Taint::External;
+        }
+        self.consumed.taint = self.consumed.taint.max(other.consumed.taint);
+        join_each(&mut self.consumed.data_types, &other.consumed.data_types);
+        join_each(&mut self.written_by, &other.written_by);
+        join_each(&mut self.texts_by, &other.texts_by);
+        join_each(&mut self.own_of, &other.own_of);
+        self.has_personal_text |= other.has_personal_text;
+    }
+
+    /// The same as a task for `member` has it: what another member wrote taints it as if it had read that itself.
+    fn seen_by(mut self, member: Id) -> Self {
+        let is_of_another = |authors: &[Id]| authors.iter().any(|author| *author != member);
+        if is_of_another(&self.written_by) {
+            self.consumed.taint = self.consumed.taint.max(EffectiveTaint::Member);
+        }
+        if is_of_another(&self.texts_by) {
+            self.taint = Taint::External;
+        }
+        self
+    }
+
+    /// Whether any of it is from the own partition of another member than `member`.
+    pub(crate) fn is_of_another(&self, member: Id) -> bool {
+        self.own_of.iter().any(|one| *one != member)
+    }
+}
+
+fn join_each<T: Copy + PartialEq>(all: &mut Vec<T>, more: &[T]) {
+    for one in more {
+        if !all.contains(one) {
+            all.push(*one);
+        }
+    }
+}
+
+/// What the process of an instance was given since it was started, by any of its tasks. Nobody knows what of it the
+/// process goes on with, so all of it counts for each of its tasks, those that run beside the one that read it included
+/// (D219). Each clone is that of the same process.
+#[derive(Clone, Default)]
+pub(crate) struct Process(Arc<Mutex<Given>>);
+
+struct Given {
+    all: HasRead,
+    /// The record of each task that began in it.
+    tasks: Vec<Weak<Mutex<HasRead>>>,
+}
+
+impl Default for Given {
+    fn default() -> Self {
+        Self {
+            all: HasRead::NOTHING,
+            tasks: Vec::new(),
+        }
+    }
+}
+
+impl Process {
+    /// Notes `more`, and what `task` was given before, for the process and for each of its tasks. What a task is marked
+    /// with stays with it when the process is gone.
+    fn is_given(&self, task: &Arc<Mutex<HasRead>>, more: &HasRead) {
+        let mut given = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        given.all.join(more);
+        let before = locked(task).clone();
+        given.all.join(&before);
+        let Given { all, tasks } = &mut *given;
+        let is_it = |one: &Weak<_>| std::ptr::eq(one.as_ptr(), Arc::as_ptr(task));
+        if !tasks.iter().any(is_it) {
+            tasks.push(Arc::downgrade(task));
+        }
+        tasks.retain(|one| match one.upgrade() {
+            Some(one) => {
+                locked(&one).join(all);
+                true
+            }
+            None => false,
+        });
+    }
+}
+
+fn locked(read: &Mutex<HasRead>) -> MutexGuard<'_, HasRead> {
+    read.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 struct Task {
@@ -139,8 +248,10 @@ struct Task {
     scope: Scope,
     /// How often the tokens of its member had been revoked together as it began.
     began: u64,
-    /// That of each session of this task.
+    /// That of each session of this task, in whatever instance.
     read: Arc<Mutex<HasRead>>,
+    /// The process it runs in.
+    process: Process,
 }
 
 /// One task of an instance, from its first token to its last (`doc/architecture.md` section 9.3). A token that takes the
@@ -165,34 +276,23 @@ impl Session {
         &self.0.scope
     }
 
-    fn read(&self) -> MutexGuard<'_, HasRead> {
-        self.0.read.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The taint of all it read.
+    /// The taint of all it was given, and of all that its process was.
     pub fn taint(&self) -> Taint {
-        self.read().taint
+        let read = locked(&self.0.read).clone();
+        read.seen_by(self.scope().member()).taint
     }
 
-    /// What it read, with its taint, as a call that it makes now has them.
-    pub(crate) fn consumed(&self) -> (Taint, Consumed) {
-        let read = self.read();
-        (read.taint, read.consumed.clone())
+    /// What it was given until now, as a call that it makes now has it. What it was given in another instance is from here
+    /// on with the process of this one.
+    pub(crate) fn has_read(&self) -> HasRead {
+        self.0.process.is_given(&self.0.read, &HasRead::NOTHING);
+        let read = locked(&self.0.read).clone();
+        read.seen_by(self.scope().member())
     }
 
-    /// Notes that it is given something of `consumed`, which taints it as `taint` says. It is said before the task has it,
-    /// and nothing takes it back.
-    pub fn is_given(&self, taint: Taint, consumed: &Consumed) {
-        let mut read = self.read();
-        if taint == Taint::External {
-            read.taint = taint;
-        }
-        read.consumed.taint = read.consumed.taint.max(consumed.taint);
-        for data_type in &consumed.data_types {
-            if !read.consumed.data_types.contains(data_type) {
-                read.consumed.data_types.push(*data_type);
-            }
-        }
+    /// Notes that it is given `what`. It is said before the task has it, and nothing takes it back.
+    pub(crate) fn is_given(&self, what: &HasRead) {
+        self.0.process.is_given(&self.0.read, what);
     }
 }
 
@@ -420,8 +520,9 @@ struct Table {
     issued: HashMap<Handle, Issued>,
     /// The members who get none. Nobody gets one before `core.db` said who they are.
     suspended: Option<HashSet<Id>>,
-    /// What each task of an instance has read, for as long as the Core runs: a task that begins again has read it still.
-    read: HashMap<(PeerUnit, Id), Arc<Mutex<HasRead>>>,
+    /// What each task has read, for as long as the Core runs: one that begins again, in whatever instance, has read it
+    /// still.
+    read: HashMap<Id, Arc<Mutex<HasRead>>>,
     /// How often the tokens of each member were revoked together.
     revocations: HashMap<Id, u64>,
     /// The entries that the refusals of each instance may still have, and when it last was refused.
@@ -429,21 +530,12 @@ struct Table {
 }
 
 impl Table {
-    /// What the task `task` of `unit` has read. Of a task that is over and read nothing there is nothing to keep.
-    fn read_by(&mut self, unit: &PeerUnit, task: Id) -> Arc<Mutex<HasRead>> {
-        self.read.retain(|_, read| {
-            let is_held = Arc::strong_count(read) > 1;
-            let read = read.lock().unwrap_or_else(PoisonError::into_inner);
-            is_held || read.taint != Taint::Trusted || read.consumed != Consumed::NOTHING
-        });
-        let read = self.read.entry((unit.clone(), task));
-        let none = || {
-            Arc::new(Mutex::new(HasRead {
-                taint: Taint::Trusted,
-                consumed: Consumed::NOTHING,
-            }))
-        };
-        Arc::clone(read.or_insert_with(none))
+    /// What the task `task` has read. Of a task that is over and read nothing there is nothing to keep.
+    fn read_by(&mut self, task: Id) -> Arc<Mutex<HasRead>> {
+        self.read
+            .retain(|_, read| Arc::strong_count(read) > 1 || *locked(read) != HasRead::NOTHING);
+        let read = self.read.entry(task);
+        Arc::clone(read.or_insert_with(|| Arc::new(Mutex::new(HasRead::NOTHING))))
     }
 
     /// Takes away the tokens that `is_revoked` names, and says how many.
@@ -548,11 +640,12 @@ impl Tokens {
     }
 
     /// Lets the Core issue tokens to `instance` over `connection`, which was just verified, and revokes them all as it
-    /// ends. The receiver has what is to be sent there.
+    /// ends. `process` is the one at the other end. The receiver has what is to be sent there.
     pub(crate) fn hold(
         &self,
         instance: &Arc<Instance>,
         connection: &Arc<Connection>,
+        process: &Process,
     ) -> (Held, mpsc::Receiver<CapabilityToken>) {
         let (outbox, to_give) = mpsc::channel(TO_GIVE);
         let ending = Arc::downgrade(connection);
@@ -565,6 +658,7 @@ impl Tokens {
             tokens: self.clone(),
             instance: Arc::clone(instance),
             connection: Arc::downgrade(connection),
+            process: process.clone(),
             outbox,
         };
         (held, to_give)
@@ -704,6 +798,7 @@ pub struct Held {
     tokens: Tokens,
     instance: Arc<Instance>,
     connection: Weak<Connection>,
+    process: Process,
     outbox: mpsc::Sender<CapabilityToken>,
 }
 
@@ -714,7 +809,8 @@ impl Held {
     }
 
     /// Begins a task for `grant`, whose tokens are [issued](Self::issue_for) one after the other. One that began before
-    /// under the same id goes on with what it read: its taint is not washed off by beginning anew.
+    /// under the same id, here or in another instance, goes on with what it read: its taint is not washed off by beginning
+    /// anew. It has read all that this process was given too, and this process what the task was.
     pub fn begin(&self, grant: Grant) -> Result<Session, NotIssued> {
         let process = self.instance.process();
         if let Some(process) = process {
@@ -729,14 +825,18 @@ impl Held {
             return Err(NotIssued::NoTools);
         }
         let provider = process.map(|process| process.provider.clone());
-        let mut table = self.tokens.table();
-        let revocations = table.revocations.get(&grant.member).copied();
-        let read = table.read_by(self.instance.unit(), grant.task);
+        let (revocations, read) = {
+            let mut table = self.tokens.table();
+            let revocations = table.revocations.get(&grant.member).copied();
+            (revocations, table.read_by(grant.task))
+        };
+        self.process.is_given(&read, &HasRead::NOTHING);
         Ok(Session(Arc::new(Task {
             instance: Arc::clone(&self.instance),
             scope: Scope { grant, provider },
             began: revocations.unwrap_or_default(),
             read,
+            process: self.process.clone(),
         })))
     }
 

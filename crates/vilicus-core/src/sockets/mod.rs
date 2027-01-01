@@ -81,7 +81,7 @@ use crate::audit::Trail;
 use crate::execution::Progress;
 use crate::instances::Instance;
 use crate::log;
-use crate::tokens::Tokens;
+use crate::tokens::{Process, Tokens};
 
 use connection::{Greeted, Protocol};
 use directory::Directory;
@@ -328,6 +328,7 @@ impl Sockets {
                 instance,
                 tools,
                 tokens,
+                process: Process::default(),
             };
             return self.listen_unit(unit, cgroups, mcp);
         }
@@ -335,6 +336,7 @@ impl Sockets {
             instance,
             tools,
             tokens,
+            process: Process::default(),
         };
         self.listen_peer(unit, cgroups, Arc::new(calls))
     }

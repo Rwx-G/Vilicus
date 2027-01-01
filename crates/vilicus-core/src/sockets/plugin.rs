@@ -14,13 +14,14 @@ use super::connection::{Connection, NotServed, Service};
 use super::mcp::Tools;
 use crate::instances::Instance;
 use crate::pipeline::InvalidCall;
-use crate::tokens::{Ask, Tokens};
+use crate::tokens::{Ask, Process, Tokens};
 
 /// The service of one plugin.
 pub(super) struct PluginCalls<T> {
     pub(super) instance: Arc<Instance>,
     pub(super) tools: Arc<T>,
     pub(super) tokens: Tokens,
+    pub(super) process: Process,
 }
 
 impl<T: Tools> Service for PluginCalls<T> {
@@ -31,7 +32,7 @@ impl<T: Tools> Service for PluginCalls<T> {
     const KIND: SocketKind = SocketKind::Control;
 
     fn connected(&self, connection: &Arc<Connection>) -> Option<mpsc::Receiver<CapabilityToken>> {
-        let (held, to_give) = self.tokens.hold(&self.instance, connection);
+        let (held, to_give) = self.tokens.hold(&self.instance, connection, &self.process);
         self.tools.connected(held);
         Some(to_give)
     }

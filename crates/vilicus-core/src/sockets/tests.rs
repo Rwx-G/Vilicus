@@ -199,7 +199,7 @@ fn runtime_of(workers: usize) -> Runtime {
 
 /// The Core's sockets with one unit, whose processes are those of `procs`.
 pub(crate) struct Core {
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
     pub(crate) directory: PathBuf,
     /// Where systemd makes the directories of the units.
     pub(crate) peers: PathBuf,

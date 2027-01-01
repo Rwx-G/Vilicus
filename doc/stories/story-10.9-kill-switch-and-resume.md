@@ -65,7 +65,9 @@ So that I can stop every assistant and plugin activity at once when something lo
 ## What was built
 
 - The kill switch is state of the tokens (`crates/vilicus-core/src/tokens.rs`): one lock bars new tokens and instances and ends those there are. `passkeys/access/kill_switch.rs` has the order, what is stored and the resume, and `core.db` a table for it. The instances hear of it and are cut off and stopped (`instances.rs`).
-- Three routes of the client API, `vilicus killswitch` on the administration socket, and two alerts to every adult. In the client, a button with one question on the first page of every member and of the instance admin (`web/src/stop-everything.ts`), and a notice on every page while it holds, from which an adult resumes (`web/src/kill-switch.ts`).
+- Three routes of the client API, `vilicus killswitch` on the administration socket, and two alerts to every adult. In the client, a button with one question at the top of the first page of every member and of the instance admin (`web/src/stop-everything.ts`), and a notice above the page of whoever is signed in while it holds, from which an adult resumes (`web/src/kill-switch.ts`).
+- The request waits for nothing else: the browser sends it past the turn of its tabs (`atOnce` in `web/src/device.ts`), and the Gateway has places for it alone (`STOPS_AT_ONCE`).
+- A call that waited for its turn asks for its task again on the thread of the file (`pipeline.rs`), so nothing is written for a task that is over, also when its member unlocked again.
 - `Tokens::goes_on` says whether a task is still there, for the requests that wait (Story 10.6).
 
 ## What is not there yet
@@ -74,4 +76,6 @@ So that I can stop every assistant and plugin activity at once when something lo
 - **Detectors** (AC6): the first one comes with Story 10.8, and its test with it.
 - **Every plugin is stopped**, since no manifest says which has a network effect (R277). None is exempt: the plugin that mails home alerts does not exist.
 - **`vilicus status`** does not say that the kill switch holds. The pages and the alert do.
+- **An instance with egress** does not exist. The story that gives it rules at the proxy takes them away as it is cut off (Story 10.11).
+- **In the client**: the pages that finish something (a new destination, another recovery code) have no change stream, so the notice is there from when they open or not at all; a session that waits for a passkey is not told that everything is stopped already; when the connection goes while the page looks again, "not available" takes the place of the open question and of the command; before there is an adult, the administrator is told that an adult resumes, as if there were one.
 - **The reference host** (AC3): the time was taken in the build container. Story 14.1 takes it there.

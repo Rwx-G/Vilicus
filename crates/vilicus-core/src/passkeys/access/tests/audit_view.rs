@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use tokio::time::timeout;
 use vilicus_proto::audit::{AuditDestination, AuditEntry, AuditIdentifiers, ParametersHash};
 use vilicus_proto::client::{
     AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, LockScope, SinkTaking,
@@ -394,6 +395,43 @@ fn a_logout_meanwhile_ends_a_reading() {
     core.writer.wait_readings(1);
     core.logout(&log.home.admin);
     core.writer.read_so(Reads::Well);
+    let answer = core.runtime.block_on(reading).expect("ran");
+    assert_eq!(answer.err(), Some(ApiError::SessionEnded));
+}
+
+/// The same when it ended while `core.db` was asked, which is the last thing the Core waits for.
+#[test]
+fn a_logout_at_the_end_ends_a_reading() {
+    let log = Log::new("audit-view-logout-late");
+    let core = &log.home.core;
+    core.writer.read_so(Reads::Slow);
+    let by = core.admitted(&log.home.admin).expect("lasts");
+    let (access, reader) = (core.access.clone(), log.reader.clone());
+    let mut reading = core
+        .runtime
+        .spawn(async move { reader.view(&access, &by, None).await });
+    core.writer.wait_readings(1);
+    // `core.db` answers nobody until it is told to.
+    let (answers, waits) = std::sync::mpsc::channel::<()>();
+    let (begins, has_begun) = std::sync::mpsc::channel();
+    let core_db = Arc::clone(&core.core_db);
+    let held = core.runtime.spawn(async move {
+        let core_db = core_db.get().expect("open");
+        let held = core_db.transaction(move |_, _| {
+            begins.send(()).ok();
+            waits.recv().ok();
+            Ok(())
+        });
+        held.await.is_ok()
+    });
+    has_begun.recv().expect("begun");
+    core.writer.read_so(Reads::Well);
+    // Time to get there. On a host that is too slow for it, the session is over earlier, and the answer is the same.
+    let early = core.wait(async { timeout(Duration::from_millis(300), &mut reading).await });
+    assert!(early.is_err(), "it waits for core.db");
+    core.logout(&log.home.admin);
+    answers.send(()).expect("held");
+    assert!(core.runtime.block_on(held).expect("ran"));
     let answer = core.runtime.block_on(reading).expect("ran");
     assert_eq!(answer.err(), Some(ApiError::SessionEnded));
 }

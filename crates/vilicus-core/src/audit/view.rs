@@ -179,8 +179,8 @@ impl Reader {
         let found = timeout(self.0.times.most, self.find(member, from)).await;
         let found = found.map_err(|_| self.unread(&"it took too long"))??;
         // They may have logged out or locked meanwhile, here or in another browser.
-        access.lasting(by)?;
         let known = may_read(access, member).await?;
+        access.lasting(by)?;
         let before = found.next.map(|next| self.give(member, next)).transpose()?;
         Ok(AuditView {
             entries: found

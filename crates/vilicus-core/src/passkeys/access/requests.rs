@@ -96,6 +96,7 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::AuditSink
         | SessionRequest::SetAuditSink(_)
         | SessionRequest::RemoveAuditSink(_)
+        | SessionRequest::AuditLog(_)
         | SessionRequest::AcknowledgeClock(_)
         | SessionRequest::Alerts
         | SessionRequest::MarkAlertsSeen(_) => (Need::Proof, true),
@@ -150,7 +151,8 @@ impl Of {
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
-            | SessionRequest::RemoveAuditSink(_) => Self::Account,
+            | SessionRequest::RemoveAuditSink(_)
+            | SessionRequest::AuditLog(_) => Self::Account,
         }
     }
 

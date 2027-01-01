@@ -1,6 +1,10 @@
 import type {
   Account,
   ApiError,
+  AuditedAction,
+  AuditedFor,
+  AuditedOutcome,
+  AuditView,
   Call,
   Changed,
   CheckNumber,
@@ -24,6 +28,7 @@ import type {
   PushServer,
   RecoveryStep,
   SinkStatus,
+  SinkTaking,
   SessionId,
   SessionState,
   SetupEnd,
@@ -581,6 +586,48 @@ export function isSinkStatus(value: unknown): value is SinkStatus {
     ["undefined", "string"].includes(typeof sink["taken_at"]) &&
     ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === undefined || isInForce(value["sink"]));
+}
+
+/** Each kind of whom an entry is of, of an outcome and of what a sink does, or this does not compile. */
+const AUDITED_FOR = { own: null, at_host: null, nobody: null, administrator: null } satisfies Record<AuditedFor["kind"], null>;
+const OUTCOMES = { done: null, refused: null, failed: null, unknown: null } satisfies Record<AuditedOutcome["kind"], null>;
+const TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null } satisfies Record<SinkTaking["kind"], null>;
+
+/** Whether `value` has a kind of `kinds`, with a text where the kind has one. */
+const isOfKind = (kinds: Readonly<Record<string, null>>, withText: ReadonlyArray<string>, value: unknown): boolean =>
+  hasFields(value) &&
+  typeof value["kind"] === "string" &&
+  Object.hasOwn(kinds, value["kind"]) &&
+  (!withText.includes(value["kind"]) || typeof value["value"] === "string");
+
+function isAuditedAction(value: unknown): value is AuditedAction {
+  const isServer = (server: unknown): boolean =>
+    hasFields(server) &&
+    typeof server["host"] === "string" &&
+    typeof server["port"] === "number" &&
+    isOptionalText(server["range"]);
+  return (
+    hasFields(value) &&
+    typeof value["at"] === "string" &&
+    typeof value["principal"] === "string" &&
+    typeof value["name"] === "string" &&
+    typeof value["tier"] === "string" &&
+    isOfKind(AUDITED_FOR, [], value["whose"]) &&
+    isOfKind(OUTCOMES, ["refused", "failed"], value["outcome"]) &&
+    isOptionalText(value["parameters_hash"]) &&
+    (value["server"] === undefined || isServer(value["server"]))
+  );
+}
+
+export function isAuditView(value: unknown): value is AuditView {
+  return (
+    hasFields(value) &&
+    Array.isArray(value["entries"]) &&
+    value["entries"].every(isAuditedAction) &&
+    isOptionalText(value["before"]) &&
+    typeof value["head_hash"] === "string" &&
+    isOfKind(TAKING, ["takes", "takes_nothing"], value["sink"])
+  );
 }
 
 export function isClockStatus(value: unknown): value is ClockStatus {

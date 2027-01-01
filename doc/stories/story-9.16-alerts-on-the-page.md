@@ -115,7 +115,7 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 - **AC6, "any page":** the pages on which somebody is signed in and that have the header of the client. Those of a ceremony that runs alone (an enrollment, a recovery, a passkey that is checked after one) do not have it.
 - **The instance admin before their passkey was checked (D196)** gets no alert, as they get nothing else.
 - **The recovery code of the instance admin** is the recovery paper in the alerts, which have no word of codes (D213).
-- **Alerts that came with the base 8da4b33a** (an adult who is added, an addition that ended, a suspension, wrong tries at the host, a change of where Vilicus listens) have their fields and texts here. The `by` of the first three is `in_name_of` for a client: whose passphrase was typed, which does not say who typed it. Whoever was not added in the end has no row in `core.db`, so the page says "somebody who is not a member now"; the other adult is named. The veto comes with Story 9.6, which adds it to the text.
+- **Alerts that came with the base 8da4b33a** (an adult who is added, an addition that ended, a suspension, wrong tries at the host, a change of where Vilicus listens) have their fields and texts here. The `by` of the first three is `in_name_of` for a client: whose passphrase was typed, which does not say who typed it. The page tells it in the words of the audit log of Story 11.10. Whoever was not added in the end has no row in `core.db`, so the page says "somebody who is not a member now"; the other adult is named. The veto comes with Story 9.6, which adds it to the text.
 - **New alerts wait for a button** while one on the page can be marked, so that none is marked by who did not read it (D213, point 6).
 - **While every adult is suspended** the instance admin has the alerts for the adults on their page too, as they have the pushes since Story 9.10.
 - **An alert whose count could not be read:** the header keeps the number it had, or says that they are not read yet, and reads it again at the next notice. The page says that it failed.
@@ -144,6 +144,7 @@ A text has no place for a value: what an alert carries stands beside it. A `.do`
 | AC8 | `an_answer_leaves_out_no_security_alert_without_saying_so`, `a_security_alert_stays_until_everybody_saw_it`, `a_security_alert_stays_until_the_administrator_saw_it` |
 | AC9 | `the_list_has_the_ways_in_of_its_account`, and the test of AC4 |
 | Review, F1 | `FIELDS` in `alert-words.ts` by the compiler, `an_addition_names_both`, and the test of AC2 in `client.test.mjs` |
+| The words of the audit log | "who acted at the server is told as the audit log tells it" in `client.test.mjs` |
 | Review, F2 | `the_administrator_has_it_while_every_adult_is_suspended`, `the_pages_of_the_administrator_are_told_while_every_adult_is_suspended`, `only_who_can_come_in_holds_a_security_alert`, `who_saw_an_alert_is_kept_for_each_recipient` |
 | Review, F3 | `whoever_is_not_admitted_has_what_is_about_them_alone` |
 | Review, F5 and F6 | "the alerts of one account are gone before the next one is shown anything, and a count that was not read is no zero" in `client.test.mjs` |

@@ -18,13 +18,14 @@ const PASSKEY_DUE = new Map([
 /**
  * Has a member unlock their data with their passphrase, or set another end while it is unlocked. When a passkey is due
  * first it sends `exhausted` after too many wrong passphrases, and `unproven` when the time of the last one is over. A
- * wrong passphrase stays in its field, hidden, for a letter that is to be corrected. It sends `over` when the member was
- * locked meanwhile.
+ * wrong passphrase stays in its field, hidden, for a letter that is to be corrected. It sends `overtaken` when the member
+ * was locked meanwhile, and says so for as long as it is told that they were.
  */
 class Unlock extends Component {
   static override properties = {
     proposed: { attribute: false },
     isUnlocked: { attribute: false },
+    isOvertaken: { attribute: false },
     whenUnlocked: { attribute: false },
     minutes: { state: true },
     isSeen: { state: true },
@@ -55,6 +56,8 @@ class Unlock extends Component {
   declare proposed: number;
   /** The data is unlocked, and gets another end. */
   declare isUnlocked: boolean;
+  /** What the member asked for last was refused, since their data was locked meanwhile. */
+  declare isOvertaken: boolean;
   /** Is given the answer once it is unlocked, or has its other end. */
   declare whenUnlocked: (answer: SessionState) => void;
   /** What the member chose, once they did. */
@@ -68,6 +71,7 @@ class Unlock extends Component {
     super();
     this.proposed = 0;
     this.isUnlocked = false;
+    this.isOvertaken = false;
     this.whenUnlocked = () => undefined;
     this.minutes = null;
     this.isSeen = false;
@@ -102,9 +106,10 @@ class Unlock extends Component {
       this.dispatchEvent(new Event(due));
       return;
     }
-    this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
     if (outcome.kind === "refused" && outcome.error.code === "unlock.locked_meanwhile") {
-      this.dispatchEvent(new Event("over"));
+      this.dispatchEvent(new Event("overtaken"));
+    } else {
+      this.error = isInDoubt(outcome) ? "unlock.in_doubt" : unlockErrorKey(outcome);
     }
     await this.updateComplete;
     field.focus();
@@ -158,7 +163,8 @@ class Unlock extends Component {
     if (this.isTrying) {
       return html`<p class="quiet">${text("unlock.trying")}</p>`;
     }
-    return this.error === null ? html`` : html`<p class="wrong">${text(this.error)}</p>`;
+    const said = this.error ?? (this.isOvertaken ? "error.unlock.locked_meanwhile" : null);
+    return said === null ? html`` : html`<p class="wrong">${text(said)}</p>`;
   }
 }
 

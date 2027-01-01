@@ -57,6 +57,10 @@ export const leadOf = (subject: AlertSubject): (typeof LEADS)[Kind] =>
 /** What a field is shown as, by what it is. The words come from the table below, for each kind anew. */
 type MemberWay = { readonly shownAs: "member"; readonly titled: TextKey };
 type ActorWay = { readonly shownAs: "actor"; readonly titled: TextKey };
+/** Who did it, in the words that the audit log has for it. */
+type DoerWay = { readonly shownAs: "doer" };
+/** Whose passphrase was typed at the server, which does not say who typed it: the audit log has it in the same words. */
+type AtHostWay = { readonly shownAs: "at_host" };
 type PartitionWay = { readonly shownAs: "partition"; readonly titled: TextKey };
 type FlagWay = { readonly shownAs: "flag"; readonly yes?: TextKey; readonly no?: TextKey };
 type CauseWay = { readonly shownAs: "cause" };
@@ -69,7 +73,7 @@ type WordsWay =
   | { readonly shownAs: "count"; readonly says: CountKey }
   | { readonly shownAs: "megabytes"; readonly says: "alert.field.available" | "alert.field.required" }
   | { readonly shownAs: "instant"; readonly says: InstantKey };
-type Way = MemberWay | ActorWay | PartitionWay | FlagWay | CauseWay | PortWay | WordsWay;
+type Way = MemberWay | ActorWay | DoerWay | AtHostWay | PartitionWay | FlagWay | CauseWay | PortWay | WordsWay;
 
 type CountKey =
   | "alert.field.passkeys"
@@ -90,11 +94,11 @@ type WayOf<Value> = [Value] extends [boolean]
       : [Value] extends [string]
         ? WordsWay
         : [Value] extends [ShownActor]
-          ? ActorWay
+          ? ActorWay | DoerWay
           : [Value] extends [ShownPartition]
             ? PartitionWay
             : [Value] extends [ShownMember]
-              ? MemberWay
+              ? MemberWay | AtHostWay
               : never;
 
 type Carried<Union, Name> = Extract<Union, { readonly kind: Name; readonly value: unknown }> extends { readonly value: infer About }
@@ -107,7 +111,7 @@ type AboutOf<Each extends Kind> = Each extends `adults.${infer Name}`
     : never;
 
 const MEMBER = { shownAs: "member", titled: "alert.field.member" } as const;
-const IN_NAME_OF = { shownAs: "member", titled: "alert.field.in_name_of" } as const;
+const AT_HOST = { shownAs: "at_host" } as const;
 const SERVER = { host: { shownAs: "foreign", titled: "alert.field.server" }, port: { shownAs: "port" } } as const;
 const AT = { shownAs: "instant", says: "alert.field.at" } as const;
 const ASKED_AT = { shownAs: "instant", says: "alert.field.asked_at" } as const;
@@ -143,7 +147,7 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   "adults.wrappers_refused": {},
   "adults.security_delays_suspended": { cause: CAUSE },
   "adults.suspension_acknowledged": {
-    by: { shownAs: "actor", titled: "alert.field.by" },
+    by: { shownAs: "doer" },
     is_own: { shownAs: "flag", yes: "alert.field.is_own" },
   },
   "adults.wrappers_missing": {},
@@ -168,11 +172,11 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   "adults.admin_code_replacing": { at: ASKED_AT },
   "adults.administrator_unchecked": { at: AT },
   "adults.wrong_passphrases_at_host": { member: MEMBER },
-  "adults.adult_added": { member: MEMBER, in_name_of: IN_NAME_OF, ...JOINED_WITH },
-  "adults.addition_ended": { member: { shownAs: "member", titled: "alert.field.not_added" }, in_name_of: IN_NAME_OF },
+  "adults.adult_added": { member: MEMBER, in_name_of: AT_HOST, ...JOINED_WITH },
+  "adults.addition_ended": { member: { shownAs: "member", titled: "alert.field.not_added" }, in_name_of: AT_HOST },
   "adults.member_suspended": {
     member: MEMBER,
-    in_name_of: IN_NAME_OF,
+    in_name_of: AT_HOST,
     kept_passkeys: { shownAs: "count", says: "alert.field.kept_passkeys" },
     unpaired_devices: { shownAs: "count", says: "alert.field.unpaired_devices" },
     at: AT,
@@ -280,6 +284,10 @@ class AlertParts extends Component {
         return html`${this.headed(way.titled)}${this.member(carried as ShownMember)}`;
       case "actor":
         return html`${this.headed(way.titled)}${this.actor(carried as ShownActor)}`;
+      case "doer":
+        return this.doer(carried as ShownActor);
+      case "at_host":
+        return this.atHost(carried as ShownMember);
       case "partition":
         return html`${this.headed(way.titled)}${this.partition(carried as ShownPartition)}`;
       case "foreign":
@@ -318,11 +326,26 @@ class AlertParts extends Component {
 
   private member({ name: chosen, is_you: isYou }: ShownMember): TemplateResult {
     if (isYou) {
-      return html`<p>${text("alert.who.you")}</p>`;
+      return html`<p>${text("audit.by.you")}</p>`;
     }
     return chosen === undefined
       ? html`<p>${text("alert.who.gone")}</p>`
       : html`<p class="quiet">${text("alert.who.named")}</p>${this.foreign(chosen)}`;
+  }
+
+  private doer(who: ShownActor): TemplateResult {
+    if (who.kind !== "member") {
+      return html`<p>${text("audit.by", { who: text("audit.by.administrator") })}</p>`;
+    }
+    return who.value.is_you
+      ? html`<p>${text("audit.by", { who: text("audit.by.you") })}</p>`
+      : html`${this.headed("alert.field.by")}${this.member(who.value)}`;
+  }
+
+  private atHost(who: ShownMember): TemplateResult {
+    return who.is_you
+      ? html`<p>${text("audit.by", { who: text("audit.by.at_host") })}</p>`
+      : html`${this.headed("alert.field.in_name_of")}${this.member(who)}`;
   }
 
   private actor(who: ShownActor): TemplateResult {

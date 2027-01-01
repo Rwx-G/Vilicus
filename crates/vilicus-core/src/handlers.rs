@@ -42,7 +42,7 @@
 use core::fmt;
 
 use vilicus_module_api::{
-    BindingError, Consumer, Event, ModuleCode, ModuleDeclaration, ReadRecord, Records, Tool,
+    BindingError, Consumer, Event, Found, ModuleCode, ModuleDeclaration, ReadRecord, Records, Tool,
     ToolCall, UndoCall, Value, WriteError, Written,
 };
 use vilicus_storage::{Handle, Write};
@@ -113,7 +113,8 @@ impl fmt::Display for HandlersError {
 impl std::error::Error for HandlersError {}
 
 /// The records of a call of `tool`, held to what it declares: its tier decided what the call was asked for
-/// ([`crate::pipeline`]), so a read changes nothing, and a tool without an outbound effect asks for none.
+/// ([`crate::pipeline`]), so a read changes nothing, and a tool without an outbound effect asks for none. Only a read
+/// gives records: a write that is asked again is answered from the journal, which has nothing of what it read.
 struct Declared<'a> {
     tool: &'static Tool,
     records: &'a mut dyn Records,
@@ -130,7 +131,11 @@ impl Declared<'_> {
     }
 
     fn writing(&mut self) -> Result<&mut dyn Records, WriteError> {
-        self.held(!matches!(self.tool.tier, Tier::Read))
+        self.held(!self.is_read())
+    }
+
+    fn is_read(&self) -> bool {
+        matches!(self.tool.tier, Tier::Read)
     }
 }
 
@@ -184,6 +189,19 @@ impl Records for Declared<'_> {
 
     fn read(&mut self, module: &str, query: &str, id: Id) -> Result<ReadRecord, WriteError> {
         self.records.read(module, query, id)
+    }
+
+    fn find(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, WriteError> {
+        self.records.find(table, matching, after)
+    }
+
+    fn give(&mut self, record: Id) -> Result<(), WriteError> {
+        self.held(self.is_read())?.give(record)
     }
 }
 
@@ -263,8 +281,8 @@ impl Handlers {
     /// Calls the tool `tool` of the module of `handle`'s file with `arguments`, which the pipeline
     /// validated against the tool's schema, as `call`, through `boundary` (AD-9): the tool's
     /// function runs in the call's transaction on the file, refused unless the file is ready, and
-    /// a panic or an overrun faults the module for the partition. What the tool does not declare, a change under tier 0
-    /// or an outbound effect, is refused and ends the call.
+    /// a panic or an overrun faults the module for the partition. What the tool does not declare, a change under tier 0,
+    /// a record given above it or an outbound effect, is refused and ends the call.
     #[allow(
         clippy::too_many_arguments,
         reason = "a call of module code is the boundary, the file, the handler, its input and the call"

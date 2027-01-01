@@ -50,6 +50,7 @@ use vilicus_types::{
 use crate::alert::queue::QueuedAlert;
 use crate::alert::{Alerts, Over, of_certificate, shown};
 use crate::audit::Trail;
+use crate::audit::view::Reader;
 use crate::bootstrap::name::NameSetup;
 use crate::clock::{ClockReading, Clocks};
 use crate::log;
@@ -410,6 +411,7 @@ pub(crate) struct GatewayService {
     alerts: Arc<Alerts>,
     trail: Trail,
     clocks: Arc<dyn Clocks>,
+    reader: Reader,
 }
 
 impl GatewayService {
@@ -418,12 +420,14 @@ impl GatewayService {
         alerts: Arc<Alerts>,
         trail: Trail,
         clocks: Arc<dyn Clocks>,
+        reader: Reader,
     ) -> Self {
         Self {
             names,
             alerts,
             trail,
             clocks,
+            reader,
         }
     }
 
@@ -538,6 +542,7 @@ impl GatewayService {
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
             | SessionRequest::RemoveAuditSink(_)
+            | SessionRequest::AuditLog(_)
             | SessionRequest::Clock
             | SessionRequest::AcknowledgeClock(_)
             | SessionRequest::Alerts
@@ -632,6 +637,12 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::AuditLog(before) => self
+                .reader
+                .view(&access, &by, before)
+                .await
+                .map(GatewayReply::AuditLog)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::Clock => suspension::status(&access, &by)
                 .await
                 .map(GatewayReply::Clock)

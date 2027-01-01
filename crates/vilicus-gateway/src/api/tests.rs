@@ -29,8 +29,8 @@ use super::*;
 use crate::listener::Kind;
 use crate::log;
 use crate::test_support::{
-    Answer, FakeCore, NOT_SET_UP, SIGNED, in_session, member, new_passkey, scratch, secret,
-    session_cookie, state,
+    Answer, FakeCore, NOT_SET_UP, SIGNED, empty_audit_view, in_session, member, new_passkey,
+    scratch, secret, session_cookie, state,
 };
 
 /// What the paths of version 1 of the API begin with.
@@ -663,6 +663,8 @@ fn a_reply_to_another_request_is_none() {
             destinations: Vec::new(),
         }),
         GatewayReply::AuditSink(SinkStatus { sink: None }),
+        // Of both routes of the audit log.
+        GatewayReply::AuditLog(empty_audit_view()),
         GatewayReply::Clock(ClockStatus {
             now: vilicus_types::UtcMillis::UNIX_EPOCH,
             suspended: None,

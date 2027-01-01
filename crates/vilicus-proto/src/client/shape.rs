@@ -5,7 +5,8 @@
 //! be sent to a client that is not declared here (Story 7.2, AC1).
 
 use vilicus_types::{
-    CallId, CertificateSource, DeadlineKind, Id, Language, RetryClass, SuspensionCause, UtcMillis,
+    CallId, CertificateSource, DeadlineKind, Id, Language, Principal, RetryClass, SuspensionCause,
+    Tier, UtcMillis,
 };
 
 use crate::value::Cbor;
@@ -201,5 +202,7 @@ named_sets!(
     CertificateSource,
     Language,
     SuspensionCause,
-    DeadlineKind
+    DeadlineKind,
+    Principal,
+    Tier
 );

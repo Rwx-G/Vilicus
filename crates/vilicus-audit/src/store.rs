@@ -21,6 +21,12 @@
 //! A break found that way does not close the log: what the household does goes on being recorded, after it.
 //! A log that is not there is broken when a place of it is known, to this process or from an operator's note.
 //! Without one, nothing tells it from a log that was never begun: that is no answer about a chain.
+//!
+//! # The entries of a member
+//!
+//! The Core asks for the entries that concern one member ([`AuditEntry::concerns`]), the last one first, a page at a
+//! time (Story 11.10). They are looked for in the same way as a chain is checked, a short time with the store and then
+//! a pause, for [`AUDIT_READ_TIME`] at most. An entry of somebody else does not leave this process.
 
 use std::fs::{self, File};
 use std::io;
@@ -34,9 +40,9 @@ use vilicus_crypto::{
 };
 use vilicus_proto::CanonicalBytes;
 use vilicus_proto::audit::{
-    AUDIT_CHECK_HOLD, AUDIT_CHECK_TIME, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
-    AuditCompared, AuditEntry, AuditError, AuditFinding, AuditHash, AuditOpening, AuditPosition,
-    AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    AUDIT_CHECK_HOLD, AUDIT_CHECK_TIME, AUDIT_READ_TIME, AuditAdminReply, AuditAdminRequest,
+    AuditCheckStep, AuditCompared, AuditEntry, AuditError, AuditFinding, AuditHash, AuditOpening,
+    AuditPage, AuditPosition, AuditReading, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
 };
 use vilicus_proto::message::Request;
 use vilicus_proto::wire;
@@ -51,7 +57,7 @@ use crate::log;
 // The protocol states the length of the hash the crate of the keys makes.
 const _: () = assert!(AUDIT_HASH_LEN == vilicus_proto::audit::AUDIT_HASH_LEN);
 
-/// How long a check goes on.
+/// How long a check or a reading goes on.
 #[derive(Clone, Copy)]
 struct CheckTimes {
     /// Before it answers.
@@ -63,6 +69,11 @@ struct CheckTimes {
 impl CheckTimes {
     const WRITER: Self = Self {
         step: AUDIT_CHECK_TIME,
+        hold: AUDIT_CHECK_HOLD,
+    };
+
+    const READING: Self = Self {
+        step: AUDIT_READ_TIME,
         hold: AUDIT_CHECK_HOLD,
     };
 }
@@ -284,13 +295,18 @@ impl Store {
         self.opened()
     }
 
-    /// Answers the Core, which holds the store for as long as its request takes, or for one hold of a check at a time.
+    /// Answers the Core, which holds the store for as long as its request takes, or for one hold of a check or of a
+    /// reading at a time.
     pub(crate) fn serve_core(
         store: &Mutex<Self>,
         request: Request<AuditRequest>,
     ) -> Result<AuditReply, AuditError> {
-        let AuditRequest::CheckChain(after) = request.body else {
-            return Self::held(store).serve(request);
+        let after = match request.body {
+            AuditRequest::CheckChain(after) => after,
+            AuditRequest::Read(reading) => {
+                return Self::read(store, reading, CheckTimes::READING).map(AuditReply::Read);
+            }
+            _ => return Self::held(store).serve(request),
         };
         let step = AuditCheckStep { after, noted: None };
         let answered = Self::check_chain(store, step, CheckTimes::WRITER, "the Core")?;
@@ -303,7 +319,7 @@ impl Store {
         }
     }
 
-    /// Answers the Core on anything but a check of the chain.
+    /// Answers the Core on anything but a check of the chain and a reading.
     fn serve(&mut self, request: Request<AuditRequest>) -> Result<AuditReply, AuditError> {
         match request.body {
             AuditRequest::Append(entry) if request.call_id == Some(entry.id.into()) => {
@@ -315,7 +331,7 @@ impl Store {
                 .map(|open| AuditReply::Ready(open.opening.log)),
             AuditRequest::Compare(seen) => self.compare(seen).map(AuditReply::Compared),
             // Not under one hold of the store.
-            AuditRequest::CheckChain(_) => Err(AuditError::NotChecked),
+            AuditRequest::CheckChain(_) | AuditRequest::Read(_) => Err(AuditError::NotChecked),
         }
     }
 
@@ -548,6 +564,76 @@ impl Store {
             }
             Ok(checked) => Ok(checked),
         }
+    }
+
+    /// One step of a reading.
+    fn read(
+        store: &Mutex<Self>,
+        reading: AuditReading,
+        times: CheckTimes,
+    ) -> Result<AuditPage, AuditError> {
+        let mut page: Option<AuditPage> = None;
+        let full = usize::from(reading.most);
+        let _: ControlFlow<()> = in_turns(store, times.step, |store| {
+            let page = store.read_on(&reading, &mut page, times.hold)?;
+            Ok(if page.reached == 0 || page.entries.len() >= full {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        page.ok_or(AuditError::NotChecked)
+    }
+
+    /// Looks on for the entries of `reading`, for `hold` and the record it is at then, and adds them to `page`, which it
+    /// begins when there is none.
+    fn read_on<'a>(
+        &mut self,
+        reading: &AuditReading,
+        page: &'a mut Option<AuditPage>,
+        hold: Duration,
+    ) -> Result<&'a AuditPage, AuditError> {
+        self.checked()?;
+        let (State::Open(open), Some(keys)) = (&mut self.state, &self.keys) else {
+            return Err(AuditError::NoKey);
+        };
+        let log = open.opening.log;
+        let (before, mut begun) = match page.take() {
+            // Another log took the place of the one this page is of.
+            Some(begun) if begun.log != log => return Err(AuditError::NotChecked),
+            Some(begun) => (Some(begun.reached), begun),
+            None => {
+                let begun = AuditPage {
+                    log,
+                    end: position(open.log.head())?,
+                    entries: Vec::new(),
+                    reached: 0,
+                };
+                (reading.before, begun)
+            }
+        };
+        let full = usize::from(reading.most);
+        let entries = &mut begun.entries;
+        let read = open
+            .log
+            .read_back(&keys.database, before, hold, &mut |record| {
+                let Ok(AuditRecord::Entry(entry)) = wire::decode(record) else {
+                    return Err(StorageError::AuditDbSchemaChanged);
+                };
+                if entry.concerns(reading.member) {
+                    entries.push(*entry);
+                }
+                Ok(if entries.len() >= full {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            });
+        begun.reached = read.map_err(|error| {
+            log::line(format_args!("the entries were not read: {error}"));
+            AuditError::NotChecked
+        })?;
+        Ok(page.insert(begun))
     }
 
     /// Closes the log for good.

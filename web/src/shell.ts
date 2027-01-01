@@ -28,6 +28,7 @@ import { newMember, otherDestination, proofView, replaceCode, sessionView, signe
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
 import "./admin-recovery.ts";
 import "./alerts.ts";
+import "./audit-log.ts";
 import "./audit-sink.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
@@ -81,6 +82,7 @@ class Shell extends Component {
     windowEnd: { state: true },
     isLockedHere: { state: true },
     isChanging: { state: true },
+    isOvertaken: { state: true },
   };
 
   static override styles = [
@@ -171,6 +173,8 @@ class Shell extends Component {
   declare private isLockedHere: boolean;
   /** The member sets another end to it. */
   declare private isChanging: boolean;
+  /** A lock came before what the member asked for last. The form that says so may be another one than they used. */
+  declare private isOvertaken: boolean;
   /** How often the member began to sign in or out, or to show who they are, or opened the setup. */
   private signings = 0;
   /** Counts the views that were to be shown: one that comes late is not. */
@@ -194,6 +198,7 @@ class Shell extends Component {
     this.windowEnd = undefined;
     this.isLockedHere = false;
     this.isChanging = false;
+    this.isOvertaken = false;
     this.isSilent = this.isOfInstance && performance.now() <= SILENCE_MS;
   }
 
@@ -344,6 +349,12 @@ class Shell extends Component {
     this.timeIsOver();
   };
 
+  /** What was asked for is refused, as the member was locked meanwhile. */
+  private readonly wasOvertaken = (): void => {
+    this.isOvertaken = true;
+    this.timeIsOver();
+  };
+
   private readonly changeEnd = async (): Promise<void> => {
     this.isChanging = !this.isChanging;
     await this.updateComplete;
@@ -420,6 +431,9 @@ class Shell extends Component {
     }
     if (view.offer !== "unlocked") {
       this.isChanging = false;
+    }
+    if (view.offer !== "unlock") {
+      this.isOvertaken = false;
     }
     if (view.language !== undefined) {
       setLanguage(view.language === "of_browser" ? undefined : view.language);
@@ -525,7 +539,7 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-alerts");
+    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts");
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -538,8 +552,11 @@ class Shell extends Component {
     if (this.page === "alerts") {
       return this.isAdmin || this.isOfMember ? "alerts" : "home";
     }
-    if (this.isAdmin || !Object.hasOwn(ADMIN_PAGES, this.page)) {
+    if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
       return this.page;
+    }
+    if (this.page === "audit_log") {
+      return this.isOfMember ? this.page : "home";
     }
     return this.isOfMember ? "not_found" : "home";
   }
@@ -598,6 +615,8 @@ class Shell extends Component {
         return "page.not_found";
       case "alerts":
         return "alerts.list.title";
+      case "audit_log":
+        return "audit.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -706,7 +725,19 @@ class Shell extends Component {
           <vilicus-audit-sink></vilicus-audit-sink>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
+      case "audit_log":
+        return this.auditLog();
     }
+  }
+
+  /** What a member did is locked with their data, and leaves the page with it. */
+  private auditLog(): TemplateResult {
+    return html`
+      ${this.instance.offer === "unlock"
+        ? html`<h1 tabindex="-1">${text("audit.title")}</h1><p>${text("audit.locked")}</p>`
+        : html`<vilicus-audit-log .member=${this.instance.own}></vilicus-audit-log>`}
+      <p>${this.linkTo("/", "not_found.home")}</p>
+    `;
   }
 
   private linkTo(path: keyof typeof pages, words: TextKey): TemplateResult {
@@ -749,6 +780,7 @@ class Shell extends Component {
       <ul>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
+        <li>${this.linkTo("/audit-log", "audit.title")}</li>
       </ul>
     `;
   }
@@ -837,6 +869,7 @@ class Shell extends Component {
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
         `;
@@ -864,10 +897,11 @@ class Shell extends Component {
     return html`<vilicus-unlock
       .proposed=${this.instance.member?.window_minutes}
       .isUnlocked=${isUnlocked}
+      .isOvertaken=${this.isOvertaken}
       .whenUnlocked=${this.hasUnlocked}
       @unproven=${this.passkeyIsDue}
       @exhausted=${this.triesAreUsed}
-      @over=${this.timeIsOver}
+      @overtaken=${this.wasOvertaken}
     ></vilicus-unlock>`;
   }
 

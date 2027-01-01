@@ -25,8 +25,9 @@ use vilicus_core::sockets::{ControlGroup, PeerUnit, UnitCgroups};
 use vilicus_core::testing::{Host, core_paths};
 use vilicus_proto::admin::{AdminReply, AdminRequest, TokenStatus};
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditEntry, AuditHash, AuditMessage, AuditPosition, AuditReceipt, AuditReply,
-    AuditRequest,
+    AUDIT_HASH_LEN, AuditDestination, AuditEntry, AuditHash, AuditIdentifiers, AuditMessage,
+    AuditOutcome, AuditPage, AuditPosition, AuditReading, AuditReceipt, AuditReply, AuditRequest,
+    ParametersHash,
 };
 use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, to_json};
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
@@ -35,7 +36,8 @@ use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_proto::{SocketKind, frame};
 use vilicus_types::{
-    ActionName, ClientFacingError, ErrorCode, Id, InstanceName, Language, UtcMillis,
+    ActionName, ClientFacingError, ErrorCode, Id, InstanceName, Language, Principal, Taint, Tier,
+    UtcMillis,
 };
 
 use crate::registry::HANDLERS;
@@ -139,6 +141,19 @@ enum Asked {
     Executed {},
     /// The action and the outcome of each entry.
     Audited {},
+    /// The log holds as well that an assistant that acts for `member` was refused `action`, which no assistant of the
+    /// product asks for yet.
+    RefuseTool {
+        id: Id,
+        member: Id,
+        action: String,
+    },
+    /// The log holds as well that `member`, as the instance admin, named the private destination `host`.
+    NameServer {
+        id: Id,
+        member: Id,
+        host: String,
+    },
     /// Root has another setup code made.
     SetupCode {},
     /// What root does with `vilicus bootstrap finish`, once the Gateway was started again.
@@ -366,6 +381,29 @@ impl Test {
                     .map(|entry| format!("{} {:?}", entry.action.as_str(), entry.outcome))
                     .collect()
             }
+            Asked::RefuseTool { id, member, action } => {
+                let refused = AuditEntry {
+                    principal: Principal::AiTask,
+                    tier: Tier::Irreversible,
+                    outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
+                    ..planted(id, member, &action)
+                };
+                held(&self.log).push(refused);
+                Value::Null
+            }
+            Asked::NameServer { id, member, host } => {
+                let destination = AuditDestination {
+                    host: InstanceName::new(&host).expect("a name"),
+                    port: 8443,
+                    range: Some(("10.0.0.0".parse().expect("an address"), 24)),
+                };
+                let named = AuditEntry {
+                    destination: Some(destination),
+                    ..planted(id, member, "instance.name_private_destination")
+                };
+                held(&self.log).push(named);
+                Value::Null
+            }
             Asked::SetupCode {} => self.at_the_host(AdminRequest::BootstrapToken).await,
             Asked::FinishBegin {} => self.at_the_host(AdminRequest::FinishBegin).await,
             Asked::FinishNumber { number } => {
@@ -454,6 +492,52 @@ fn bytes(hex: &str) -> Vec<u8> {
     bytes.expect("hexadecimal")
 }
 
+/// An entry of what `member` did.
+fn planted(id: Id, member: Id, action: &str) -> AuditEntry {
+    AuditEntry {
+        id,
+        at: UtcMillis::UNIX_EPOCH,
+        principal: Principal::Member,
+        member: Some(member),
+        assistant: None,
+        task: None,
+        capability_token: None,
+        action: ActionName::parse(action).expect("the name of an action"),
+        tier: Tier::HumanOnly,
+        identifiers: AuditIdentifiers::default(),
+        parameters: ParametersHash([7; 32]),
+        destination: None,
+        own_delay: None,
+        accepted_swap: None,
+        taint: Taint::Trusted,
+        outcome: AuditOutcome::Done,
+    }
+}
+
+/// What the audit writer of the product answers to `reading`, of all that `log` holds.
+fn read_back(log: &[AuditEntry], own_log: Id, reading: AuditReading) -> AuditPage {
+    let end = log.len() as u64;
+    let before = (1..=end)
+        .rev()
+        .zip(log.iter().rev())
+        .filter(|(number, _)| reading.before.is_none_or(|before| *number < before));
+    let mut own = before.filter(|(_, entry)| entry.concerns(reading.member));
+    let page: Vec<_> = own.by_ref().take(usize::from(reading.most)).collect();
+    let has_more = own.next().is_some();
+    AuditPage {
+        log: own_log,
+        end: AuditPosition {
+            sequence: end,
+            hash: AuditHash([0; AUDIT_HASH_LEN]),
+        },
+        reached: page
+            .last()
+            .filter(|_| has_more)
+            .map_or(0, |(number, _)| *number),
+        entries: page.into_iter().map(|(_, entry)| entry.clone()).collect(),
+    }
+}
+
 /// An audit writer on `socket`, which keeps each entry in `log`.
 fn listen_for_entries(socket: &Path, log: Log) {
     let listener = UnixListener::bind(socket).expect("bound");
@@ -487,6 +571,9 @@ fn record(mut client: UnixStream, log: &Log) -> Option<()> {
                                 hash: AuditHash([0; AUDIT_HASH_LEN]),
                             },
                         })
+                    }
+                    AuditRequest::Read(reading) => {
+                        AuditReply::Read(read_back(&held(log), own_log, reading))
                     }
                     _ => AuditReply::Ready(own_log),
                 };

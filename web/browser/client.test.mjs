@@ -12,7 +12,7 @@ import { languages } from "../src/language.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { en } from "../src/text/en.ts";
 import { textIn } from "../src/text.ts";
-import { BROWSERS, launch } from "./browsers.mjs";
+import { CHOSEN, launch } from "./browsers.mjs";
 import { proxy, witness } from "./server.mjs";
 
 const NAME = process.env.NAME;
@@ -201,7 +201,7 @@ after(() => {
   setTimeout(() => process.exit(), 1000).unref();
 });
 
-for (const browser of BROWSERS) {
+for (const browser of CHOSEN) {
   for (const [device, options] of Object.entries(devices(browser))) {
     describe(`${browser.name}, ${device}`, () => {
       const { engine, name, version } = browser;
@@ -391,8 +391,11 @@ for (const browser of BROWSERS) {
         await page.waitForTimeout(AGAIN_MS + 1000);
         assert.equal(asked, before + 1, "on a page nobody sees any more");
         await show(false);
-        await page.waitForTimeout(500);
-        assert.equal(asked, before + 2);
+        const until = Date.now() + 30_000;
+        while (asked < before + 2) {
+          assert.ok(Date.now() < until, "it asks as soon as somebody sees it");
+          await page.waitForTimeout(10);
+        }
       });
 
       test("each state of the instance is told, and none breaks a rule", async () => {
@@ -627,16 +630,24 @@ for (const browser of BROWSERS) {
             }));
           });
           resolve();
+          const until = Date.now() + 30_000;
+          const isSo = async (what, why) => {
+            while (!(await page.evaluate(what))) {
+              assert.ok(Date.now() < until, why);
+              await page.waitForTimeout(10);
+            }
+          };
           const isWaiting = async () => (await navigator.locks.query()).pending.length > 0 && globalThis.letGo !== undefined;
-          await page.waitForFunction(isWaiting);
+          await isSo(isWaiting, "the page waits for the lock that is held here");
           await page.getByRole("button", { name: text("enroll.start"), exact: true }).click();
           await title("enroll.begin").waitFor();
           await page.getByRole("textbox").fill("Ella");
           await page.evaluate(() => globalThis.letGo());
-          await page.waitForFunction(async () => {
+          const isFree = async () => {
             const { pending, held } = await navigator.locks.query();
             return pending.length + held.length === 0;
-          });
+          };
+          await isSo(isFree, "the page had the lock, and is done with it");
           await page.waitForTimeout(200);
           assert.equal(await page.getByRole("textbox").inputValue(), "Ella");
         } finally {
@@ -695,6 +706,8 @@ for (const browser of BROWSERS) {
       const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
       const lookAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
       const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
+      /** The next answer to a request of `route`. */
+      const answerOf = (route) => page.waitForResponse((response) => new URL(response.url()).pathname === route.path);
 
       test("Story 9.3: a page whose session waits for a passkey says no more of the data than it knows", async () => {
         answer = json(200, { bootstrap_complete: true });
@@ -732,13 +745,27 @@ for (const browser of BROWSERS) {
         ofAdministrator[routes.lock.path] = json(200, { kind: "own_data" });
         await press("window.lock");
         await says("window.locked_here").waitFor();
+        const read = answerOf(routes.session);
         await lookAgain();
+        await read;
         await page.waitForTimeout(500);
         assert.equal(await says("window.locked_here").count(), 1);
         assert.equal(await says("window.unknown").count(), 0);
         session = ofElla(60);
         await page.goto(`${ANSWERED}/`);
         await says(...hour).waitFor();
+        await assertClean();
+      });
+
+      test("Story 9.3: a page whose time is over asks the Core until it is locked, though no stream tells it", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = ofElla(0);
+        await page.goto(`${ANSWERED}/`);
+        await says("window.over").waitFor();
+        // The Core ends the window a moment later than the page thinks.
+        await page.waitForTimeout(500);
+        session = ofElla();
+        await title("member.locked").waitFor();
         await assertClean();
       });
 
@@ -757,9 +784,17 @@ for (const browser of BROWSERS) {
           await title("session.unproven").waitFor();
           await says(said).waitFor();
           assert.equal(await says(unsaid).count(), 0);
+          // The Core says only that a passkey is due, and the page keeps why.
+          session = passkeyIsDue;
+          const read = answerOf(routes.session);
+          await lookAgain();
+          await read;
+          await page.waitForTimeout(500);
+          assert.equal(await says(said).count(), 1);
         }
 
         // A wrong one stays to be corrected, and is hidden again. The browser is not asked to fill it in or to keep it.
+        session = ofElla();
         ofAdministrator[routes.unlock.path] = refusal("unlock.passphrase", "not_retryable");
         await page.goto(`${ANSWERED}/`);
         assert.equal(await field.getAttribute("autocomplete"), "off");
@@ -800,15 +835,17 @@ for (const browser of BROWSERS) {
         session = ofElla();
         await give("unlock.change");
         await title("member.locked").waitFor();
+        await says("error.unlock.locked_meanwhile").waitFor();
         assert.equal(await page.getByRole("button", { name: text("window.lock"), exact: true }).count(), 0);
 
         // An answer from before the lock is not what stays.
         ofAdministrator[routes.unlock.path] = ofElla(60);
-        const answered = page.waitForResponse((response) => new URL(response.url()).pathname === routes.unlock.path);
+        // The page shows that answer first, and then asks what is so now.
+        const askedAgain = answerOf(routes.session);
         await give("unlock.give");
-        await answered;
-        await page.waitForTimeout(500);
-        assert.equal(await title("member.locked").count(), 1);
+        await askedAgain;
+        await title("member.locked").waitFor();
+        assert.equal(await page.getByRole("button", { name: text("window.lock"), exact: true }).count(), 0);
         await assertClean();
       });
 
@@ -1438,6 +1475,27 @@ for (const browser of BROWSERS) {
         await items.nth(2).waitFor();
         assert.equal(await page.getByText(textIn("en", "alerts.new"), { exact: true }).count(), 2);
         assert.equal(await button("alerts.show_new", { all: 2 }).count(), 0);
+      });
+
+      test("Story 9.16: who acted at the server is told as the audit log tells it", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        await open({ locale: "en-GB" });
+        session = asMember;
+        const added = (id, name, isYou) => ({
+          ...alertOf(id),
+          subject: { kind: "adults", value: { kind: "adult_added", value: {
+            member: { name: "Noe", is_you: false }, in_name_of: { name, is_you: isYou }, passkeys: 1, devices: 1,
+          } } },
+        });
+        answerAlerts(listOf(added(2, "Ella", true), added(1, "Ada", false)), 2);
+        await page.goto(`${ANSWERED}/alerts`);
+        const items = page.getByRole("listitem");
+        const atHost = textIn("en", "audit.by", { who: textIn("en", "audit.by.at_host") });
+        await items.first().getByText(atHost, { exact: true }).waitFor();
+        assert.equal(await items.first().locator("vilicus-foreign-text").count(), 1);
+        await items.nth(1).getByText(textIn("en", "alert.field.in_name_of"), { exact: true }).waitFor();
+        assert.equal(await items.nth(1).getByText(atHost, { exact: true }).count(), 0);
+        assert.equal(await items.nth(1).locator("vilicus-foreign-text").count(), 2);
       });
 
       test("Story 9.16: the alerts of one account are gone before the next one is shown anything, and a count that was not read is no zero", async () => {

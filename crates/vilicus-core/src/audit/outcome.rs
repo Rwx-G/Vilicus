@@ -170,6 +170,7 @@ fn of_record(error: &RecordError) -> AuditOutcome {
         RecordError::PayloadTooLong => "event.payload_too_long",
         RecordError::InvalidLink => "record.invalid_link",
         RecordError::NotInConsumer => "event.not_in_consumer",
+        RecordError::NotRead => "record.not_read",
         RecordError::UnknownQuery => "query.unknown",
         RecordError::QueryNotAllowed { .. } => "query.not_allowed",
         RecordError::Unavailable(unavailable) => return AuditOutcome::Refused(unavailable.code()),

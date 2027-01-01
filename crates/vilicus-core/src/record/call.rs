@@ -5,24 +5,29 @@
 //! the event it consumes recorded with it, and its audit entry left beside them until the audit log has
 //! it (AD-17).
 
+use core::fmt;
+
 use vilicus_module_api::{
-    EVENT_PAYLOAD_MAX_LEN, FieldKind, ModuleDeclaration, ReadRecord, Records, Table, Value,
-    WriteError, Written, is_identifier, topic_module,
+    EVENT_PAYLOAD_MAX_LEN, Field, FieldKind, Found, FoundRecord, ModuleDeclaration, ReadRecord,
+    Records, Table, Value, WriteError, Written, is_identifier, topic_module,
 };
 use vilicus_proto::audit::AuditOutcome;
+use vilicus_proto::mcp;
 use vilicus_storage::{
     AuditIntent, AuthorityKind, CallKey, EffectIntent, EventIntent, Handle, JournalEntry,
     JournalRow, LinkIntent, Role, SqlValue, Write,
 };
 use vilicus_types::{
-    CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Rev, Source, Taint, UtcMillis,
+    CallId, DataType, EffectiveTaint, Id, ModuleName, Principal, Projection, Rev, Source, Taint,
+    UtcMillis,
 };
 
 use super::envelope::{self, data_types_text};
 use super::journal;
 use super::provenance::{self, RecordProvenance, Stamp, Stored};
 use super::{
-    RecordError, declared_table, from_stored, in_write_transaction, insert_row, update_row,
+    RecordError, declared_table, from_stored, in_write_transaction, insert_row, to_stored,
+    update_row,
 };
 use crate::api::{self, ApiReads};
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Unrecorded};
@@ -175,6 +180,135 @@ pub struct RequestedEffect {
 /// that resolving and journaling them stays cheap.
 pub const MAX_WRITE_INPUTS: usize = 4096;
 
+/// The most records that [`Records::find`] returns at once. `[ASSUMPTION]`: a page that a model reads.
+pub const FOUND_RECORDS: usize = 100;
+
+/// The bytes of values past which [`Records::find`] returns no further record. It bounds what a page holds in memory; what
+/// a call gives is bounded by [`GIVEN_BYTES`].
+pub const FOUND_BYTES: usize = 128 << 10;
+
+/// The most records that one call gives, over all it read.
+pub const GIVEN_RECORDS: usize = FOUND_RECORDS;
+
+/// The most bytes that one call gives, as its answer has them: each value twice, and escaped. `[ASSUMPTION]`: half of the
+/// frame of a control socket, which leaves the rest of it to the envelope of the answer.
+pub const GIVEN_BYTES: usize = 512 << 10;
+
+/// More than the answer has for a record beside its names and its values.
+const RECORD_ROOM: usize = 512;
+
+/// More than the answer has for a field beside its name and its value.
+const FIELD_ROOM: usize = 32;
+
+/// A record that a call gives to whoever made it, as the Core read it.
+#[derive(Clone, PartialEq)]
+pub struct GivenRecord {
+    /// The module whose record it is.
+    pub module: &'static str,
+    /// Its table.
+    pub table: &'static str,
+    /// Its revision; `None` for a record of another module, whose typed API tells none.
+    pub rev: Option<Rev>,
+    /// The fields that were read, each with its value, without those of `left_out`.
+    pub fields: Vec<(&'static Field, Value)>,
+    /// The fields that were read and do not fit in an answer, even in one of this record alone.
+    pub left_out: Vec<&'static str>,
+    /// Where it comes from, its id included.
+    pub provenance: RecordProvenance,
+}
+
+/// Leaves the values out: they are record content (spine conventions, Logging).
+impl fmt::Debug for GivenRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GivenRecord")
+            .field("module", &self.module)
+            .field("table", &self.table)
+            .field("rev", &self.rev)
+            .field("provenance", &self.provenance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GivenRecord {
+    /// The bytes that an answer has for it without its values.
+    fn bare_len(&self) -> usize {
+        let names = self.fields.iter().map(|(field, _)| field.name);
+        let names = names.map(|name| FIELD_ROOM + mcp::written_len(name));
+        let kind = mcp::written_len(self.module) + mcp::written_len(self.table);
+        RECORD_ROOM + kind + names.sum::<usize>()
+    }
+
+    /// The bytes that an answer has for it.
+    fn written_len(&self) -> usize {
+        let values = self.fields.iter().map(|(_, value)| written_len(value));
+        self.bare_len() + values.sum::<usize>()
+    }
+
+    /// Leaves out each field whose value does not fit in an answer beside those before it.
+    fn shorten(&mut self) {
+        let mut len = self.bare_len();
+        let (kept, left_out): (Vec<_>, Vec<_>) = std::mem::take(&mut self.fields)
+            .into_iter()
+            .partition(|(_, value)| {
+                let longer = len + written_len(value);
+                let fits = longer <= GIVEN_BYTES;
+                if fits {
+                    len = longer;
+                }
+                fits
+            });
+        self.fields = kept;
+        self.left_out = left_out.iter().map(|(field, _)| field.name).collect();
+    }
+
+    /// The taint that reading what is given has for `viewer`, and that of a task acting for them once it read it: free
+    /// text of another member taints it, and a structured field of theirs does not (D70).
+    pub(crate) fn taint_for(&self, viewer: Id) -> (EffectiveTaint, Taint) {
+        let is_text = |(field, value): &(&Field, Value)| {
+            matches!(field.kind, FieldKind::FreeText { .. }) && *value != Value::Null
+        };
+        let projection = if self.fields.iter().any(is_text) {
+            Projection::WithFreeText
+        } else {
+            Projection::Structured
+        };
+        let RecordProvenance { labels, author, .. } = &self.provenance;
+        let seen = labels.for_viewer(*author, Some(viewer), projection);
+        let task = match (seen, projection) {
+            (EffectiveTaint::External, _) | (EffectiveTaint::Member, Projection::WithFreeText) => {
+                Taint::External
+            }
+            (EffectiveTaint::Member, Projection::Structured) | (EffectiveTaint::Trusted, _) => {
+                Taint::Trusted
+            }
+        };
+        (seen, task)
+    }
+}
+
+/// What a call gives to whoever made it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    /// The records, in the order the module's code gave them.
+    pub records: Vec<GivenRecord>,
+    /// Whether there are others: a page of what the call read was cut and it did not read on, whichever records of it are
+    /// given, or some that it gave do not fit.
+    pub has_more: bool,
+    /// The record to go on after, so that none of the others is missed: one that the call read, given or not. `None` if
+    /// there are no others, or if no place in the order comes before all of them.
+    pub after: Option<Id>,
+}
+
+/// A page that was cut.
+struct CutPage {
+    table: &'static str,
+    /// What it was looked for with.
+    matching: Vec<(&'static str, Value)>,
+    /// The last record on it.
+    last: Id,
+}
+
 /// A record a call changed: what the write journal of the call records (AD-26).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordChange {
@@ -200,6 +334,8 @@ pub struct CallOutcome<T> {
     pub value: T,
     /// Every record the call changed.
     pub changes: Vec<RecordChange>,
+    /// What the call gives to whoever made it, once the audit log has its entry (D172).
+    pub given: Given,
     /// Every effect intent the call wrote; an effect whose key an earlier intent holds is that
     /// intent's, and not listed again.
     pub effects: Vec<RequestedEffect>,
@@ -316,9 +452,16 @@ pub(crate) fn run_call_reading<T>(
             left_mail: false,
             reads,
             read_records: Vec::new(),
+            seen: Vec::new(),
+            found: Vec::new(),
+            cut: Vec::new(),
+            given: Vec::new(),
+            given_len: 0,
+            not_given: Vec::new(),
             refusal: None,
         };
         let returned = body(&mut records);
+        let given = records.take_given();
         let stamps = Stamps {
             at: started,
             random: records.stamper.id_random(),
@@ -342,6 +485,7 @@ pub(crate) fn run_call_reading<T>(
                 Ok(CallResult::Committed(CallOutcome {
                     value,
                     changes,
+                    given,
                     effects,
                     left_mail,
                     entry,
@@ -642,9 +786,20 @@ struct CallRecords<'a> {
     left_mail: bool,
     /// What the call's typed API reads are served from; `None` refuses them.
     reads: Option<ApiReads<'a>>,
-    /// The provenance of each record the call read through another module's typed API, each id
+    /// The provenance of each record the call read, in its own file or through another module's typed API, each id
     /// once: an input of every write the call makes after the read (AD-7).
     read_records: Vec<RecordProvenance>,
+    /// What the module's code was last shown of each of them.
+    seen: Vec<GivenRecord>,
+    /// The id of each record the call found in its own file.
+    found: Vec<Id>,
+    /// The pages that were cut and that the call did not read on from.
+    cut: Vec<CutPage>,
+    given: Vec<GivenRecord>,
+    /// The bytes that the answer has for them.
+    given_len: usize,
+    /// The records that the module gave and that do not fit beside those before them.
+    not_given: Vec<Id>,
     /// The first refused write of the call, which ends it.
     refusal: Option<RecordError>,
 }
@@ -698,6 +853,19 @@ impl Records for CallRecords<'_> {
 
     fn read(&mut self, module: &str, query: &str, id: Id) -> Result<ReadRecord, WriteError> {
         self.attempt(|records| records.read_through_api(module, query, id))
+    }
+
+    fn find(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, WriteError> {
+        self.attempt(|records| records.find_in_file(table, matching, after))
+    }
+
+    fn give(&mut self, record: Id) -> Result<(), WriteError> {
+        self.attempt(|records| records.give_record(record))
     }
 }
 
@@ -1069,7 +1237,7 @@ impl CallRecords<'_> {
     /// one of its implicit inputs (D147: an implicit input counts as captured, even when the
     /// module names it), otherwise a record of this file, read in the write transaction, or one
     /// the call read from another file; then the call's other implicit inputs, the records it read
-    /// through another module's typed API included. A snapshot whose record the call also read
+    /// included. A snapshot whose record the call also read
     /// afresh counts as the two combined, the most restrictive of both
     /// ([`RecordProvenance::combined`]), so a fresher read never lowers a snapshot. A write that
     /// must declare inputs and has none is refused, and so is one of more than
@@ -1119,8 +1287,7 @@ impl CallRecords<'_> {
 
     /// The inputs every write of the call derives from without the module naming them, as a write
     /// counts them: the call's implicit inputs, each captured ([`captured`](Self::captured)), then
-    /// each record the call has read so far through another module's typed API that is not one of
-    /// them (AD-7).
+    /// each record the call has read so far that is not one of them (AD-7).
     fn implicit_inputs(&self) -> Vec<RecordProvenance> {
         self.call
             .implicit_inputs
@@ -1130,8 +1297,7 @@ impl CallRecords<'_> {
             .collect()
     }
 
-    /// The records the call read through another module's typed API that are not among its
-    /// implicit inputs.
+    /// The records the call read that are not among its implicit inputs.
     fn reads_beside_implicit(&self) -> impl Iterator<Item = &RecordProvenance> {
         self.read_records.iter().filter(|read| {
             !self
@@ -1165,7 +1331,7 @@ impl CallRecords<'_> {
         id: Id,
     ) -> Result<ReadRecord, RecordError> {
         let reads = self.reads.ok_or(RecordError::UnknownQuery)?;
-        let (record, provenance) = api::read(
+        let served = api::read(
             reads,
             self.module,
             self.handle.file().partition(),
@@ -1173,15 +1339,173 @@ impl CallRecords<'_> {
             query,
             id,
         )?;
-        match self
-            .read_records
-            .iter_mut()
-            .find(|read| read.id == provenance.id)
-        {
-            Some(earlier) => *earlier = earlier.combined(&provenance),
-            None => self.read_records.push(provenance),
+        let declared = served.table.fields.iter();
+        let fields = served.record.fields.iter().filter_map(|(name, value)| {
+            let field = declared.clone().find(|field| field.name == *name)?;
+            Some((field, value.clone()))
+        });
+        self.has_seen(GivenRecord {
+            module: served.module,
+            table: served.table.name,
+            rev: None,
+            fields: fields.collect(),
+            left_out: Vec::new(),
+            provenance: served.provenance,
+        });
+        Ok(served.record)
+    }
+
+    /// Keeps `read`, which the module's code is now shown: its provenance as an input of every later write of the call,
+    /// combined with that of an earlier read of the same record.
+    fn has_seen(&mut self, read: GivenRecord) {
+        let provenance = &read.provenance;
+        let mut earlier = self.read_records.iter_mut();
+        match earlier.find(|earlier| earlier.id == provenance.id) {
+            Some(earlier) => *earlier = earlier.combined(provenance),
+            None => self.read_records.push(provenance.clone()),
         }
-        Ok(record)
+        self.seen
+            .retain(|seen| seen.provenance.id != read.provenance.id);
+        self.seen.push(read);
+    }
+
+    /// The records of `table` in this file that hold the values of `matching`, a page of them, the newest first.
+    fn find_in_file(
+        &mut self,
+        table: &str,
+        matching: &[(&str, Value)],
+        after: Option<Id>,
+    ) -> Result<Found, RecordError> {
+        let table = declared_table(self.module, table)?;
+        let (mut conditions, mut values) = (Vec::new(), Vec::new());
+        let mut looked_for: Vec<(&'static str, Value)> = Vec::new();
+        for (name, value) in matching {
+            let mut fields = table.fields.iter();
+            let field = fields
+                .find(|field| field.name == *name)
+                .ok_or(RecordError::UnknownColumn { table: table.name })?;
+            if looked_for.iter().any(|(earlier, _)| earlier == name) {
+                return Err(RecordError::DuplicateColumn {
+                    table: table.name,
+                    column: field.name,
+                });
+            }
+            looked_for.push((field.name, value.clone()));
+            field
+                .check_value(value)
+                .map_err(|error| RecordError::Invalid {
+                    table: table.name,
+                    column: field.name,
+                    error,
+                })?;
+            values.push(to_stored(value));
+            conditions.push(format!("{} IS ?{}", field.name, values.len()));
+        }
+        if let Some(after) = after {
+            values.push(SqlValue::Blob(after.to_bytes().to_vec()));
+            conditions.push(format!("id < ?{}", values.len()));
+            self.cut.retain(|page| {
+                (page.table, page.last) != (table.name, after) || page.matching != looked_for
+            });
+        }
+        let which = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
+        // The ids first: a row may hold long texts, and no more of them are read than are returned.
+        let sql = format!(
+            "SELECT id FROM {}{which} ORDER BY id DESC LIMIT {}",
+            table.name,
+            FOUND_RECORDS + 1
+        );
+        let ids = self.handle.query_values(&sql, &values)?;
+        let mut found = Found {
+            records: Vec::new(),
+            has_more: false,
+        };
+        let mut bytes = 0;
+        for row in ids {
+            if found.records.len() == FOUND_RECORDS || bytes >= FOUND_BYTES {
+                found.has_more = true;
+                break;
+            }
+            let id = stored_id(table, row.into_iter().next())?;
+            let (stored, rev) = read_stored(self.handle, table, id)?;
+            bytes += stored.held.iter().map(size_of_value).sum::<usize>();
+            let names = table.fields.iter().map(|field| field.name);
+            found.records.push(FoundRecord {
+                id,
+                rev,
+                fields: names.zip(stored.held.iter().cloned()).collect(),
+            });
+            self.found.push(id);
+            self.has_seen(GivenRecord {
+                module: self.module.name,
+                table: table.name,
+                rev: Some(rev),
+                fields: table.fields.iter().zip(stored.held).collect(),
+                left_out: Vec::new(),
+                provenance: stored.provenance,
+            });
+        }
+        if let Some(last) = found.records.last().filter(|_| found.has_more) {
+            self.cut.push(CutPage {
+                table: table.name,
+                matching: looked_for,
+                last: last.id,
+            });
+        }
+        Ok(found)
+    }
+
+    /// Puts the record `id`, as the module's code last saw it, in what the call gives, once. From the first one that does
+    /// not fit on, none is given, so that the answer ends at one place.
+    fn give_record(&mut self, id: Id) -> Result<(), RecordError> {
+        if self.call.principal == Principal::Event {
+            return Err(RecordError::NotInConsumer);
+        }
+        let is_it = |record: &&GivenRecord| record.provenance.id == id;
+        let is_given = self.given.iter().any(|record| is_it(&record));
+        if is_given || self.not_given.contains(&id) {
+            return Ok(());
+        }
+        let seen = self.seen.iter().find(is_it).ok_or(RecordError::NotRead)?;
+        let len = self.given_len + seen.written_len();
+        let fits = self.given.len() < GIVEN_RECORDS && len <= GIVEN_BYTES;
+        if self.given.is_empty() || (fits && self.not_given.is_empty()) {
+            let mut record = seen.clone();
+            if !fits {
+                record.shorten();
+            }
+            self.given_len += record.written_len();
+            self.given.push(record);
+        } else {
+            self.not_given.push(id);
+        }
+        Ok(())
+    }
+
+    /// What the call gives, once the module's code is over.
+    fn take_given(&mut self) -> Given {
+        let cut = self.cut.iter().map(|page| page.last);
+        let found = || self.found.iter().copied();
+        // The order of the files, newest first: what comes after a record is older, and the newest place misses nothing.
+        let place = |id: &Id| id.to_bytes();
+        let not_given = found().filter(|id| self.not_given.contains(id));
+        let after = match not_given.max_by_key(place) {
+            Some(newest) => {
+                let before = found().filter(|id| place(id) > place(&newest));
+                let before = before.min_by_key(place);
+                before.and_then(|before| cut.chain([before]).max_by_key(place))
+            }
+            None => cut.max_by_key(place),
+        };
+        Given {
+            records: std::mem::take(&mut self.given),
+            has_more: !self.cut.is_empty() || !self.not_given.is_empty(),
+            after,
+        }
     }
 
     /// The provenance of the record `id` of this file, in whichever of the module's tables holds
@@ -1340,6 +1664,37 @@ fn provenance_of(
     })
 }
 
+/// What counts of `value` for the size of a page.
+fn size_of_value(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Integer(_) | Value::Real(_) => size_of::<i64>(),
+        Value::Text(text) => text.len(),
+        Value::Blob(bytes) => bytes.len(),
+    }
+}
+
+/// The bytes that an answer has for `value`, in which an id is its text.
+fn written_len(value: &Value) -> usize {
+    match value {
+        Value::Text(text) => mcp::written_len(text),
+        Value::Null | Value::Integer(_) | Value::Real(_) => 2 * "-9223372036854775808".len(),
+        Value::Blob(_) => 2 * "00000000-0000-0000-0000-000000000000".len(),
+    }
+}
+
+/// A stored id, held to its stored form.
+fn stored_id(table: &'static Table, value: Option<SqlValue>) -> Result<Id, RecordError> {
+    let id = match value {
+        Some(SqlValue::Blob(bytes)) => <[u8; 16]>::try_from(bytes.as_slice()).ok(),
+        _ => None,
+    };
+    id.and_then(|bytes| Id::from_bytes(bytes).ok())
+        .ok_or(RecordError::InvalidEnvelope {
+            table: table.name,
+            column: "id",
+        })
+}
+
 /// A stored revision, held to its stored form.
 fn stored_rev(table: &'static Table, value: Option<Value>) -> Result<Rev, RecordError> {
     match value {
@@ -1401,6 +1756,7 @@ fn write_error(error: &RecordError) -> WriteError {
         RecordError::PayloadTooLong => WriteError::PayloadTooLong,
         RecordError::InvalidLink => WriteError::InvalidLink,
         RecordError::NotInConsumer => WriteError::NotInConsumer,
+        RecordError::NotRead => WriteError::NotRead,
         RecordError::UnknownQuery => WriteError::UnknownQuery,
         RecordError::QueryNotAllowed { .. } => WriteError::QueryNotAllowed,
         RecordError::Unavailable(_) => WriteError::ModuleUnavailable,

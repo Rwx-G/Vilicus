@@ -49,7 +49,7 @@
 //!     > {
 //!         Ok((vilicus_proto::plugin_state::StateReply::Absent, given))
 //!     }
-//!     async fn remove_state(&self, _: vilicus_types::Id) -> std::io::Result<()> {
+//!     async fn remove_state(&self, _: vilicus_core::plugin_state::OwnedPlugin) -> std::io::Result<()> {
 //!         Ok(())
 //!     }
 //! }
@@ -601,7 +601,7 @@ impl<I: Issuer> Tools for Pipeline<I> {
         self.states.act(plugin, asked, consumed).await
     }
 
-    async fn remove_state(&self, plugin: Id) -> std::io::Result<()> {
+    async fn remove_state(&self, plugin: OwnedPlugin) -> std::io::Result<()> {
         self.states.remove(plugin).await
     }
 }

@@ -68,7 +68,7 @@ fn opens(home: &Home, plugin: OwnedPlugin, root: &PluginStateRoot) -> bool {
 
 /// What is on the disk for `plugin`, all its files one after the other.
 fn on_disk(home: &Home, plugin: OwnedPlugin) -> Vec<u8> {
-    let directory = directory_of(&home.core.data, plugin.id);
+    let directory = directory_of(&home.core.data, plugin);
     let files = std::fs::read_dir(directory).expect("a directory");
     let paths = files.map(|file| file.expect("read").path());
     paths
@@ -173,7 +173,7 @@ fn nothing_is_read_or_written_while_the_owner_is_locked() {
         }
     };
     refused();
-    assert!(!directory_of(&home.core.data, plugin.id).exists());
+    assert!(!directory_of(&home.core.data, plugin).exists());
 
     home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
     assert_eq!(
@@ -219,7 +219,7 @@ fn waiting(
     asked: StateRequest,
     meanwhile: impl FnOnce(),
 ) -> Done {
-    let files = Arc::clone(&states.of(plugin.id).is_removed);
+    let files = Arc::clone(&states.of(plugin).is_removed);
     let held = home.core.wait(Arc::clone(&files).lock_owned());
     let waits = {
         let states = states.clone();
@@ -407,14 +407,19 @@ fn a_plugin_that_is_removed_leaves_no_store() {
     home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
     let states = states(&home);
     let (plugin, other) = (new_plugin(Some(ella())), new_plugin(Some(ella())));
-    for one in [plugin, other] {
+    // The same plugin, of another owner.
+    let shared = OwnedPlugin {
+        owner: None,
+        ..plugin
+    };
+    for one in [plugin, other, shared] {
         assert_eq!(put(&home, &states, one, "a", b"1"), Ok(StateReply::Stored));
     }
     assert!(home.lock(ella()));
-    let directory = directory_of(&home.core.data, plugin.id);
+    let directory = directory_of(&home.core.data, plugin);
     assert!(directory.exists());
     for _ in 0..2 {
-        home.core.wait(states.remove(plugin.id)).expect("removed");
+        home.core.wait(states.remove(plugin)).expect("removed");
         assert!(!directory.exists());
     }
     home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
@@ -424,9 +429,10 @@ fn a_plugin_that_is_removed_leaves_no_store() {
     );
     assert!(!directory.exists());
     assert_eq!(get(&home, &states, other, "a"), found(b"1"));
+    assert_eq!(get(&home, &states, shared, "a"), found(b"1"));
     // One that never stored anything.
     home.core
-        .wait(states.remove(new_plugin(None).id))
+        .wait(states.remove(new_plugin(None)))
         .expect("removed");
 }
 

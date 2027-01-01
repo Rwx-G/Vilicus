@@ -16,7 +16,7 @@ use vilicus_proto::SocketKind;
 use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::mcp::{self, Arguments, Fault, Incoming, McpAnswer, McpRequest, Object, Tool};
 use vilicus_proto::plugin_state::{StateReply, StateRequest};
-use vilicus_types::{CallId, ClientError, ClientFacingError, Id};
+use vilicus_types::{CallId, ClientError, ClientFacingError};
 
 use crate::instances::Instance;
 use crate::plugin_state::{OwnedPlugin, StateRefused};
@@ -74,7 +74,7 @@ pub trait Tools: Sealed + Send + Sync + 'static {
     ) -> impl Future<Output = Result<(StateReply, Consumed), StateRefused>> + Send;
 
     /// Removes the state of `plugin`, which stores nothing any more.
-    fn remove_state(&self, plugin: Id) -> impl Future<Output = io::Result<()>> + Send;
+    fn remove_state(&self, plugin: OwnedPlugin) -> impl Future<Output = io::Result<()>> + Send;
 }
 
 /// MCP with one AI process, and the tools it is given.

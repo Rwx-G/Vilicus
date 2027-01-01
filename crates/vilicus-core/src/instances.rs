@@ -452,17 +452,12 @@ impl<T: Tools> Instances<T> {
     }
 
     /// [Stops](Self::stop) the plugin that `instance` is, and removes its state, whether or not its owner is unlocked. It
-    /// stores nothing any more.
+    /// stores nothing any more. It goes on when its caller goes away. Whoever calls it records it, with the member.
     pub async fn remove(&self, instance: &Instance) -> Result<(), NotRemoved> {
-        let stopped = self.stop(instance).await;
-        if stopped == Err(NotStopped::NameTaken) {
-            return Err(NotRemoved::Stop(NotStopped::NameTaken));
-        }
-        if let Some(plugin) = instance.plugin_id() {
-            let removed = self.changes.tools.remove_state(plugin).await;
-            removed.map_err(NotRemoved::State)?;
-        }
-        stopped.map_err(NotRemoved::Stop)
+        let (changes, instance) = (Arc::clone(&self.changes), instance.clone());
+        let removing = tokio::spawn(async move { changes.remove(&instance).await });
+        let gone = || Err(NotRemoved::Stop(NotStopped::MayRun));
+        removing.await.unwrap_or_else(|_| gone())
     }
 }
 
@@ -570,6 +565,18 @@ impl<T: Tools> Changes<T> {
         self.end(unit).await
     }
 
+    async fn remove(&self, instance: &Instance) -> Result<(), NotRemoved> {
+        let stopped = self.stop(instance).await;
+        if stopped == Err(NotStopped::NameTaken) {
+            return Err(NotRemoved::Stop(NotStopped::NameTaken));
+        }
+        if let Some(plugin) = instance.owned_plugin() {
+            let removed = self.tools.remove_state(plugin).await;
+            removed.map_err(NotRemoved::State)?;
+        }
+        stopped.map_err(NotRemoved::Stop)
+    }
+
     /// Has systemd stop `unit`, which was cut off.
     async fn end(&self, unit: &PeerUnit) -> Result<(), NotStopped> {
         let ended = if self.ask(Change::Stop, unit).await == Changed::Refused {
@@ -622,13 +629,18 @@ impl<T: Tools> Changes<T> {
         let mut of_members = self.of_members();
         for (unit, was) in of_members.extract_if(|_, one| self.is_over(*one)) {
             log::line(format_args!("{unit}: its owner was locked"));
+            // Here, and not in the task: a start that comes next makes another socket, once it has `of_members`.
+            let cut = self.sockets.cut_off(&unit);
             let changes = Arc::clone(self);
-            tokio::spawn(async move { changes.end_locked(&unit, was).await });
+            tokio::spawn(async move {
+                cut.await;
+                changes.end_locked(&unit, was).await;
+            });
         }
     }
 
+    /// Has systemd stop `unit`, which was cut off as its owner was locked.
     async fn end_locked(&self, unit: &PeerUnit, was: OfMember) {
-        self.sockets.cut_off(unit).await;
         let mut served = self.served.lock().await;
         // It may have been stopped since, or be another start of it.
         if served.get(unit).and_then(|one| one.of_member) == Some(was) {

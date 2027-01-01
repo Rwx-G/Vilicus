@@ -43,8 +43,8 @@ struct NoTools;
 
 impl Sealed for NoTools {}
 
-/// The plugins whose state was removed. One test removes any.
-static REMOVED: StdMutex<Vec<Id>> = StdMutex::new(Vec::new());
+/// The plugins whose state was removed.
+static REMOVED: StdMutex<Vec<OwnedPlugin>> = StdMutex::new(Vec::new());
 
 impl Tools for NoTools {
     type Read = ();
@@ -72,7 +72,7 @@ impl Tools for NoTools {
         Err(StateRefused::Unavailable)
     }
 
-    async fn remove_state(&self, plugin: Id) -> std::io::Result<()> {
+    async fn remove_state(&self, plugin: OwnedPlugin) -> std::io::Result<()> {
         REMOVED.lock().expect("held").push(plugin);
         Ok(())
     }
@@ -356,16 +356,19 @@ fn a_plugin_that_is_removed_is_stopped_first() {
     let name = plugin.unit().as_str().replace("vilicus-plugin@", "");
     let name = name.trim_end_matches(".service");
     let other = Instance::plugin(name, crate::tokens::tests::id(93)).expect("a name");
+    let is_removed = |one: &Instance| {
+        let one = one.owned_plugin().expect("a plugin");
+        REMOVED.lock().expect("held").contains(&one)
+    };
     let removed = host.core.block_on(host.instances.remove(&other));
     let taken = NotStopped::NameTaken;
     assert!(matches!(removed, Err(NotRemoved::Stop(why)) if why == taken));
     assert!(host.runs(&plugin));
-    assert_eq!(*REMOVED.lock().expect("held"), []);
+    assert!(!is_removed(&other));
     let removed = host.core.block_on(host.instances.remove(&plugin));
     removed.expect("removed");
     assert!(!host.runs(&plugin));
-    let id = plugin.plugin_id().expect("a plugin");
-    assert_eq!(*REMOVED.lock().expect("held"), [id]);
+    assert!(is_removed(&plugin));
 }
 
 #[test]
@@ -731,6 +734,18 @@ fn a_start_whose_caller_goes_away_is_undone() {
 }
 
 /// A stop goes on without whoever asked for it.
+#[test]
+fn a_removal_whose_caller_goes_away_is_done() {
+    let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin_of_ella());
+    let own = plugin.owned_plugin().expect("a plugin");
+    let is_removed = || REMOVED.lock().expect("held").contains(&own);
+    host.core.block_on(async {
+        let removing = host.instances.remove(&plugin);
+        assert!(matches!(first(removing, async {}).await, First::B(())));
+    });
+    eventually("its state is there", is_removed);
+}
+
 #[test]
 fn a_stop_whose_caller_goes_away_is_done() {
     let (host, plugin) = (Host::new(QUEUED, QUEUED), plugin());

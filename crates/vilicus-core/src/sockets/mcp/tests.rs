@@ -9,7 +9,7 @@ use std::time::Duration;
 use vilicus_proto::frame;
 use vilicus_proto::plugin_state::StateValue;
 use vilicus_types::{
-    DataType, EffectiveTaint, ErrorCode, MessageKey, Principal, RetryClass, Taint,
+    DataType, EffectiveTaint, ErrorCode, Id, MessageKey, Principal, RetryClass, Taint,
 };
 
 use super::*;
@@ -152,6 +152,9 @@ impl Tools for Counted {
                 Ok((StateReply::Found(value.expect("short")), mail))
             }
             StateRequest::Put { name, .. } if name.as_str() == "full" => Err(StateRefused::Full),
+            StateRequest::Put { name, .. } if name.as_str() == "broken" => {
+                Err(StateRefused::Unavailable)
+            }
             StateRequest::Put { .. } => {
                 self.stored.lock().expect("held").push(consumed);
                 Ok((StateReply::Stored, Consumed::NOTHING))
@@ -161,7 +164,7 @@ impl Tools for Counted {
         }
     }
 
-    async fn remove_state(&self, _: Id) -> std::io::Result<()> {
+    async fn remove_state(&self, _: OwnedPlugin) -> std::io::Result<()> {
         Ok(())
     }
 }

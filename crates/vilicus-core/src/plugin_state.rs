@@ -66,8 +66,9 @@ const MIGRATIONS: &[FrozenMigration<'static>] = &[FrozenMigration {
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// A plugin, and whose it is, as the Core knows them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A plugin, and whose it is, as the Core knows them. The same plugin of another owner is another one, with a store of
+/// its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OwnedPlugin {
     /// The plugin.
     pub id: Id,
@@ -92,6 +93,9 @@ pub enum StateRefused {
     TooOften,
     /// The store would hold too many values, or too many bytes.
     Full,
+    /// The plugin is of the household, and its process called a tool for the own partition of a member: what it stores
+    /// could be theirs, and would be readable while they are locked.
+    Personal,
     /// The plugin was removed.
     Removed,
     /// It could not be done, and the log says why. Whether a change was made is not known.
@@ -105,6 +109,7 @@ impl StateRefused {
             Self::OwnerLocked => "state.owner_locked",
             Self::TooOften => "state.too_often",
             Self::Full => "state.full",
+            Self::Personal => "state.personal",
             Self::Removed => "state.removed",
             Self::Unavailable => "state.unavailable",
         }
@@ -121,6 +126,7 @@ impl ClientFacingError for StateRefused {
             Self::OwnerLocked => "error.state.owner_locked",
             Self::TooOften => "error.state.too_often",
             Self::Full => "error.state.full",
+            Self::Personal => "error.state.personal",
             Self::Removed => "error.state.removed",
             Self::Unavailable => "error.state.unavailable",
         })
@@ -129,7 +135,9 @@ impl ClientFacingError for StateRefused {
     fn retry_class(&self) -> RetryClass {
         match self {
             Self::TooOften => RetryClass::Retryable,
-            Self::OwnerLocked | Self::Full | Self::Removed => RetryClass::NotRetryable,
+            Self::OwnerLocked | Self::Full | Self::Personal | Self::Removed => {
+                RetryClass::NotRetryable
+            }
             Self::Unavailable => RetryClass::UnknownOutcome,
         }
     }
@@ -173,7 +181,7 @@ struct OfPlugin {
 #[derive(Clone)]
 pub(crate) struct PluginStates {
     household: Household,
-    plugins: Arc<Mutex<HashMap<Id, Arc<OfPlugin>>>>,
+    plugins: Arc<Mutex<HashMap<OwnedPlugin, Arc<OfPlugin>>>>,
 }
 
 impl PluginStates {
@@ -185,7 +193,7 @@ impl PluginStates {
         }
     }
 
-    fn of(&self, plugin: Id) -> Arc<OfPlugin> {
+    fn of(&self, plugin: OwnedPlugin) -> Arc<OfPlugin> {
         let mut plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(plugins.entry(plugin).or_default())
     }
@@ -198,7 +206,7 @@ impl PluginStates {
         asked: StateRequest,
         consumed: Consumed,
     ) -> Result<(StateReply, Consumed), StateRefused> {
-        let of_plugin = self.of(plugin.id);
+        let of_plugin = self.of(plugin);
         let is_admitted = {
             let mut rate = of_plugin
                 .rate
@@ -235,7 +243,7 @@ impl PluginStates {
 
     /// Removes the store of `plugin`, whose owner may be locked, and refuses its requests from now on. To be done again
     /// when it fails: what is left opens with the key of its owner still.
-    pub(crate) async fn remove(&self, plugin: Id) -> io::Result<()> {
+    pub(crate) async fn remove(&self, plugin: OwnedPlugin) -> io::Result<()> {
         let gone = || io::Error::other("the Core is stopping");
         let execution = self.household.execution().ok_or_else(gone)?;
         let data = self.household.data().ok_or_else(gone)?;
@@ -253,8 +261,11 @@ impl PluginStates {
     }
 }
 
-fn directory_of(data: &Path, plugin: Id) -> PathBuf {
-    data.join(DIRECTORY).join(plugin.to_string())
+/// The directory of the store of `plugin`, which is not that of the same plugin of another owner.
+fn directory_of(data: &Path, plugin: OwnedPlugin) -> PathBuf {
+    let OwnedPlugin { id, owner } = plugin;
+    let name = owner.map_or_else(|| format!("{id}.home"), |owner| format!("{id}.{owner}"));
+    data.join(DIRECTORY).join(name)
 }
 
 fn remove_directory(directory: &Path) -> io::Result<()> {
@@ -333,7 +344,7 @@ struct Store {
 
 impl Store {
     fn of(data: &Path, plugin: OwnedPlugin) -> Self {
-        let directory = directory_of(data, plugin.id);
+        let directory = directory_of(data, plugin);
         Self {
             plugin: plugin.id,
             file: ModuleFile::new(directory, STORE, plugin.partition()),

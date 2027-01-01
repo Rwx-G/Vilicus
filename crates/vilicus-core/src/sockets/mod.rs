@@ -347,21 +347,28 @@ impl Sockets {
         peers.contains_key(unit) && self.directory.has_socket(unit)
     }
 
-    /// Closes the socket of `unit`, if it has one, and ends its connections. Once this returns no request of them is
-    /// answered any more, and what was granted over them is undone. An action that began goes on to its audit entry.
-    pub(crate) async fn cut_off(&self, unit: &PeerUnit) {
+    /// Closes the socket of `unit`, if it has one, and tells its connections to end: at once, before what it gives is
+    /// waited for. Once that is done no request of them is answered any more, and what was granted over them is undone. An
+    /// action that began goes on to its audit entry.
+    #[must_use = "its connections have not ended yet"]
+    pub(crate) fn cut_off(&self, unit: &PeerUnit) -> impl Future<Output = ()> + Send + use<> {
         let served = {
             let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
             peers.remove(unit)
         };
-        let Some(Served { closed, open }) = served else {
-            return;
-        };
-        closed.begin();
-        if !open.none(tokio::time::Instant::now() + CUT_OFF).await {
-            log::line(format_args!(
-                "peer/{unit}: closed, and a connection has not ended yet"
-            ));
+        if let Some(served) = &served {
+            served.closed.begin();
+        }
+        let unit = unit.clone();
+        async move {
+            let Some(Served { open, .. }) = served else {
+                return;
+            };
+            if !open.none(tokio::time::Instant::now() + CUT_OFF).await {
+                log::line(format_args!(
+                    "peer/{unit}: closed, and a connection has not ended yet"
+                ));
+            }
         }
     }
 

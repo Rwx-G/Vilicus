@@ -153,6 +153,16 @@ fn an_older_alert_is_not_shown_to_who_came_after_it() {
     settle(&mut store, &[noe()], None);
     assert_eq!(listed(&mut store, noe()).alerts, []);
     assert_eq!(listed(&mut store, ella()).alerts.len(), 1);
+
+    // Nor do they leave a mark on it.
+    let number = queue::number_of(id);
+    for (adult, kept) in [(noe(), vec![]), (ella(), vec![(id, 1)])] {
+        let of_them = within(&mut store, |tables| {
+            queue::mark_seen(tables, adult, [(number, 1)].into_iter())?;
+            tables.alerts_seen(AlertRecipient::Member(adult))
+        });
+        assert_eq!(of_them, kept);
+    }
 }
 
 /// D189: while there is no adult the administrator has what is for them, and the first adult has it at once, unless it is
@@ -201,6 +211,8 @@ fn an_answer_leaves_out_no_security_alert_without_saying_so() {
     assert!(first.alerts.iter().all(|one| one.is_security));
     let raised: Vec<_> = first.alerts.iter().map(|one| one.last_raised_at).collect();
     assert!(raised.is_sorted_by(|one, next| one > next));
+    let newest = i64::try_from(security).expect("small") - 1;
+    assert_eq!(raised[0], later(newest), "the oldest are left out");
     let left = |all, security| UnseenAlerts { all, security };
     assert_eq!((first.left_out, first.left_out_seen), (left(8, 5), 0));
 
@@ -259,6 +271,23 @@ fn a_security_alert_stays_until_everybody_saw_it() {
     mark(&mut store, ella(), 2);
     assert!(!stays(&mut store));
     assert!(all(&mut store).len() as u64 > ALERT_QUEUE_MAX);
+}
+
+/// AC8: one that was sent to the administrator stays until they saw it, as they have no row among the members.
+#[test]
+fn a_security_alert_stays_until_the_administrator_saw_it() {
+    let mut store = filled("shown-room-admin", |number| refused(member(number)));
+    let admin = member(5000);
+    settle(&mut store, &[], Some(admin));
+    let id = all(&mut store)[0].id;
+    deliver(&mut store, id, ADMIN);
+    raise(&mut store, &refused(member(6001)));
+    assert!(find(&all(&mut store), &refused(member(0))).is_some());
+    within(&mut store, |tables| {
+        queue::mark_seen(tables, admin, [(queue::number_of(id), 1)].into_iter())
+    });
+    raise(&mut store, &refused(member(6002)));
+    assert!(find(&all(&mut store), &refused(member(0))).is_none());
 }
 
 /// AC9: each account has its own numbers.

@@ -61,6 +61,7 @@ mod migration;
 mod migration_copy;
 mod outbox;
 mod record_key;
+mod rekeyed_copy;
 mod schema;
 mod wrappers;
 
@@ -78,8 +79,9 @@ pub use core_db::{
     Acknowledger, AdministratorRow, AlertDeliveryRow, AlertId, AlertPushRow, AlertRecipient,
     AlertRow, AuditCheckResult, AuditCheckRow, AuditDifferenceRow, AuditLossRow, AuditSinkRow,
     AuditSpoolRow, AuditWatchRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockMove, ClockRow,
-    CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow, MemberRow,
-    Moment, NewAlert, NewDeadline, PasskeyRow, PrivateDestinationRow, PushDestinationRow, PushId,
+    CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow,
+    FormerDestinationId, FormerDestinationRow, MemberRow, Moment, NewAlert, NewDeadline,
+    PasskeyRow, PassphraseIntentRow, PrivateDestinationRow, PushDestinationRow, PushId,
     PushTimeRow, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow, WipedText,
     WrapperCounterRow, create_core, open_core,
 };
@@ -100,6 +102,7 @@ pub use journal::{AuthorityKind, CallKey, JournalEntry, JournalPurge, JournalRow
 pub use migration::FrozenMigration;
 pub use outbox::{EffectIntent, EffectRow, EffectState};
 pub use record_key::Shredded;
+pub use rekeyed_copy::RekeyedCopies;
 pub use schema::{
     ColumnInfo, ForeignKey, IndexColumn, IndexInfo, Schema, SchemaObject, TableInfo, TableKind,
 };

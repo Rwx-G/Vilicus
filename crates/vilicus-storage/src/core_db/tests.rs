@@ -671,6 +671,8 @@ fn pages_of_an_older_copy_are_refused_beside_today_s() {
         assert!(tables.insert_administrator(&administrator(1))?);
         assert!(tables.insert_member(&member(1))?);
         assert!(tables.insert_enrollment_intent(&enrollment_intent(2))?);
+        assert!(tables.insert_passphrase_intent(&passphrase_intent(1))?);
+        tables.insert_former_destination(&push_destination(1), moment(1))?;
         assert!(tables.remove_device(device(1).id)?);
         assert!(tables.insert_device(&device(2))?);
         tables.set_push_destination(&push_destination(2))?;
@@ -1611,6 +1613,111 @@ fn the_devices_are_kept_until_they_are_removed() {
         assert!(tables.remove_device(both[0].id)?);
         assert!(!tables.remove_device(both[0].id)?);
         assert_eq!(tables.devices()?, both[1..]);
+        Ok(())
+    });
+}
+
+/// Story 9.9: a passkey is removed by its credential id, and the others stay.
+#[test]
+fn a_passkey_is_removed_alone() {
+    let (_, mut store) = created("core-passkey-removed");
+    within(&mut store, |tables| {
+        for number in [1, 2, 3] {
+            assert!(tables.insert_passkey(&passkey(number))?);
+        }
+        assert!(tables.remove_passkey(&passkey(2).credential_id)?);
+        assert!(!tables.remove_passkey(&passkey(2).credential_id)?);
+        assert_eq!(tables.passkeys()?, [passkey(1), passkey(3)]);
+        Ok(())
+    });
+}
+
+/// Story 9.9: the language of one member changes, and nothing else of them or of another.
+#[test]
+fn a_member_changes_their_language_alone() {
+    let (_, mut store) = created("core-language");
+    let other = |of: Language| match of {
+        Language::French => Language::English,
+        Language::English => Language::French,
+    };
+    within(&mut store, |tables| {
+        for number in [1, 2] {
+            assert!(tables.insert_member(&member(number))?);
+        }
+        let changed = MemberRow {
+            language: other(member(1).language),
+            ..member(1)
+        };
+        assert!(tables.set_member_language(changed.id, changed.language)?);
+        assert!(!tables.set_member_language(member(3).id, changed.language)?);
+        assert_eq!(tables.members()?, [changed, member(2)]);
+        Ok(())
+    });
+}
+
+fn passphrase_intent(number: u8) -> PassphraseIntentRow {
+    PassphraseIntentRow {
+        member: subject(number),
+        wrapper: subject(number + 100),
+        with_keys: number.is_multiple_of(2),
+        intended_at: at(i64::from(number)),
+    }
+}
+
+/// Story 9.9: what is intended for a passphrase is read back as it was given, once for each member, until it is removed.
+#[test]
+fn an_intent_of_a_passphrase_is_one_of_each_member() {
+    let (dir, mut store) = created("core-passphrase-intent");
+    let both = [passphrase_intent(1), passphrase_intent(2)];
+    within(&mut store, |tables| {
+        for one in &both {
+            assert!(tables.insert_passphrase_intent(one)?);
+        }
+        let again = PassphraseIntentRow {
+            wrapper: subject(9),
+            ..both[0]
+        };
+        assert!(!tables.insert_passphrase_intent(&again)?);
+        Ok(())
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        assert_eq!(tables.passphrase_intents()?, both);
+        tables.remove_passphrase_intent(both[0].member)?;
+        assert_eq!(tables.passphrase_intents()?, both[1..]);
+        Ok(())
+    });
+}
+
+/// Story 9.9: a former destination is read back as it was given until it is removed, and one that has the id of another
+/// that is gone is not removed in its place.
+#[test]
+fn a_former_destination_is_kept_until_it_is_told() {
+    let (_, mut store) = created("core-former-destination");
+    within(&mut store, |tables| {
+        tables.insert_former_destination(&push_destination(1), moment(1))?;
+        let [first] = &tables.former_destinations()?[..] else {
+            panic!("one");
+        };
+        let given = push_destination(1);
+        assert_eq!(
+            (first.recipient, &first.host, first.port, &first.topic),
+            (given.recipient, &given.host, given.port, &given.topic)
+        );
+        assert!(first.token == given.token, "the token");
+        assert_eq!(
+            (first.language, first.replaced_at),
+            (given.language, moment(1))
+        );
+        assert!(!format!("{first:?}").contains(&given.topic));
+        assert!(tables.remove_former_destination(first)?);
+        assert!(!tables.remove_former_destination(first)?);
+        tables.insert_former_destination(&push_destination(2), moment(2))?;
+        let second = tables.former_destinations()?;
+        assert_eq!(second[0].id, first.id, "the id of the one that is gone");
+        assert!(!tables.remove_former_destination(first)?);
+        assert_eq!(tables.former_destinations()?, second);
         Ok(())
     });
 }

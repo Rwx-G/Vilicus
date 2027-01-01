@@ -277,8 +277,8 @@ household, and neither does the code: they let a person begin, and that person c
 ### Another adult
 
 An adult of the household adds another one, at a terminal of the host. You need root there, an adult who types their own passphrase, and
-the person to add beside you, with their device, pen and paper, and the phone their notifications go to. Neither root nor the
-administrator adds anybody alone.
+the person to add beside you, with their device, pen and paper, a dictionary, and the phone their notifications go to. Neither root
+nor the administrator adds anybody alone.
 
 ```
 sudo vilicus member add
@@ -295,18 +295,20 @@ sudo vilicus member add
    browser, with every tab of Vilicus closed before. Type yes only when you see on their device that they are signed in, and no if they
    cannot. **Only what you see there counts.**
 
-Every adult is told that somebody was added, by whom and when. The new member has their own data at once, and nothing of what the
-household shares: this version cannot let them in yet. Whoever nobody checked at step 4 is to be let in by no version.
+Every adult gets a notification when somebody was added. It says that there is something, and not what: tell them yourself. Who was
+added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
+The new member has their own data at once, and nothing of what the household shares: this version cannot let them in yet. Whoever
+nobody checked at step 4 is to be let in by no version.
 
 | What happened | What to do |
 |---|---|
-| The passphrase was wrong | Again, after a moment. It is in the audit log, and counts together with the wrong ones in the browser |
-| The time is over, the adult who adds locked their data or their time to be unlocked ended, or Vilicus stopped meanwhile | The command again. Nothing of the new one is stored, and what they wrote down opens nothing. The adults are told that it ended. Delete the passkey that begins with "Member" on the device |
+| The passphrase was wrong | Again, after a moment that grows with each wrong one. The host has a delay of its own: wrong ones in a browser do not count here, nor these there. It is in the audit log |
+| The time is over, the adult who adds locked their data or their time to be unlocked ended, or Vilicus stopped meanwhile | The command again. Nothing of the new one is stored, and what they wrote down opens nothing. Every adult gets a notification of this too. Delete the passkey that begins with "Member" on the device |
 | The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
 | The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
 | The command ended before step 4, and there is a new member | Run it again: it goes straight to that step, and adds nobody else before |
 | They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. This version has no way to remove them, and adds nobody else meanwhile |
-| An alert says that an adult was added, and none of you did it | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
+| A notification comes that nobody can explain, and the log of the Core says that an adult was added whom none of you added | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
 
 ### Another admin recovery code
 

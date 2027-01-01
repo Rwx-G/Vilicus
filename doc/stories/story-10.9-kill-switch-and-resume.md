@@ -2,7 +2,7 @@
 title: 'Kill switch and resume'
 epic: 10
 story: 9
-status: draft
+status: review
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-30, FR-12, FR-3, I10, I12, AD-11, D31, D86, D101]

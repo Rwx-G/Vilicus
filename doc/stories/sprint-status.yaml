@@ -152,7 +152,7 @@ development_status:
   10-6-elevated-tier-1-queue-and-light-confirmation: ready-for-dev
   10-7-journal-undo-for-members: ready-for-dev
   10-8-caps-detectors-and-daily-digest: ready-for-dev
-  10-9-kill-switch-and-resume: ready-for-dev
+  10-9-kill-switch-and-resume: review
   10-10-model-connector-interface-and-provider-policy: ready-for-dev
   10-11-provider-configuration-and-credential-delivery: ready-for-dev
   10-12-channel-model-against-a-channel-test-double: ready-for-dev

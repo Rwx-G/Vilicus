@@ -1183,18 +1183,24 @@ for (const browser of CHOSEN) {
           dispatchEvent(new PopStateEvent("popstate"));
         }, path);
 
-      // What the page was about to read as it was left is not read any more: each tab has two readings in the queue,
-      // behind the lock that is held here.
-      await page.evaluate(() => {
-        void navigator.locks.request("vilicus-session", () => new Promise((resolve) => (globalThis.release = resolve)));
-      });
+      // What the page was about to read as it was left is not read any more: each tab has three readings in the queue,
+      // behind the lock that is held here. It is granted once what the pages read before is read.
+      await page.evaluate(
+        () =>
+          new Promise((granted) => {
+            void navigator.locks.request("vilicus-session", () => {
+              granted();
+              return new Promise((resolve) => (globalThis.release = resolve));
+            });
+          }),
+      );
       await move(1);
       const waiting = () =>
         page.evaluate(async () => {
           const { held, pending } = await navigator.locks.query();
           return [...held, ...pending].filter(({ name }) => name === "vilicus-session").length;
         });
-      await until("the readings of both tabs", async () => (await waiting()) >= 5);
+      await until("the readings of both tabs", async () => (await waiting()) >= 7);
       await goTo("/check");
       await title("check.title").waitFor();
       asked.length = 0;

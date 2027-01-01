@@ -12,7 +12,7 @@ import { byItself, routes } from "../src/api/client-api.generated.ts";
 import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
-import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
+import { CHOSEN, launchForPasskeys } from "./browsers.mjs";
 import { witness } from "./server.mjs";
 
 /** Some of what a test asks of a browser has no end of its own, as `evaluate`. No test takes a quarter of this. */
@@ -150,12 +150,14 @@ before(async () => {
 });
 after(() => {
   const file = { rp_id: NAME, origin: ORIGIN, cases: ceremonies };
-  writeFileSync("/tmp/shots/browsers.json", `${JSON.stringify(file, null, 1)}\n`);
+  // Of one browser alone it is not the whole file that is replayed.
+  const name = process.env.BROWSER ? `browsers-${process.env.BROWSER}` : "browsers";
+  writeFileSync(`/tmp/shots/${name}.json`, `${JSON.stringify(file, null, 1)}\n`);
   // The server would keep the process.
   setTimeout(() => process.exit(), 1000).unref();
 });
 
-for (const browser of BROWSERS) {
+for (const browser of CHOSEN) {
   describe(browser.name, () => {
     let launched;
     let context;

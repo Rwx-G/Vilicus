@@ -342,6 +342,7 @@ is_signed_out() { does signed GET /api/v1/session; echo "$came" | grep -q sessio
 root_checks() {
   root_runs "vilicus status, before the check" 5 status
   shows "NOBODY CHECKED WHO THE FIRST MEMBER IS"
+  gets "nobody signs in as them before it" 403 login.unchecked sign-in
   types ""
   wait_for "the member is signed out" is_signed_out
   types yes
@@ -440,6 +441,11 @@ at_a_terminal "a further browser is paired, and the command is stopped" 1 "${to_
   expect "1 passkey(s) and 2 paired device(s)" expect "the page went on: " send '\x04' \
   expect "nobody checked that it is theirs" -- /usr/bin/vilicus device pair
 code=$(sudo grep -aoE '\b[0-9]{3}-[0-9]{4}-[0-9]{4}\b' "$work/screen" | tail -1)
+sudo chown -R "$(id -u)" "$further"
+gets "the browser is told that it is paired" 200 '"kind":"paired"' paired
+gets "nobody signs in there before the check" 403 login.unchecked sign-in
+root_runs "vilicus status, before the check of a browser" 5 status
+shows "NOBODY CHECKED THE BROWSER THAT WAS PAIRED LAST, for a member"
 at_a_terminal "the next command checks it" 0 expect "Type yes to go on: " send 'yes\n' expect "yes or no: " \
   answer "python3 $here/administrator_browser.py $further $setup $authority enter-paired >/dev/null && echo yes" \
   expect "The browser of Ella is paired" -- /usr/bin/vilicus device pair

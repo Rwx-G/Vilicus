@@ -31,7 +31,7 @@
 
 use vilicus_crypto::{EnrollmentToken, HouseholdKey, MemberDek, SecretText};
 use vilicus_proto::admin::{AdminToken, HostEnrollment};
-use vilicus_proto::client::{NewMember, SetupCode};
+use vilicus_proto::client::{NewMember, SetupCode, normalized};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_storage::{AdditionRow, EnrollmentIntentRow, WrapperChange};
 use vilicus_types::ONE_TIME_TOKEN_LIFETIME;
@@ -165,11 +165,13 @@ pub(super) fn seconds(left: Duration) -> u16 {
     u16::try_from(left.as_secs()).unwrap_or(u16::MAX)
 }
 
-/// Whether the others would not tell a new member of that `name` from one there is.
-fn is_taken(known: &Known, name: &str) -> bool {
-    let name = name.to_lowercase();
-    let mut names = known.members.iter().map(|row| row.name.to_lowercase());
-    names.any(|other| other == name)
+/// Whether one of `members` has that `name` already, for somebody who types it at a terminal: in whatever form its letters
+/// come, and without regard to case. The others could not tell the two apart, and a command that takes a name would find
+/// neither.
+pub(super) fn is_taken(members: &[MemberRow], name: &str) -> bool {
+    let typed = |name: &str| normalized(&name.to_lowercase());
+    let name = typed(name);
+    members.iter().any(|row| typed(&row.name) == name)
 }
 
 /// The adults who may add another one, as far as `known` says. The one place that says so at the command: a suspended adult
@@ -324,7 +326,7 @@ impl Access {
                 return Err(CannotAdd::NotAMember);
             }
             let name = checked_name(&new.name).map_err(|_| CannotAdd::Name)?;
-            if is_taken(&known, &name) {
+            if is_taken(&known.members, &name) {
                 return Err(CannotAdd::NameTaken);
             }
             name
@@ -796,6 +798,10 @@ impl Access {
             // suspended since is to be asked here too (Story 9.10).
             let is_as_asked = by.is_some_and(|(by, asked)| household.is_as_asked(by, asked));
             if !is_as_asked || !tables.additions()?.iter().any(is_added) {
+                return Ok(Err(ApiError::SessionEnded));
+            }
+            // The browser is told that it is over, and not that there is somebody of that name.
+            if is_taken(&tables.members()?, &intent.member().name) {
                 return Ok(Err(ApiError::SessionEnded));
             }
             if let Some(refused) = told_of_unstorable(tables, &intent)? {

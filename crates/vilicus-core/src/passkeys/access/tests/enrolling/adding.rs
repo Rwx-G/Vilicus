@@ -10,7 +10,7 @@ use vilicus_types::{ARGON2ID_CONCURRENCY_LIMIT, ONE_TIME_TOKEN_LIFETIME, PASSPHR
 use super::*;
 use crate::execution::tests::begun;
 use crate::keys::tests::secret_text;
-use crate::passkeys::access::adding::CannotAdd;
+use crate::passkeys::access::adding::{CannotAdd, is_taken};
 
 const WRONG: &str = "quartz umbrella ninety candle";
 
@@ -684,6 +684,45 @@ fn an_added_adult_is_not_stored_after_a_lock() {
     let late = core.access.also_intended(intent, 1);
     // They are locked once it was let through, and before it is stored.
     home.lock(&home.ella.session);
+    let refused = core.wait(core_db.intend_wrapper_write_with(counter, late));
+    let refused = refused.expect("ran").map(drop);
+    assert_eq!(refused, Err(ApiError::SessionEnded));
+    assert_eq!(home.wizard.counter().intended, None);
+}
+
+/// No two members have one name for somebody who types it, and that is asked again in the transaction that stores.
+#[test]
+fn the_name_of_an_added_adult_is_of_nobody_else() {
+    let _alone = alone();
+    let home = Home::new("adding-same-name");
+    let [ella] = &*home.wizard.members() else {
+        panic!("one member");
+    };
+    let called = |name: &str| MemberRow {
+        id: new_id(),
+        name: name.to_owned(),
+        ..ella.clone()
+    };
+    // Composed, in two characters, and in capitals of either form.
+    let zoe = [called("Zo\u{e9}")];
+    for same in ["Zo\u{e9}", "zoe\u{301}", "ZO\u{c9}", "ZOE\u{301}"] {
+        assert!(is_taken(&zoe, same), "{same:?}");
+    }
+    for other in ["Zoe", "Zo\u{e8}", "Zo\u{e9} B"] {
+        assert!(!is_taken(&zoe, other), "{other:?}");
+    }
+
+    let noah = home.nearly(3);
+    let core = home.core();
+    let by = core.admitted(&noah.session).expect("lasts");
+    home.wizard.confirms_the_destination(&noah);
+    let (intent, ..) = core.access.whole(&by, at_once(noon())).expect("whole");
+    let counter = home.wizard.counter().confirmed.expect("written");
+    let core_db = core.core_db.get().expect("open");
+    let late = core.access.also_intended(intent, 1);
+    let other = called("NOAH");
+    let is_new = core.wait(core_db.passkeys(move |tables| tables.insert_member(&other)));
+    assert!(is_new.expect("stored"));
     let refused = core.wait(core_db.intend_wrapper_write_with(counter, late));
     let refused = refused.expect("ran").map(drop);
     assert_eq!(refused, Err(ApiError::SessionEnded));

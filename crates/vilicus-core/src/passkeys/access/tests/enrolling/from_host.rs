@@ -8,7 +8,7 @@ use vilicus_types::{ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE};
 
 use super::*;
 use crate::keys::tests::secret_text;
-use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
+use crate::passkeys::access::from_host::{CannotEnroll, NotDue, Word};
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 
 /// The refusal of a browser that has no token, or none any more.
@@ -233,6 +233,26 @@ fn an_enrollment_token_is_good_once_and_for_its_time() {
     assert_eq!(wizard.passkey_on(&held).map(drop), Err(ENDED));
     wizard.goes_on(&ella);
     wizard.ends(&ella);
+}
+
+/// Root may have another token made while a passkey is being stored. The browser of the first opens no session then, and
+/// takes nothing of the second.
+#[test]
+fn the_word_of_a_browser_is_looked_at_again_as_the_session_opens() {
+    let _alone = alone();
+    let wizard = Wizard::new("from-host-word");
+    let access = &wizard.core().access;
+    let used_up = |held: &SessionSecret| {
+        let word = Word::AtHost(SetupSession::of(held));
+        word.ends(&mut access.state(), access.now())
+    };
+    let first = wizard.brought();
+    let next = wizard.token();
+    assert_eq!(used_up(&first), Err(ENDED));
+    let second = wizard.bring(&next).expect("still good").secret;
+    assert_eq!(used_up(&first), Err(ENDED));
+    assert_eq!(used_up(&second), Ok(()));
+    assert_eq!(used_up(&second), Err(ENDED));
 }
 
 /// The token of one command does nothing of the other, and a browser that did not bring it does nothing.

@@ -51,6 +51,7 @@ So that I get a new passphrase, passkey and recovery secret, and older wrappers 
 
 **Dependencies:**
 - Story 9.13 (recovery start and waiting period)
+- Story 9.3 (once the sessions are ended, `Household::begin_to_lock` is called for the member as well, whether or not they are unlocked: an unlock under way looks at its session once, and at a lock to its end)
 
 **References:**
 - `doc/prd.md` FR-14, FR-56, FR-110

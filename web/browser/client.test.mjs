@@ -714,6 +714,7 @@ for (const browser of CHOSEN) {
         for (const [one, shown, hidden] of [
           [{ state: delay }, [["additions.delay", until], ["additions.by"], ["additions.refuse"]], ["additions.not_checked", "additions.by_you"]],
           [{ state: { ...delay, kind: "unreached" }, is_checked: false }, [["additions.unreached", until], ["additions.not_checked"]], []],
+          [{ state: { ...delay, kind: "adult_suspended" } }, [["additions.adult_suspended", until], ["additions.refuse"]], ["additions.delay", "additions.unreached"]],
           [{ state: { kind: "suspended" } }, [["additions.suspended"], ["additions.refuse"]], ["additions.take_over", "additions.due"]],
           [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due"]],
           [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned.yours"]], ["additions.orphaned", "additions.take_over"]],
@@ -740,6 +741,19 @@ for (const browser of CHOSEN) {
         await press("additions.refuse");
         await says("error.member_addition.over").waitFor();
         await says("additions.none").waitFor();
+        // They were admitted before: that is said, with what can be done.
+        ofAdministrator[routes.refuseAddition.path] = refusal("member_addition.admitted", "not_retryable");
+        await page.goto(`${ANSWERED}/additions`);
+        await press("additions.refuse");
+        await says("error.member_addition.admitted").waitFor();
+        // What cannot be read is asked for again.
+        ofAdministrator[routes.pendingAdditions.path] = refusal("core.busy", "retryable");
+        await page.goto(`${ANSWERED}/additions`);
+        await says("error.core.busy").waitFor();
+        ofAdministrator[routes.pendingAdditions.path] = json(200, { additions: [{ ...noah, state: delay }] });
+        await press("action.again");
+        await says("additions.delay", until).waitFor();
+        assert.equal(await says("error.core.busy").count(), 0);
         // It is no page of the instance admin.
         session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240 });
         await page.goto(`${ANSWERED}/additions`);

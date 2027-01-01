@@ -647,8 +647,8 @@ class Shell extends Component {
           ></vilicus-unlocked>`}
       <main>
         ${this.isSignedIn ? html`<vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : nothing}
-        ${this.isOfInstance && this.isOfMember && this.shown !== "additions"
-          ? html`<vilicus-additions-notice @click=${this.follow}></vilicus-additions-notice>`
+        ${this.isOfMember && (this.isOfInstance || this.page === "not_found") && this.shown !== "additions"
+          ? html`<vilicus-additions-notice .member=${this.instance.own} @click=${this.follow}></vilicus-additions-notice>`
           : nothing}
         ${this.pageShown()}
       </main>
@@ -722,7 +722,7 @@ class Shell extends Component {
         `;
       case "additions":
         return html`
-          <vilicus-additions></vilicus-additions>
+          <vilicus-additions .member=${this.instance.own}></vilicus-additions>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "audit_log":

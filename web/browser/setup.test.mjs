@@ -793,7 +793,8 @@ async function refuseTheAdded() {
   await shown("additions.title").waitFor();
   await told("Bob");
   await told(textIn(spoken, "additions.by_you"));
-  await told(textIn(spoken, "additions.not_checked"));
+  // Root said at the end of Story 9.5 that it is them.
+  assert.equal(await page.getByText(textIn(spoken, "additions.not_checked"), { exact: true }).count(), 0);
   await shoot("additions");
   await pressed("additions.take_back").click();
   await shown("confirm.waiting").waitFor();
@@ -803,6 +804,7 @@ async function refuseTheAdded() {
   await shoot("additions-confirm");
   await pressed("action.confirm").click();
   await shown("confirm.done").waitFor();
+  await told(textIn(spoken, "additions.refused.done"));
   await pressed("private.back").click();
   await told(textIn(spoken, "additions.none"));
   assert.ok(String(await host({ audited: {} })).includes("member.refuse_addition Done"));

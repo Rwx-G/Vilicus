@@ -664,19 +664,20 @@ export const en = {
   "additions.explanation":
     "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
   "additions.none": "Nobody waits.",
-  "additions.notice": "Somebody was added as an adult and will get what the household shares",
+  "additions.notice": "Somebody was added as an adult and waits",
   "additions.notice.look": "Look at it, and refuse this person if needed",
   "additions.yours": "You were added to this household, and do not have what it shares yet",
-  "additions.by": "Added by",
-  "additions.by_you": "You added them.",
+  "additions.by": "Answers for them",
+  "additions.by_you":
+    "You answer for them: they were added at the server with your passphrase, or you took them over. If that was not you, take it back now and change your passphrase.",
   "additions.since": "Enrolled on {when:instant}.",
   "additions.delay": "They can be refused at least until {until:instant}.",
   "additions.unreached":
-    "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and no longer than {until:instant}.",
+    "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and as a rule no longer than {until:instant}.",
+  "additions.adult_suspended":
+    "An adult was suspended who could have refused them, so there is more time: as a rule until {until:instant}, or until that suspension ends.",
   "additions.delay.yours":
     "An adult can refuse you at least until {until:instant}. After that you get it once another adult unlocks.",
-  "additions.unreached.yours":
-    "It takes longer, since the notifications of an adult do not arrive: until they do, and no longer than {until:instant}.",
   "additions.suspended": "They are suspended, and get nothing. If they are not to come back, refuse them: that ends it for good.",
   "additions.orphaned": "Since a suspension no adult answers for them. They get nothing until one takes this over.",
   "additions.orphaned.yours": "Since a suspension no adult answers for you. Ask one to take your addition over in Vilicus.",
@@ -690,16 +691,22 @@ export const en = {
     "The time is over: you get what the household shares once another adult unlocks. If your data is unlocked then, lock it and unlock it again.",
   "additions.refuse": "Refuse this person",
   "additions.take_back": "Take back this addition",
-  "additions.confirm": "You refuse this person, whom another adult added:",
-  "additions.confirm.own": "You take back the addition of this person:",
+  "additions.confirm": "You refuse this person, for whom another adult answers:",
+  "additions.confirm.own": "You take back the addition of this person, for whom you answer:",
   "additions.take_over": "Take this over",
-  "additions.confirm.over": "You answer for this person, whom another adult added:",
+  "additions.confirm.over": "You answer for this person from now on:",
   "additions.confirm.over.next":
-    "Every adult has another 24 hours to refuse them, and they get what the household shares after that. Only confirm if you know who they are.",
+    "Every adult has another 24 hours at least to refuse them. After that they get what the household shares, once somebody confirmed at the server who they are and an adult unlocks. Only confirm if you know who they are.",
   "additions.confirm.lost":
     "They are signed out at once and cannot sign in any more. What they stored since they enrolled is lost for good. They never had anything of the household.",
   "additions.confirm.keys": "Their keys are deleted from the server the next time an adult unlocks.",
   "additions.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.refused.done": "They are signed out and cannot sign in any more. They get nothing of the household.",
+  "additions.refused.not_done":
+    "They were not refused. Go back and look whether they still wait. If they do not and nobody else refused them, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.taken_over.done": "You answer for them now, and the time to refuse them has begun again.",
+  "additions.taken_over.not_done": "You did not take them over. Go back and look how it stands now.",
+  "additions.in_doubt": "Nobody can say yet whether it was done. Go back and look whether they still wait, and how.",
   "audit.title": "What the audit log says about you",
   "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
@@ -1025,7 +1032,9 @@ export const en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
-  "error.member_addition.over": "This person does not wait any more: they were admitted, or refused by somebody else.",
+  "error.member_addition.over": "This person does not wait any more: somebody refused them, or took them over.",
+  "error.member_addition.admitted":
+    "This person was admitted meanwhile and has what the household shares. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
   "error.clock.not_suspended": "There is nothing to confirm about the clock any more.",
   "error.clock.moved_again":
     "The clock moved again, or Vilicus was started again. Look at the time once more, then confirm.",

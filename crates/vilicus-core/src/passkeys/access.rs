@@ -89,6 +89,7 @@ use crate::execution::{BlockingPool, DeriveError};
 use crate::household::{Closing, Household, Openings};
 use crate::log;
 use crate::push::destinations::Destinations;
+use crate::tokens::Tokens;
 use crate::unlock::UnlockGate;
 
 use enrolling::Enrolling;
@@ -112,7 +113,7 @@ pub use requests::Admitted;
 pub(crate) const ENTRIES_AT_ONCE: u32 = 30;
 
 /// The time between two of them from then on. `[ASSUMPTION]`.
-const ENTRY_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const ENTRY_EVERY: Duration = Duration::from_secs(60);
 
 /// Registrations begun and not finished. The oldest goes for another. `[ASSUMPTION]`.
 const REGISTRATIONS_AT_ONCE: usize = 16;
@@ -400,6 +401,7 @@ struct Shared {
     redeeming: tokio::sync::Mutex<()>,
     destinations: Destinations,
     household: Household,
+    tokens: Tokens,
     /// The unlocks under way, and who waits after a wrong passphrase.
     unlocks: UnlockGate,
     /// Whether the unlock windows of the process before are ended.
@@ -558,6 +560,7 @@ impl Access {
     ) -> Self {
         Self(Arc::new(Shared {
             household: Household::new(Arc::clone(&clocks), Arc::clone(&core_db), trail.clone()),
+            tokens: Tokens::new(Arc::clone(&clocks), trail.clone()),
             unlocks: UnlockGate::new(),
             has_ended_windows: AtomicBool::new(false),
             core_db,
@@ -607,6 +610,11 @@ impl Access {
     /// Where a destination for notifications is tested and confirmed.
     pub fn destinations(&self) -> &Destinations {
         &self.0.destinations
+    }
+
+    /// The capability tokens that act for the members.
+    pub fn tokens(&self) -> &Tokens {
+        &self.0.tokens
     }
 
     /// What the members unlocked.
@@ -962,10 +970,10 @@ impl Access {
     }
 
     /// Ends every session of `member`, with the requests that wait in them, and what was begun and is not done: a
-    /// login and the registration of a passkey, by which whoever is thrown out would come back. It is for a
-    /// suspension, a new enrollment, a recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it
-    /// records why. It bars no login that comes after: a member who may have none is refused where one is verified
-    /// (Story 9.10).
+    /// login and the registration of a passkey, by which whoever is thrown out would come back. Every capability token
+    /// that acts for them is revoked too. It is for a suspension, a new enrollment, a recovery, or a passkey that is
+    /// removed (Stories 8.x and 9.x). Whoever calls it records why. It bars no login that comes after: a member who may
+    /// have none is refused where one is verified (Story 9.10), and gets no token after [`Tokens::suspend`].
     pub fn end_sessions_of(&self, member: Id) -> usize {
         let now = self.now();
         let mut state = self.state();
@@ -973,6 +981,8 @@ impl Access {
         state.registering.retain(|begun| begun.member != member);
         let ended = state.sessions.end_all(|session| session.member == member);
         state.forget_ended(now);
+        drop(state);
+        self.0.tokens.revoke_all_of(member);
         ended
     }
 

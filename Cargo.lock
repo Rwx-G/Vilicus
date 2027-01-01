@@ -941,6 +941,7 @@ name = "vilicus-double-plugin"
 version = "0.0.0"
 dependencies = [
  "vilicus-proto",
+ "vilicus-types",
 ]
 
 [[package]]

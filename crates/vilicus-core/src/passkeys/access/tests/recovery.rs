@@ -192,6 +192,8 @@ fn an_administrator_comes_back_and_what_they_had_is_over() {
     let soft_of_member = core.register(noe(), 7);
     let of_member = core.login(&soft_of_member);
     let kept = administrator.stored_of(noe());
+    let tokens = core.access.tokens();
+    let _acting = [ella(), noe()].map(|member| acting_for(tokens, member));
 
     let own = administrator
         .open(&administrator.token(&code))
@@ -203,6 +205,9 @@ fn an_administrator_comes_back_and_what_they_had_is_over() {
 
     assert_eq!(core.session(&old).map(drop), Err(ApiError::SessionEnded));
     assert_eq!(core.access.state().requests.len(), 0);
+    // What acted for them, and for nobody else (Story 10.2, AC6).
+    assert_eq!(tokens.revoke_all_of(ella()), 0);
+    assert_eq!(tokens.revoke_all_of(noe()), 1);
     assert!(is_over(&core.told(&[held(stream, 0)])));
     let (passkeys, devices) = administrator.stored_of(ella());
     assert_eq!(passkeys, std::slice::from_ref(&browser.0.credential_id));

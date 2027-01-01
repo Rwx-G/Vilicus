@@ -25,8 +25,9 @@ use crate::log::tests::leaked;
 use crate::record::RecordProvenance;
 use crate::record::tests_call::{ai_task, task};
 use crate::recovery::RecoveryRefused;
-use crate::sockets::PeerUnit;
 use crate::sockets::admin::AdminService;
+use crate::sockets::{Connection, Peer, PeerUnit};
+use crate::tokens::{Ask, TokenRefused, Tokens};
 use crate::unlock::UnlockRefused;
 
 /// Declares the kinds with the list of all of them.
@@ -99,6 +100,7 @@ kinds!(
     NotificationHeld,
     ChainCheck,
     EgressRefusal,
+    TokenRefusal,
 );
 
 /// A new variant of an event, of a request of the CLI or of an authentication does not compile here until it
@@ -167,6 +169,7 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
         Recorded::NotificationHeld { .. } => Kind::NotificationHeld,
         Recorded::ChainChecked { .. } => Kind::ChainCheck,
         Recorded::EgressRefused { .. } => Kind::EgressRefusal,
+        Recorded::TokenRefused { .. } => Kind::TokenRefusal,
     }
 }
 
@@ -549,6 +552,16 @@ impl Core {
                 self.wait(trail.egress_refused(&unit, EgressRefusalReason::NotAllowed));
                 "egress.connect"
             }
+            Kind::TokenRefusal => {
+                let instance = Arc::new(crate::instances::Instance::plugin("a").expect("a plugin"));
+                let peer = Peer::Unit(instance.unit().clone());
+                let connection = Arc::new(Connection::new(peer));
+                let on = Arc::<SetClocks>::clone(&self.clocks);
+                let tokens = Tokens::new(on, trail.clone());
+                let admitted = self.wait(tokens.admit(&instance, &connection, None, Ask::Call));
+                assert_eq!(admitted.err(), Some(TokenRefused::Missing));
+                "tool.call"
+            }
         }
     }
 }
@@ -592,7 +605,7 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::EnrollmentOpened
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
-            Kind::EgressRefusal => Principal::Plugin,
+            Kind::EgressRefusal | Kind::TokenRefusal => Principal::Plugin,
             Kind::Status
             | Kind::Health
             | Kind::Listen

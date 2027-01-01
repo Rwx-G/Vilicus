@@ -457,7 +457,7 @@ pub fn run_with_peers(
     units: Vec<crate::sockets::PeerUnit>,
     cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets| async move {
+    run_with_sockets(handlers, |sockets, _| async move {
         let has_directory = |unit: &crate::sockets::PeerUnit| {
             Path::new(crate::sockets::PEERS_DIRECTORY)
                 .join(unit.as_str())
@@ -481,7 +481,7 @@ pub fn run_with_peers(
     })
 }
 
-/// [`run`], which starts `instances`, the AI processes with `tools`, and stops them once the file `until` exists,
+/// [`run`], which starts `instances` with `tools`, and stops them once the file `until` exists,
 /// for the release gate of Story 10.1. The log says how each went.
 #[cfg(feature = "testing")]
 pub fn run_with_instances<T: crate::sockets::Tools>(
@@ -490,9 +490,9 @@ pub fn run_with_instances<T: crate::sockets::Tools>(
     tools: Arc<T>,
     until: PathBuf,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets| async move {
+    run_with_sockets(handlers, |sockets, tokens| async move {
         let helper = Arc::new(crate::sockets::units_helper());
-        let running = crate::instances::Instances::new(sockets, helper, tools);
+        let running = crate::instances::Instances::new(sockets, helper, tools, tokens);
         // Each outcome is in the log.
         for one in &instances {
             let _ = running.start(one).await;
@@ -506,22 +506,27 @@ pub fn run_with_instances<T: crate::sockets::Tools>(
     })
 }
 
-/// [`run`], with the task `work` makes of its sockets run beside the loop.
+/// [`run`], with the task `work` makes of its sockets and its capability tokens run beside the loop.
 #[cfg(feature = "testing")]
 fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
-    work: impl FnOnce(Arc<Sockets>) -> F,
+    work: impl FnOnce(Arc<Sockets>, crate::tokens::Tokens) -> F,
 ) -> Result<(), StartError> {
+    let (given, taken) = mpsc::channel();
     let mut work = Some(work);
     serve(
         handlers,
         CorePaths::installed(),
         None,
         vilicus_storage::initialise,
-        |_, _, _| {},
+        move |_, _, names| {
+            let _ = given.send(names.access.tokens().clone());
+        },
         move |_, _, sockets| {
-            if let (Some(work), Some(sockets)) = (work.take(), sockets) {
-                tokio::spawn(work(Arc::clone(sockets)));
+            if let (Some(work), Some(sockets), Ok(tokens)) =
+                (work.take(), sockets, taken.try_recv())
+            {
+                tokio::spawn(work(Arc::clone(sockets), tokens));
             }
         },
     )

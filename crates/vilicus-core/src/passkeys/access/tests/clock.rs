@@ -343,6 +343,32 @@ fn whoever_is_no_adult_acknowledges_nothing() {
     assert!(!part_of(ella()) && part_of(noe()));
 }
 
+/// Story 9.10: nor may a suspended member, also with a step-up they were asked for before.
+#[test]
+fn a_suspended_member_acknowledges_nothing() {
+    let home = Home::new("clock-suspended");
+    home.jump(5);
+    let shown = home.shown(&home.of_noe).expect("it lasts");
+    let early = home.ask(&home.of_noe, &shown).expect("asked");
+    let suspended = home.db().transaction(|tables, at| {
+        let row = vilicus_storage::MemberRow {
+            id: noe(),
+            name: "Noe".to_owned(),
+            language: Language::English,
+            enrolled_at: at,
+        };
+        assert!(tables.insert_member(&row)? && tables.suspend_member(noe(), at)?);
+        Part::of(tables, noe())
+    });
+    let part = home.core.wait(suspended).expect("suspended");
+    assert!(!part.may_acknowledge);
+    // Their session is there yet: what refuses is the transaction.
+    assert_eq!(home.confirm(&early), Err(ApiError::StepUpRefused));
+    assert!(home.is_suspended() && home.told_who().is_empty());
+    let prompt = home.ask(&home.of_ella, &shown).expect("asked");
+    home.confirm(&prompt).expect("done");
+}
+
 /// What they sign says whether a delay is their own, so it is refused once that is another.
 #[test]
 fn a_delay_of_their_own_that_began_since_is_not_hidden() {

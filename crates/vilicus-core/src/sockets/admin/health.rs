@@ -289,6 +289,7 @@ pub(crate) fn kept(
             since,
         })
     });
+    let suspended = tables.suspended_members()?;
     Ok(KeptHealth {
         suspension: tables.open_suspension()?.map(|row| SuspendedDelays {
             cause: row.cause,
@@ -309,8 +310,7 @@ pub(crate) fn kept(
             .map(|row| MemberHealth {
                 name: Some(row.name.clone()),
                 is_unlocked: is_unlocked(row.id),
-                // Nobody can be before Story 9.10.
-                is_suspended: false,
+                is_suspended: suspended.contains(&row.id),
             })
             .collect(),
     })

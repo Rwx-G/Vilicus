@@ -338,7 +338,7 @@ pub fn explain(code: &ErrorCode) -> &'static str {
              run the command again."
         }
         "admin.unlock_in_flight" => {
-            "another unlock of the same member runs now, here or in a browser. Run the command again in a moment."
+            "another unlock of the same member runs at this host now. Run the command again in a moment."
         }
         "admin.unlock_busy" => {
             "other members unlock now, and this did not get its turn. The passphrase was not looked at. Run the command again."
@@ -389,6 +389,14 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         }
         "admin.no_first_member" => {
             "nobody waits for the check of the first member. Nothing was changed."
+        }
+        "admin.member_suspended" => {
+            "the member is suspended, or the one whose passphrase was asked for is. Nothing was changed. `sudo vilicus status` \
+             says who is suspended, and another adult has to lift it."
+        }
+        "admin.last_adult" => {
+            "no adult would be left who could lift it, which was not so a moment ago. Nothing was changed. Run the command \
+             again: it says what that means."
         }
         "admin.code_not_copied" => "that is not what the code has there.",
         "admin.no_code" => {

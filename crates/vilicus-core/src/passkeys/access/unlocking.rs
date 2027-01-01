@@ -91,6 +91,21 @@ pub(crate) struct Named {
     pub(crate) unlocked_until: Option<UtcMillis>,
 }
 
+/// Why nobody was unlocked at the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotUnlocked {
+    /// The member is suspended. Root is told, and a browser is not (D208).
+    Suspended,
+    /// What a browser would be told too.
+    Other(ApiError),
+}
+
+impl From<ApiError> for NotUnlocked {
+    fn from(error: ApiError) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// The key of a member that their passphrase opened, with the file it was in. The request is in flight while the
 /// ticket lives.
 type OpenedKey = (Wrappers, OpenedDek, UnlockTicket);
@@ -187,6 +202,17 @@ impl Access {
         self.open_window(opened, length, since, lasts).await
     }
 
+    /// Has every adult told when `refused` was the last of several wrong passphrases in a row for `member` at the host,
+    /// whichever command asked for them.
+    pub(super) fn told_of_guesses(&self, member: Id, refused: &UnlockRefused) {
+        if matches!(refused, UnlockRefused::WrongPassphrase)
+            && self.0.unlocks.failures_at_host(member) >= TOLD_FROM
+        {
+            let alert = AdultsAlert::WrongPassphrasesAtHost { member };
+            self.0.alerts.raise(alert);
+        }
+    }
+
     /// What there is to say of a key that did not open. Every adult is told of a wrapper that no Core writes.
     fn not_opened(&self, refused: UnlockRefused) -> Failed {
         if let Some(alert) = refused.alert() {
@@ -216,11 +242,11 @@ impl Access {
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| {
-            Failed::new(match refused {
-                StaysLocked::Unavailable => ApiError::StorageUnavailable,
-                StaysLocked::LockedMeanwhile => ApiError::LockedMeanwhile,
-            })
+        let openings = unlocked.await.map_err(|refused| match refused {
+            StaysLocked::Unavailable => Failed::new(ApiError::StorageUnavailable),
+            StaysLocked::LockedMeanwhile => Failed::new(ApiError::LockedMeanwhile),
+            // Their sessions are over.
+            StaysLocked::Suspended => Failed::suspended(ApiError::SessionEnded),
         })?;
         if let Some(openings) = openings {
             self.open_in_the_background(member, openings);
@@ -253,7 +279,7 @@ impl Access {
         member: Id,
         passphrase: SecretText,
         minutes: u16,
-    ) -> Result<UtcMillis, ApiError> {
+    ) -> Result<UtcMillis, NotUnlocked> {
         let since = self.household().asked(member).at_host();
         let length = window_of(minutes)?;
         // It ends the windows of the process before, too.
@@ -261,7 +287,7 @@ impl Access {
         let is_member = known.members.iter().any(|row| row.id == member);
         drop(known);
         if !is_member {
-            return Err(ApiError::NotFound);
+            return Err(ApiError::NotFound.into());
         }
         let opened = self.open_dek(member, FirstFactor::at_host(member), passphrase);
         let mut of = Counted::AtHost(member);
@@ -271,11 +297,8 @@ impl Access {
             Err(refused) => {
                 if matches!(refused, UnlockRefused::WrongPassphrase) {
                     of = Counted::WrongAtHost(member);
-                    if self.0.unlocks.failures_at_host(member) >= TOLD_FROM {
-                        let alert = AdultsAlert::WrongPassphrasesAtHost { member };
-                        self.0.alerts.raise(alert);
-                    }
                 }
+                self.told_of_guesses(member, &refused);
                 Err(self.not_opened(refused))
             }
         };
@@ -284,10 +307,17 @@ impl Access {
                 member: Some(member),
                 ..failed
             };
-            return Err(self.failed_among(of, Authentication::UnlockAtHost, failed));
+            let is_suspended = failed.is_of_suspended();
+            let told = self.failed_among(of, Authentication::UnlockAtHost, failed);
+            return Err(if is_suspended {
+                NotUnlocked::Suspended
+            } else {
+                told.into()
+            });
         }
         self.window_changed(member);
-        self.unlocked_until(member).ok_or(ApiError::LockedMeanwhile)
+        let until = self.unlocked_until(member);
+        until.ok_or(NotUnlocked::Other(ApiError::LockedMeanwhile))
     }
 
     /// When the window of `member` ends on the wall clock, if they are unlocked.
@@ -298,7 +328,7 @@ impl Access {
     }
 
     /// Steps 2 and 3: the key of the member.
-    async fn open_dek(
+    pub(super) async fn open_dek(
         &self,
         member: Id,
         factor: FirstFactor,
@@ -329,7 +359,7 @@ impl Access {
     }
 
     /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it.
-    async fn receive_household_key(
+    pub(super) async fn receive_household_key(
         &self,
         wrappers: Wrappers,
         opened: OpenedDek,

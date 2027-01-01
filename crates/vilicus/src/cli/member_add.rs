@@ -115,7 +115,7 @@ fn add(host: &mut dyn Host) -> Result<(), Failure> {
                  once the audit log takes entries: it ends what was begun."
             )));
         }
-        Err(failure) => return Err(failure),
+        Err(failure) => return Err(in_words(failure)),
     };
     if let Err(failure) = host.restart_gateway() {
         cancel(host)?;
@@ -163,6 +163,31 @@ fn cancel(host: &mut dyn Host) -> Result<(), Failure> {
         Ok(_) => Err(Failure::OtherAnswer(Server::Core)),
         Err(failure) => Err(failure),
     }
+}
+
+/// The refusals of a passphrase, which an unlock at the host has too, said of an addition.
+const WORDS: [(&str, &str); 3] = [
+    (
+        "admin.wrong_passphrase",
+        "that is not their passphrase. Nobody was added, and the audit log has the attempt. The next try at this host waits: \
+         a second at first, twice as long each time, five minutes at most.",
+    ),
+    (
+        "admin.passphrase_too_soon",
+        "a wrong passphrase was typed for that member just before, or another one is looked at now, so this one was not \
+         looked at: it may be right. Nobody was added. Wait, five minutes at most, and run the command again.",
+    ),
+    (
+        "admin.keys_refused",
+        "the keys of the household are not what the Core wrote, so nobody is added. Every adult is told. The journal of the \
+         Core says more: `journalctl -u vilicus-core`.",
+    ),
+];
+
+/// `failure` in the words of this command, where it has some.
+fn in_words(failure: Failure) -> Failure {
+    let words = WORDS.iter().find(|(code, _)| is_refused(&failure, code));
+    words.map_or(failure, |(_, words)| Failure::Nothing(words))
 }
 
 const fn how_far(stands: HostEnrollment) -> &'static str {

@@ -718,7 +718,7 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
     await new Promise((resolve) => setTimeout(resolve, 300));
     return adds(passphrase);
   };
-  assert.deepEqual(await adds("quartz umbrella ninety candle"), { refused: "admin.passphrase_refused" });
+  assert.deepEqual(await adds("quartz umbrella ninety candle"), { refused: "admin.wrong_passphrase" });
   const given = await adds(ella.passphrase);
   assert.match(given, /^(\w{4}-){6}\w{4}$/);
   const give = async (where, typed) => {

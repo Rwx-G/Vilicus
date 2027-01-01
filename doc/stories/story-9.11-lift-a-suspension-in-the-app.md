@@ -45,6 +45,7 @@ So that a suspended member comes back only with the agreement of the household a
 **And** the in-app view of those alerts names the suspended member and the requesting adult, while the push payload stays content-free
 
 **Dependencies:**
+- Story 10.2: `access.tokens().resume(member)` once the lift is stored, or no component can act for the member before the Core starts again
 - Story 9.10 (suspension)
 - Story 9.6 (delay and veto machinery)
 

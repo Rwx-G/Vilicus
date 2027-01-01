@@ -19,6 +19,7 @@ use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloRefusal, HelloReply, Message, PEER_PROTOCOL, ProtocolVersion,
     Request, RequestBody, Response,
 };
+use vilicus_proto::plugin::PluginMessage;
 use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind, frame};
 use vilicus_types::{ClientError, Id, Principal, RetryClass, Taint, UtcMillis};
@@ -27,9 +28,12 @@ use super::directory::mode_of;
 use super::*;
 use crate::alert::{InstanceAdminAlert, Intruder, SocketName};
 use crate::audit::tests::{Writer, hash_of, instance_key, recording};
+use crate::clock::Clocks;
+use crate::clock::testing::SetClocks;
+use crate::tokens::Tokens;
 
 /// Far above what any step of these tests takes, so that a hang fails instead of lasting.
-const LONG: Duration = Duration::from_secs(20);
+pub(crate) const LONG: Duration = Duration::from_secs(20);
 
 /// Long enough to show that something does not come.
 const NOTHING_COMES: Duration = Duration::from_millis(300);
@@ -205,6 +209,8 @@ pub(crate) struct Core {
     pub(crate) sockets: Arc<Sockets>,
     alerts: Arc<Alerts>,
     pub(crate) writer: Writer,
+    /// Its capability tokens.
+    pub(crate) tokens: Tokens,
     pub(crate) stop: Stop,
     service: Arc<Echo>,
     ended: mpsc::Receiver<()>,
@@ -228,6 +234,9 @@ impl Core {
         );
         let hashes = trail.0.parameter_hashes();
         hashes.key_from(&instance_key()).expect("keyed");
+        let on: Arc<dyn Clocks> = Arc::new(SetClocks::at(crate::record::tests::noon()));
+        let tokens = Tokens::new(on, trail.0.clone());
+        tokens.suspended_are([]);
         let sockets = Sockets::open(
             runtime.handle().clone(),
             &directory,
@@ -256,6 +265,7 @@ impl Core {
             sockets,
             alerts,
             writer,
+            tokens,
             stop,
             service,
             ended,
@@ -357,7 +367,7 @@ pub(crate) fn list(root: &Path, group: &str, pids: &[u32]) {
     fs::write(group.join("cgroup.procs"), pids).expect("written");
 }
 
-pub(crate) fn until(condition: impl Fn() -> bool) {
+pub(crate) fn until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + LONG;
     while !condition() {
         assert!(Instant::now() < deadline, "it never came true");
@@ -1060,10 +1070,19 @@ fn peer_process() {
             .spawn();
         std::process::exit(i32::from(child.is_err()));
     }
+    if act.as_deref() == Ok("leave a child with its token") {
+        client.greet(&unit);
+        let PluginMessage::Token(token) = client.receive() else {
+            std::process::exit(1);
+        };
+        println!("token {}", token.to_text());
+        let child = Command::new("cat").stdin(OwnedFd::from(client.0)).spawn();
+        std::process::exit(i32::from(child.is_err()));
+    }
     std::process::exit(0);
 }
 
-fn peer(path: &Path, act: &str) -> Command {
+pub(crate) fn peer(path: &Path, act: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("this binary"));
     command
         .args(["--exact", "sockets::tests::peer_process", "--ignored"])

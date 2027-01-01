@@ -1,0 +1,564 @@
+//! Story 10.2: what a token is good for, on whose connection and until when. `sockets::mcp` and `sockets::plugin` have
+//! the tests over real connections.
+
+use tokio::runtime::Runtime;
+use vilicus_proto::audit::{AuditEntry, AuditOutcome};
+use vilicus_types::{Principal, Taint};
+
+use super::*;
+use crate::audit::tests::{PATIENT, Writer, instance_key, trail_to};
+use crate::clock::testing::SetClocks;
+use crate::record::tests::noon;
+use crate::sockets::Peer;
+use crate::sockets::tests::runtime;
+
+pub(crate) fn id(number: u8) -> Id {
+    Id::new_v7(noon(), [number; 10]).expect("an id")
+}
+
+const MEMBER: u8 = 1;
+const OTHER_MEMBER: u8 = 2;
+const TASK: u8 = 3;
+
+pub(crate) fn ai(role: AiRole, member: Id) -> Instance {
+    Instance::ai(AiProcess {
+        role,
+        member,
+        provider: Provider::parse("local").expect("a name"),
+    })
+    .expect("an instance")
+}
+
+/// A grant for `member` of something in one module.
+pub(crate) fn grant(member: Id) -> Grant {
+    Grant {
+        task: id(TASK),
+        member,
+        modules: vec![ModuleName::parse("tasks").expect("a module")],
+        partitions: vec![Reach::Own],
+        actions: vec![ActionName::from_static("tasks.add")],
+    }
+}
+
+/// A plugin that has a token of `tokens` for `member`, for as long as this lasts.
+pub(crate) fn acting_for(tokens: &Tokens, member: Id) -> impl Sized + use<> {
+    let instance = Arc::new(Instance::plugin("double").expect("a plugin"));
+    let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
+    let (held, to_give) = tokens.hold(&instance, &connection);
+    held.issue(grant(member)).expect("issued");
+    (connection, held, to_give)
+}
+
+struct Host {
+    runtime: Runtime,
+    writer: Writer,
+    clocks: Arc<SetClocks>,
+    tokens: Tokens,
+}
+
+/// A connection of an instance, as the sockets have it.
+struct Open {
+    instance: Arc<Instance>,
+    connection: Arc<Connection>,
+    held: Held,
+    to_give: mpsc::Receiver<CapabilityToken>,
+}
+
+impl Host {
+    fn new() -> Self {
+        let runtime = runtime();
+        let writer = Writer::new();
+        let (trail, _) = trail_to(runtime.handle(), &writer, Arc::default(), PATIENT);
+        let hashes = trail.parameter_hashes();
+        hashes.key_from(&instance_key()).expect("keyed");
+        let clocks = Arc::new(SetClocks::at(noon()));
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
+        let tokens = Tokens::new(on, trail);
+        tokens.suspended_are([]);
+        Self {
+            runtime,
+            writer,
+            clocks,
+            tokens,
+        }
+    }
+
+    fn open(&self, instance: Instance) -> Open {
+        let instance = Arc::new(instance);
+        let connection = Arc::new(Connection::new(Peer::Unit(instance.unit().clone())));
+        let (held, to_give) = self.tokens.hold(&instance, &connection);
+        Open {
+            instance,
+            connection,
+            held,
+            to_give,
+        }
+    }
+
+    fn planner(&self, member: u8) -> Open {
+        self.open(ai(AiRole::Planner, id(member)))
+    }
+
+    fn admit(
+        &self,
+        by: &Open,
+        token: Option<&CapabilityToken>,
+        ask: Ask,
+    ) -> Result<Admission, TokenRefused> {
+        let admitted = self.tokens.admit(&by.instance, &by.connection, token, ask);
+        self.runtime.block_on(admitted)
+    }
+
+    fn call(&self, by: &Open, token: &CapabilityToken) -> Result<Caller, TokenRefused> {
+        let admission = self.admit(by, Some(token), Ask::Call)?;
+        Ok(admission.caller)
+    }
+
+    /// The one entry there is, which is that of a refusal.
+    fn entry(&self) -> AuditEntry {
+        let mut entries = self.writer.wait_for(1);
+        assert_eq!(entries.len(), 1);
+        entries.remove(0)
+    }
+}
+
+impl Open {
+    fn issue(&mut self, grant: Grant) -> (Id, CapabilityToken) {
+        let id = self.held.issue(grant).expect("issued");
+        (id, self.to_give.try_recv().expect("given to the peer"))
+    }
+}
+
+fn refused(code: &'static str) -> AuditOutcome {
+    AuditOutcome::Refused(ErrorCode::from_static(code))
+}
+
+/// AC1: the scope is the Core's, and the peer has a random number.
+#[test]
+fn a_token_says_nothing_and_the_core_knows_its_scope() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (one, first) = planner.issue(grant(id(MEMBER)));
+    let (two, second) = planner.issue(grant(id(MEMBER)));
+    assert_ne!(one, two);
+    assert_ne!(first, second, "the same scope, another number");
+    let caller = host.call(&planner, &first).expect("admitted");
+    assert_eq!(caller.token(), one);
+    let scope = caller.scope();
+    let expected = grant(id(MEMBER));
+    assert_eq!(scope.task(), expected.task);
+    assert_eq!(scope.member(), expected.member);
+    assert_eq!(scope.modules(), expected.modules);
+    assert_eq!(scope.partitions(), expected.partitions);
+    assert_eq!(scope.actions(), expected.actions);
+    assert_eq!(scope.provider().map(Provider::as_str), Some("local"));
+    // The log has what it is called, which is no part of it.
+    let text = first.to_text();
+    let called = one.to_string().replace('-', "");
+    assert!((0..text.len() - 8).all(|at| !called.contains(&text[at..at + 8])));
+}
+
+/// AC2: until its end and not at it, on the clock that nobody sets.
+#[test]
+fn a_token_is_good_until_its_time_is_over() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (_, token) = planner.issue(grant(id(MEMBER)));
+    host.clocks.move_wall(24 * 60 * 60 * 1000);
+    let moment = Duration::from_millis(1);
+    host.clocks.pass(CAPABILITY_TOKEN_LIFETIME - moment);
+    host.call(&planner, &token).expect("not over yet");
+    host.clocks.pass(moment);
+    for ask in [Ask::Call, Ask::List] {
+        let answer = host.admit(&planner, Some(&token), ask);
+        assert_eq!(answer.expect_err("over"), TokenRefused::Expired);
+    }
+    let entries = host.writer.wait_for(2);
+    for (entry, action) in entries.iter().zip(["tool.call", "tool.list"]) {
+        assert_eq!(entry.outcome, refused("token.expired"));
+        assert_eq!(entry.action.as_str(), action);
+    }
+}
+
+/// AC2: a list takes nothing from it, and a call does whatever becomes of it.
+#[test]
+fn a_token_is_good_for_its_calls_and_no_more() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (_, token) = planner.issue(grant(id(MEMBER)));
+    let (_, other) = planner.issue(grant(id(MEMBER)));
+    for _ in 0..CAPABILITY_TOKEN_DEFAULT_BUDGET {
+        host.admit(&planner, Some(&token), Ask::List)
+            .expect("a list");
+        host.call(&planner, &token).expect("a call that is left");
+    }
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("spent"), TokenRefused::Spent);
+    assert_eq!(host.entry().outcome, refused("token.spent"));
+    host.admit(&planner, Some(&token), Ask::List)
+        .expect("a list takes nothing, so there is nothing it lacks");
+    host.call(&planner, &other)
+        .expect("each has its own budget");
+}
+
+/// AC2: as many calls at once as there are workers take no more than the budget together.
+#[test]
+fn calls_at_once_share_one_budget() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (_, token) = planner.issue(grant(id(MEMBER)));
+    let admitted = std::sync::atomic::AtomicU32::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(|| {
+                for _ in 0..CAPABILITY_TOKEN_DEFAULT_BUDGET {
+                    let mut table = host.tokens.table();
+                    let Open {
+                        instance,
+                        connection,
+                        ..
+                    } = &planner;
+                    let now = host.tokens.now();
+                    let answer = table.admit(instance, connection, Some(&token), Ask::Call, now);
+                    if answer.is_ok() {
+                        admitted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(admitted.into_inner(), CAPABILITY_TOKEN_DEFAULT_BUDGET);
+}
+
+/// AC3: good from the instance it was issued to, over the connection it was issued on, and with nothing else.
+#[test]
+fn a_token_is_good_from_the_peer_and_the_connection_it_was_issued_to() {
+    for (what, instance, why) in [
+        (
+            "an AI process",
+            ai(AiRole::Planner, id(MEMBER)),
+            TokenRefused::OtherPeer,
+        ),
+        (
+            "another plugin",
+            Instance::plugin("other").expect("a plugin"),
+            TokenRefused::OtherPeer,
+        ),
+        (
+            "itself, connected again",
+            Instance::plugin("double").expect("a plugin"),
+            TokenRefused::OtherConnection,
+        ),
+    ] {
+        let host = Host::new();
+        let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+        let (called, token) = plugin.issue(grant(id(MEMBER)));
+        let thief = host.open(instance);
+        for ask in [Ask::Call, Ask::List] {
+            let answer = host.admit(&thief, Some(&token), ask);
+            assert_eq!(answer.expect_err(what), why, "{what}");
+        }
+        // The peer hears that nobody knows it, and the log says whose it is.
+        assert_eq!(why.to_client_error().code.as_str(), "token.unknown");
+        let entry = &host.writer.wait_for(2)[0];
+        assert_eq!(entry.outcome, refused(why.audited()), "{what}");
+        assert_eq!(entry.capability_token, Some(called), "{what}");
+        host.call(&plugin, &token)
+            .expect("it is still good where it was issued");
+    }
+}
+
+/// AC3: with what the log says of each, and nothing of what was asked.
+#[test]
+fn a_request_without_a_token_is_refused() {
+    let host = Host::new();
+    let planner = host.planner(MEMBER);
+    let answer = host.admit(&planner, None, Ask::Call);
+    assert_eq!(answer.expect_err("none"), TokenRefused::Missing);
+    let entry = host.entry();
+    assert_eq!(entry.outcome, refused("token.missing"));
+    assert_eq!(entry.principal, Principal::AiTask);
+    assert_eq!(entry.member, Some(id(MEMBER)));
+    assert_eq!(entry.taint, Taint::External);
+    assert_eq!((entry.task, entry.capability_token), (None, None));
+    let unit = planner.instance.to_string();
+    assert_eq!(
+        entry.parameters,
+        crate::audit::tests::hash_of(entry.id, &unit)
+    );
+}
+
+#[test]
+fn a_refused_plugin_is_recorded_for_the_member_of_its_token() {
+    let host = Host::new();
+    let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+    let (called, token) = plugin.issue(grant(id(MEMBER)));
+    host.clocks.pass(CAPABILITY_TOKEN_LIFETIME);
+    let answer = host.call(&plugin, &token);
+    assert_eq!(answer.expect_err("over"), TokenRefused::Expired);
+    let entry = host.entry();
+    assert_eq!(entry.principal, Principal::Plugin);
+    assert_eq!(entry.member, Some(id(MEMBER)));
+    assert_eq!(entry.task, Some(id(TASK)));
+    assert_eq!(entry.capability_token, Some(called));
+}
+
+/// AC4 (I5): with its state, so that nothing is left to tell it from one that never was.
+#[test]
+fn a_revoked_token_is_gone_at_once() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (called, token) = planner.issue(grant(id(MEMBER)));
+    let (_, other) = planner.issue(grant(id(MEMBER)));
+    assert!(host.tokens.revoke(called));
+    assert_eq!(host.tokens.table().issued.len(), 1);
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("revoked"), TokenRefused::Unknown);
+    let entry = host.entry();
+    assert_eq!(entry.outcome, refused("token.unknown"));
+    assert_eq!(entry.capability_token, None);
+    assert!(!host.tokens.revoke(called), "there is none any more");
+    host.call(&planner, &other).expect("the other is not");
+}
+
+/// AC4: a call that waits does not outlive its token, and one of another token does.
+#[test]
+fn a_call_ends_with_its_token() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (called, token) = planner.issue(grant(id(MEMBER)));
+    let (_, other) = planner.issue(grant(id(MEMBER)));
+    let waiting = host
+        .admit(&planner, Some(&token), Ask::Call)
+        .expect("admitted");
+    let goes_on = host
+        .admit(&planner, Some(&other), Ask::Call)
+        .expect("admitted");
+    host.tokens.revoke(called);
+    // Far more than it takes, so that a call that goes on fails here.
+    let limit = Duration::from_secs(60);
+    let ended = host.runtime.block_on(async {
+        let call = waiting.hold(std::future::pending::<()>());
+        tokio::time::timeout(limit, call).await
+    });
+    let ended = ended.expect("it ends").expect_err("revoked");
+    assert_eq!(ended.code.as_str(), "token.revoked");
+    assert_eq!(ended.retry_class, RetryClass::UnknownOutcome);
+    assert_eq!(host.runtime.block_on(goes_on.hold(async { 7 })), Ok(7));
+}
+
+/// AC6: every token that acts for the member, a plugin's among them, and nobody else's.
+#[test]
+fn the_tokens_of_a_member_are_revoked_together() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+    let mut other = host.planner(OTHER_MEMBER);
+    let (_, of_planner) = planner.issue(grant(id(MEMBER)));
+    let (_, of_plugin) = plugin.issue(grant(id(MEMBER)));
+    let (_, plugin_for_other) = plugin.issue(grant(id(OTHER_MEMBER)));
+    let (_, of_other) = other.issue(grant(id(OTHER_MEMBER)));
+    assert_eq!(host.tokens.revoke_all_of(id(MEMBER)), 2);
+    for (by, token) in [(&planner, &of_planner), (&plugin, &of_plugin)] {
+        let answer = host.call(by, token);
+        assert_eq!(answer.expect_err("revoked"), TokenRefused::Unknown);
+    }
+    host.call(&plugin, &plugin_for_other)
+        .expect("for the other");
+    host.call(&other, &of_other).expect("of the other");
+    // They get new ones: a recovery or a new enrollment is no suspension.
+    let (_, new) = planner.issue(grant(id(MEMBER)));
+    host.call(&planner, &new).expect("admitted");
+}
+
+/// AC6: until the suspension is over, on every connection.
+#[test]
+fn a_suspended_member_gets_no_token() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let mut plugin = host.open(Instance::plugin("double").expect("a plugin"));
+    let (_, token) = planner.issue(grant(id(MEMBER)));
+    assert_eq!(host.tokens.suspend(id(MEMBER)), 1);
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("revoked"), TokenRefused::Unknown);
+    for open in [&planner, &plugin] {
+        let issued = open.held.issue(grant(id(MEMBER)));
+        assert_eq!(issued, Err(NotIssued::Suspended));
+    }
+    assert!(planner.to_give.try_recv().is_err(), "nothing was sent");
+    plugin.issue(grant(id(OTHER_MEMBER)));
+    host.tokens.resume(id(MEMBER));
+    let (_, new) = planner.issue(grant(id(MEMBER)));
+    host.call(&planner, &new).expect("admitted");
+    let old = host.call(&planner, &token);
+    assert_eq!(old.expect_err("gone"), TokenRefused::Unknown);
+}
+
+/// Story 9.10: nobody has one before `core.db` said who is suspended, and those who are have none then.
+#[test]
+fn no_token_is_issued_before_it_is_known_who_is_suspended() {
+    let host = Host::new();
+    let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&host.clocks);
+    let trail = trail_to(host.runtime.handle(), &host.writer, Arc::default(), PATIENT).0;
+    let another = Host {
+        tokens: Tokens::new(on, trail),
+        ..host
+    };
+    let mut plugin = another.open(Instance::plugin("double").expect("a plugin"));
+    let asked = |open: &Open, member| open.held.issue(grant(id(member)));
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
+    // To say it of one member tells nothing of the others.
+    another.tokens.suspend(id(MEMBER));
+    another.tokens.resume(id(MEMBER));
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::NotKnown));
+    another.tokens.suspended_are([id(MEMBER)]);
+    assert_eq!(asked(&plugin, MEMBER), Err(NotIssued::Suspended));
+    plugin.issue(grant(id(OTHER_MEMBER)));
+}
+
+/// AC7: all those of the connection as it ends, and none of another one of the same instance.
+#[test]
+fn a_token_ends_with_its_connection() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let mut again = host.planner(MEMBER);
+    let (_, token) = planner.issue(grant(id(MEMBER)));
+    let (_, kept) = again.issue(grant(id(MEMBER)));
+    planner.connection.end();
+    assert_eq!(host.tokens.table().issued.len(), 1);
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("ended"), TokenRefused::Unknown);
+    assert_eq!(host.entry().outcome, refused("token.unknown"));
+    let issued = planner.held.issue(grant(id(MEMBER)));
+    assert_eq!(issued, Err(NotIssued::Ended));
+    host.call(&again, &kept).expect("the other connection");
+    // Also when nothing of the connection is left.
+    let Open {
+        connection, held, ..
+    } = again;
+    drop(connection);
+    assert_eq!(held.issue(grant(id(MEMBER))), Err(NotIssued::Ended));
+}
+
+/// AC7: whichever comes first, nothing issued as the connection ends is left.
+#[test]
+fn a_token_issued_as_its_connection_ends_does_not_outlive_it() {
+    let host = Host::new();
+    for _ in 0..200 {
+        let open = host.planner(MEMBER);
+        std::thread::scope(|threads| {
+            threads.spawn(|| open.connection.end());
+            threads.spawn(|| {
+                let _ = open.held.issue(grant(id(MEMBER)));
+            });
+        });
+        assert!(host.tokens.table().issued.is_empty());
+    }
+}
+
+/// What the grant says is held to what the Core started the process for.
+#[test]
+fn a_token_is_issued_for_what_the_instance_is() {
+    let host = Host::new();
+    let researcher = AiRole::Researcher { task: id(9) };
+    for (role, grant, why) in [
+        (
+            AiRole::Planner,
+            grant(id(OTHER_MEMBER)),
+            NotIssued::OtherMember,
+        ),
+        (researcher, grant(id(MEMBER)), NotIssued::OtherTask),
+        (AiRole::Reader, grant(id(MEMBER)), NotIssued::NoTools),
+    ] {
+        let mut open = host.open(ai(role, id(MEMBER)));
+        assert_eq!(open.held.issue(grant), Err(why));
+        assert!(open.to_give.try_recv().is_err());
+    }
+    let mut open = host.open(ai(researcher, id(MEMBER)));
+    open.issue(Grant {
+        task: id(9),
+        ..grant(id(MEMBER))
+    });
+}
+
+/// AC8: a reader is answered that it has none, which takes a token, and calls nothing.
+#[test]
+fn a_reader_calls_nothing_with_any_token() {
+    let host = Host::new();
+    let mut reader = host.open(ai(AiRole::Reader, id(MEMBER)));
+    let none = Grant {
+        actions: Vec::new(),
+        ..grant(id(MEMBER))
+    };
+    let (called, token) = reader.issue(none);
+    let listing = host
+        .admit(&reader, Some(&token), Ask::List)
+        .expect("admitted");
+    assert!(!listing.caller.may_have_tools());
+    let answer = host.call(&reader, &token);
+    assert_eq!(answer.expect_err("no tool"), TokenRefused::NoTools);
+    let entry = host.entry();
+    assert_eq!(entry.outcome, refused("token.no_tools"));
+    assert_eq!(entry.capability_token, Some(called));
+    for role in [
+        AiRole::Planner,
+        AiRole::Drafter,
+        AiRole::Researcher { task: id(TASK) },
+    ] {
+        assert!(may_have_tools(&ai(role, id(MEMBER))), "{role:?}");
+    }
+}
+
+/// A peer that does not read holds no more than its share of the memory.
+#[test]
+fn a_peer_that_reads_no_token_gets_no_more() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    for _ in 0..TO_GIVE {
+        planner.held.issue(grant(id(MEMBER))).expect("issued");
+    }
+    let one_more = planner.held.issue(grant(id(MEMBER)));
+    assert_eq!(one_more, Err(NotIssued::Unread));
+    assert_eq!(host.tokens.table().issued.len(), TO_GIVE);
+    planner.to_give.try_recv().expect("the peer reads one");
+    planner.held.issue(grant(id(MEMBER))).expect("issued");
+}
+
+/// Those that are over are told so for a while, and are not kept for ever.
+#[test]
+fn a_token_that_is_over_is_forgotten_in_the_end() {
+    let host = Host::new();
+    let mut planner = host.planner(MEMBER);
+    let (_, token) = planner.issue(grant(id(MEMBER)));
+    host.clocks
+        .pass(2 * CAPABILITY_TOKEN_LIFETIME - Duration::from_millis(1));
+    planner.issue(grant(id(MEMBER)));
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("over"), TokenRefused::Expired);
+    host.clocks.pass(Duration::from_millis(1));
+    planner.issue(grant(id(MEMBER)));
+    let answer = host.call(&planner, &token);
+    assert_eq!(answer.expect_err("over"), TokenRefused::Unknown);
+}
+
+/// A peer that asks again and again makes neither the log grow nor another peer go unrecorded.
+#[test]
+fn the_entries_of_refusals_are_spaced_for_each_instance() {
+    let host = Host::new();
+    let planner = host.planner(MEMBER);
+    let other = host.planner(OTHER_MEMBER);
+    for _ in 0..2 * ENTRIES_AT_ONCE {
+        assert!(host.admit(&planner, None, Ask::Call).is_err());
+    }
+    // One limit for all that is refused.
+    host.runtime
+        .block_on(host.tokens.malformed(&planner.instance));
+    assert!(host.admit(&other, None, Ask::Call).is_err());
+    host.clocks.pass(ENTRY_EVERY);
+    for _ in 0..2 {
+        assert!(host.admit(&planner, None, Ask::Call).is_err());
+    }
+    let expected = ENTRIES_AT_ONCE as usize + 2;
+    // `admit` returned once each was where it stays.
+    assert_eq!(host.writer.wait_for(expected).len(), expected);
+}

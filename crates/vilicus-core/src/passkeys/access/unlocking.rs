@@ -1,4 +1,4 @@
-//! A member unlocks, chooses for how long, and locks (FR-11, FR-12, D113, D198; Story 9.3).
+//! A member unlocks, chooses for how long, and locks (FR-11, FR-12, FR-57, D113, D198, D203; Stories 9.3 and 9.4).
 //!
 //! # An unlock
 //!
@@ -17,6 +17,13 @@
 //!
 //! The same with a member who is unlocked sets another end, which is no later than the longest window from now.
 //!
+//! # At the host
+//!
+//! `vilicus unlock` has the member type their passphrase at the terminal of root, so that no Gateway sees it (D77). The
+//! steps are the same ([`Access::unlock_at_host`]) but for the first: there is no session and no passkey, so nothing counts
+//! the tries but the delay, which is one for the whole host and no browser's (D203). From the fifth wrong one in a row on
+//! there is an alert that names the member.
+//!
 //! # A lock
 //!
 //! It takes no passphrase, and no passkey either in a session that waits for one: it only takes access away. It is served
@@ -34,10 +41,11 @@
 use std::time::Instant;
 
 use vilicus_crypto::{HouseholdKey, MemberDek, PartitionRoot, SecretText};
-use vilicus_proto::client::{LockScope, UnlockRequest};
+use vilicus_proto::client::{LockScope, UnlockRequest, normalized};
 use vilicus_storage::WipedText;
+use vilicus_types::UtcMillis;
 
-use super::enrolling::secret;
+use super::enrolling::{minutes_of, secret};
 use super::*;
 use crate::audit::outcome;
 use crate::deadlines::UnlockWindowLength;
@@ -46,11 +54,15 @@ use crate::keys::{KeyError, OpenedDek, Wrappers};
 use crate::member_keys::{MemberKeyRefused, receive_with_set};
 use crate::passkeys::changes::Readers;
 use crate::passkeys::sessions::Tried;
-use crate::unlock::{UnlockRefused, UnlockTicket, prepare};
+use crate::unlock::{FirstFactor, UnlockRefused, UnlockTicket, prepare};
 
 /// How often the household key is looked at while others write `wrappers.db`, which has it read again. `[ASSUMPTION]`:
 /// a write of that file is rare, and takes a moment.
 const LOOKS: usize = 4;
+
+/// From how many wrong passphrases in a row at the host on there is an alert. `[ASSUMPTION]`: as many as a browser takes
+/// before it asks for the passkey.
+pub(super) const TOLD_FROM: u32 = crate::unlock::PASSPHRASE_TRIES as u32;
 
 /// What the client is told of an unlock that did not open the key.
 pub(super) fn told_of(refused: &UnlockRefused) -> ApiError {
@@ -73,6 +85,34 @@ pub(super) fn told_of(refused: &UnlockRefused) -> ApiError {
         | UnlockRefused::Keys(_) => ApiError::StorageUnavailable,
     }
 }
+
+/// A member as root is told of them.
+#[derive(Debug)]
+pub(crate) struct Named {
+    pub(crate) id: Id,
+    pub(crate) name: String,
+    /// When their window ends, if they are unlocked.
+    pub(crate) unlocked_until: Option<UtcMillis>,
+}
+
+/// Why nobody was unlocked at the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotUnlocked {
+    /// The member is suspended. Root is told, and a browser is not (D208).
+    Suspended,
+    /// What a browser would be told too.
+    Other(ApiError),
+}
+
+impl From<ApiError> for NotUnlocked {
+    fn from(error: ApiError) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// The key of a member that their passphrase opened, with the file it was in. The request is in flight while the
+/// ticket lives.
+type OpenedKey = (Wrappers, OpenedDek, UnlockTicket);
 
 /// How the try that `refused` ended counts.
 const fn tried(refused: &UnlockRefused) -> Tried {
@@ -150,47 +190,154 @@ impl Access {
             }
             is_last
         };
-        let (wrappers, opened, _in_flight) = opened.map_err(|refused| {
-            if let Some(alert) = refused.alert() {
-                self.0.alerts.raise(alert);
-            }
-            Failed {
-                member: None,
-                told: if is_last {
-                    ApiError::PassphraseTriesUsed
-                } else {
-                    told_of(&refused)
-                },
-                outcome: outcome::of_unlock::<()>(&Err(refused)),
-            }
+        let opened = opened.map_err(|refused| {
+            let failed = self.not_opened(refused);
+            let told = if is_last {
+                ApiError::PassphraseTriesUsed
+            } else {
+                failed.told
+            };
+            Failed { told, ..failed }
         })?;
+        let lasts = || {
+            let now = self.now();
+            self.state().sessions.look(by.handle, now).is_some()
+        };
+        self.open_window(opened, length, since, lasts).await
+    }
+
+    /// Has every adult told when `refused` was the last of several wrong passphrases in a row for `member` at the host,
+    /// whichever command asked for them.
+    pub(super) fn told_of_guesses(&self, member: Id, refused: &UnlockRefused) {
+        if matches!(refused, UnlockRefused::WrongPassphrase)
+            && self.0.unlocks.failures_at_host(member) >= TOLD_FROM
+        {
+            let alert = AdultsAlert::WrongPassphrasesAtHost { member };
+            self.0.alerts.raise(alert);
+        }
+    }
+
+    /// What there is to say of a key that did not open. Every adult is told of a wrapper that no Core writes.
+    fn not_opened(&self, refused: UnlockRefused) -> Failed {
+        if let Some(alert) = refused.alert() {
+            self.0.alerts.raise(alert);
+        }
+        Failed {
+            member: None,
+            told: told_of(&refused),
+            outcome: outcome::of_unlock::<()>(&Err(refused)),
+        }
+    }
+
+    /// Steps 3 to 5, with the key of the member, unless they were locked `since` or whom it is for is gone: `lasts`
+    /// says so once the keys are there.
+    async fn open_window(
+        &self,
+        (wrappers, opened, _in_flight): OpenedKey,
+        length: UnlockWindowLength,
+        since: Asked,
+        lasts: impl FnOnce() -> bool,
+    ) -> Result<(), Failed> {
+        let member = opened.dek().member();
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
-        let now = self.now();
-        if self.state().sessions.look(by.handle, now).is_none() {
+        if !lasts() {
             return Err(Failed::new(ApiError::SessionEnded));
         }
         let unlocked = self
             .household()
             .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| {
-            Failed::new(match refused {
-                StaysLocked::Unavailable => ApiError::StorageUnavailable,
-                StaysLocked::LockedMeanwhile => ApiError::LockedMeanwhile,
-            })
+        let openings = unlocked.await.map_err(|refused| match refused {
+            StaysLocked::Unavailable => Failed::new(ApiError::StorageUnavailable),
+            StaysLocked::LockedMeanwhile => Failed::new(ApiError::LockedMeanwhile),
+            // Their sessions are over.
+            StaysLocked::Suspended => Failed::suspended(ApiError::SessionEnded),
         })?;
         if let Some(openings) = openings {
-            self.open_in_the_background(by.member, openings);
+            self.open_in_the_background(member, openings);
         }
         Ok(())
     }
 
-    /// Steps 2 and 3: the key of the member, and the file it was in. The request is in flight while the ticket lives.
+    /// How long a window is that nobody chose the length of, in minutes: the same at the host as in a browser.
+    pub(crate) async fn proposed_minutes(&self) -> Result<u16, ApiError> {
+        self.proposed_window().await.map(minutes_of)
+    }
+
+    /// The members whom root calls `name`. The Core stores no two of one name, and `core.db` does not refuse them.
+    pub(crate) async fn members_named(&self, name: &str) -> Result<Vec<Named>, ApiError> {
+        let name = normalized(name.trim());
+        let known = self.known().await?;
+        let rows = known.members.iter().filter(|row| row.name == name);
+        let named = rows.map(|row| Named {
+            id: row.id,
+            name: row.name.clone(),
+            unlocked_until: self.unlocked_until(row.id),
+        });
+        Ok(named.collect())
+    }
+
+    /// Unlocks `member`, whose `passphrase` was typed at the terminal of root, or sets another end to their window, and
+    /// gives that end.
+    pub(crate) async fn unlock_at_host(
+        &self,
+        member: Id,
+        passphrase: SecretText,
+        minutes: u16,
+    ) -> Result<UtcMillis, NotUnlocked> {
+        let since = self.household().asked(member).at_host();
+        let length = window_of(minutes)?;
+        // It ends the windows of the process before, too.
+        let known = self.known().await?;
+        let is_member = known.members.iter().any(|row| row.id == member);
+        drop(known);
+        if !is_member {
+            return Err(ApiError::NotFound.into());
+        }
+        let opened = self.open_dek(member, FirstFactor::at_host(member), passphrase);
+        let mut of = Counted::AtHost(member);
+        let unlocked = match opened.await {
+            // No session can end under it.
+            Ok(opened) => self.open_window(opened, length, since, || true).await,
+            Err(refused) => {
+                if matches!(refused, UnlockRefused::WrongPassphrase) {
+                    of = Counted::WrongAtHost(member);
+                }
+                self.told_of_guesses(member, &refused);
+                Err(self.not_opened(refused))
+            }
+        };
+        if let Err(failed) = unlocked {
+            let failed = Failed {
+                member: Some(member),
+                ..failed
+            };
+            let is_suspended = failed.is_of_suspended();
+            let told = self.failed_among(of, Authentication::UnlockAtHost, failed);
+            return Err(if is_suspended {
+                NotUnlocked::Suspended
+            } else {
+                told.into()
+            });
+        }
+        self.window_changed(member);
+        let until = self.unlocked_until(member);
+        until.ok_or(NotUnlocked::Other(ApiError::LockedMeanwhile))
+    }
+
+    /// When the window of `member` ends on the wall clock, if they are unlocked.
+    fn unlocked_until(&self, member: Id) -> Option<UtcMillis> {
+        let left = i64::try_from(self.household().left(member)?.as_millis()).ok()?;
+        let now = self.0.clocks.read().wall.as_millis();
+        UtcMillis::from_millis(now.checked_add(left)?).ok()
+    }
+
+    /// Steps 2 and 3: the key of the member.
     pub(super) async fn open_dek(
         &self,
         member: Id,
-        factor: crate::unlock::FirstFactor,
+        factor: FirstFactor,
         passphrase: SecretText,
-    ) -> Result<(Wrappers, OpenedDek, UnlockTicket), UnlockRefused> {
+    ) -> Result<OpenedKey, UnlockRefused> {
         let stopped = || {
             let error = std::io::Error::other("the Core does not run it");
             UnlockRefused::Keys(KeyError::Storage(vilicus_storage::Error::Io(error)))

@@ -390,7 +390,7 @@ impl Access {
             self.failed(how, failed);
             why
         };
-        let opened = self.open_dek(by, FirstFactor::of_host(by), passphrase);
+        let opened = self.open_dek(by, FirstFactor::at_host(by), passphrase);
         let (wrappers, opened, _in_flight) = opened.await.map_err(|refused| {
             if let Some(alert) = refused.alert() {
                 self.0.alerts.raise(alert);

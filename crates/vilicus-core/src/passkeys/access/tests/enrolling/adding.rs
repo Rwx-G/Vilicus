@@ -573,7 +573,7 @@ fn an_unlock_that_read_the_file_before_an_enrollment_leaves_its_keys() {
     let access = &core.access;
     let noah = home.nearly(3);
     let read = || {
-        let factor = FirstFactor::of_host(home.ella.member);
+        let factor = FirstFactor::at_host(home.ella.member);
         let opened = access.open_dek(home.ella.member, factor, secret_text(PASSPHRASE));
         let (wrappers, opened, _in_flight) =
             core.wait(opened).map_err(|_| "refused").expect("opened");

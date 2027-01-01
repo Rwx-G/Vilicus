@@ -150,7 +150,7 @@ fn no_token_without_a_passphrase_that_is_right() {
     let mut host = Scripted::new(&[], [Ok(AdminReply::Status(SetupStatus::Closed))]);
     assert!(told(&mut host).contains("NO ADMINISTRATOR"));
     for (code, words) in [
-        ("admin.passphrase_refused", "not their passphrase"),
+        ("admin.wrong_passphrase", "not their passphrase"),
         ("admin.passphrase_too_soon", "was not looked at"),
         ("admin.addition_under_way", "being added already"),
         ("admin.name_taken", "another member has that name"),
@@ -181,7 +181,7 @@ fn the_adult_who_adds_is_chosen_from_the_household() {
         let replies = [
             status_of(administrator(None)),
             several(),
-            refused("admin.passphrase_refused"),
+            refused("admin.wrong_passphrase"),
         ];
         let mut host = Scripted::new(&typed, replies);
         (told(&mut host), host)

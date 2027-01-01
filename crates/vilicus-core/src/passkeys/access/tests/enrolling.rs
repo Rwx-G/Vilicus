@@ -76,7 +76,7 @@ impl Wizard {
     }
 
     /// Does what the start of the Core does: its service knows where the partitions are, and what sends.
-    fn is_wired(&self) {
+    pub(super) fn is_wired(&self) {
         let core = self.core();
         let household = core.access.household();
         household.is_of(&self.rooms.execution, &core.data);
@@ -89,7 +89,12 @@ impl Wizard {
 
     /// Ends the Core as a crash does, and starts it.
     pub(super) fn crash(&mut self) {
-        self.made.first.core.again(PATIENT);
+        self.crash_beside(PATIENT);
+    }
+
+    /// The same, for a Core that waits for its audit writer as `bounds` says.
+    pub(super) fn crash_beside(&mut self, bounds: Bounds) {
+        self.made.first.core.again(bounds);
         self.is_wired();
     }
 
@@ -103,13 +108,19 @@ impl Wizard {
             .wait(NameSetup::new(bootstrap, access, Arc::default()).begin());
     }
 
-    /// What `vilicus status` gets of the Core.
-    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+    /// What the CLI of the host talks to.
+    pub(super) fn admin_service(&self) -> AdminService {
         let core = self.core();
         let bootstrap = self.made.first.bootstrap.clone();
         let names = NameSetup::new(bootstrap, core.access.clone(), Arc::default());
-        let service = AdminService::new(Arc::clone(&core.core_db), core.trail.clone(), names);
-        match core.wait(service.answer(AdminRequest::Health { is_at_terminal })) {
+        AdminService::new(Arc::clone(&core.core_db), core.trail.clone(), names)
+    }
+
+    /// What `vilicus status` gets of the Core.
+    fn status(&self, is_at_terminal: bool) -> InstanceHealth {
+        let service = self.admin_service();
+        let asked = service.answer(AdminRequest::Health { is_at_terminal });
+        match self.core().wait(asked) {
             Ok(AdminReply::Health(health)) => *health,
             other => panic!("{other:?}"),
         }

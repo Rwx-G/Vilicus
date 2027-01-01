@@ -24,6 +24,7 @@ use vilicus_proto::changes::StreamId;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
 use vilicus_proto::gateway::{GatewayReply, GatewayRequest, SessionRequest, TicketedContent};
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::pairing::SentCode;
 use vilicus_types::{ClientFacingError, Id, InstanceName};
 
 use crate::changes::{self, Begun};
@@ -40,6 +41,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::QueryRefused
         | ApiError::BodyInvalid
         | ApiError::SetupCodeMistyped
+        | ApiError::PairingCodeMistyped
         | ApiError::SecretNotCopied
         | ApiError::PushHostRefused
         | ApiError::PushTopicRefused
@@ -63,12 +65,14 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         ApiError::CrossSite
         | ApiError::SessionEnded
         | ApiError::SetupCodeRefused
+        | ApiError::PairingCodeRefused
         | ApiError::FromOutside
         | ApiError::SetupSessionEnded
         | ApiError::SessionUnproven
         | ApiError::RequestUnsigned
         | ApiError::RequestRefused
         | ApiError::DeviceNotPaired
+        | ApiError::LoginUnchecked
         | ApiError::DeviceOtherMember
         | ApiError::DeviceRefused
         | ApiError::CheckOfMember
@@ -385,7 +389,16 @@ async fn answer_of(
         ask
     } else {
         let signed = shown.map(|shown| shown.of(head, body.as_deref()));
-        route.ask(id, body.as_deref(), signed)?
+        let ask = route.ask(id, body.as_deref(), signed)?;
+        if let GatewayRequest::OpenPairing(device) = &ask.request {
+            if SentCode::from_text(&device.code).is_none() {
+                return Err(ApiError::PairingCodeMistyped);
+            }
+            if !core.token_tries.take(entrance.peer, Instant::now()) {
+                return Err(ApiError::SetupTooManyTries);
+            }
+        }
+        ask
     };
     let links_of = |given: &TicketedContent| external::links_of(given, entrance.has_frame);
     // Before the Core has another stream.

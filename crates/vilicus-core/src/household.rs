@@ -443,8 +443,7 @@ impl Rekeying {
         plugins.extend(self.household.plugins().of_member(self.member));
         self.stores = self.household.hold_stores(self.member, plugins).await?;
         let copied = self.household.with_copies(self.member, move |copies| {
-            let stores = &copies.stores;
-            let stores = stores.copy(&from.plugin_state_root()?, &to.plugin_state_root()?)?;
+            let stores = copies.stores.copy(&from, &to)?;
             let copies = &copies.modules;
             copies.begin()?;
             let mut modules = Vec::new();
@@ -656,6 +655,11 @@ impl Household {
     pub(crate) fn left(&self, member: Id) -> Option<Duration> {
         let now = self.0.clocks.read();
         self.windows().of.get(&member)?.left(now)
+    }
+
+    /// Whether `member` has a window, also one whose time is over and that nothing ended yet.
+    pub(crate) fn has_window(&self, member: Id) -> bool {
+        self.windows().of.contains_key(&member)
     }
 
     /// Whether something may be done for `member` in `partition` now: while their own window lasts, whoever else is

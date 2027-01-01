@@ -22,8 +22,11 @@ import type {
   MemberAccount,
   NewMember,
   NewPasskey,
+  MemberList,
   NamedDestinations,
   NamedMember,
+  PairingState,
+  PendingDevice,
   ClockStatus,
   PassphraseNext,
   Profile,
@@ -556,6 +559,26 @@ function isToMake(value: unknown): value is Record<string, unknown> {
   );
 }
 
+export function isPendingDevice(value: unknown): value is PendingDevice {
+  return hasFields(value) && typeof value["device"] === "string";
+}
+
+/** Each kind of a `PairingState`, or this does not compile. */
+const PAIRING_KINDS = {
+  waiting: null,
+  paired: null,
+  over: null,
+} satisfies Record<PairingState["kind"], null>;
+
+export function isPairingState(value: unknown): value is PairingState {
+  return (
+    hasFields(value) &&
+    typeof value["kind"] === "string" &&
+    Object.hasOwn(PAIRING_KINDS, value["kind"]) &&
+    (value["kind"] !== "paired" || (hasFields(value["value"]) && typeof value["value"]["user_handle"] === "string"))
+  );
+}
+
 export function isSetupMark(value: unknown): value is SetupMark {
   return hasFields(value) && typeof value["mark"] === "string";
 }
@@ -630,6 +653,16 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
     typeof one["range"] === "string" &&
     typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+
+export function isMemberList(value: unknown): value is MemberList {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["name"] === "string" &&
+    typeof one["is_unlocked"] === "boolean" &&
+    typeof one["is_suspended"] === "boolean" &&
+    typeof one["is_waiting"] === "boolean";
+  return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
 }
 
 export function isSinkStatus(value: unknown): value is SinkStatus {

@@ -30,7 +30,6 @@ use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
 use vilicus_storage::PushDestinationRow;
 use vilicus_types::Language;
 
-use super::adding::is_unchecked;
 use super::*;
 use crate::alert::account::{self, AccountChange};
 use crate::bootstrap::administrator::passkey_algorithms;
@@ -129,19 +128,6 @@ fn is_spare(rows: &[PasskeyRow], member: Id, credential: &[u8]) -> Result<(), Ap
         .ok_or(ApiError::PasskeyLast)
 }
 
-/// Whether the passkeys of `member` stay as they are now: root is about to look at that of the administrator (D196), or
-/// did not say yet whether a member from the host is the person who was named (D200, D204). What root checks is the passkey
-/// that is there.
-fn are_looked_at(tables: &CoreTables<'_>, member: Id) -> Result<bool, vilicus_storage::Error> {
-    let administrator = tables.administrator()?;
-    let of_administrator = administrator.is_some_and(|own| {
-        (own.member == member && own.replacing_at.is_some()) || own.unchecked_member == Some(member)
-    });
-    let additions = tables.additions()?;
-    let is_added = |row: &AdditionRow| row.member == member && is_unchecked(row);
-    Ok(of_administrator || additions.iter().any(is_added))
-}
-
 fn count(of: usize) -> u16 {
     u16::try_from(of).unwrap_or(u16::MAX)
 }
@@ -233,13 +219,11 @@ impl Access {
 
     /// Begins another passkey for whoever is in the session `by` was let into.
     pub(crate) async fn begin_passkey(&self, by: &Admitted) -> Result<AnotherPasskey, ApiError> {
-        let member = by.member;
+        let (access, member, session) = (self.clone(), by.member, by.handle);
         let read = self
             .core_db()?
-            .passkeys(move |tables| are_looked_at(tables, member));
-        if read.await.map_err(|_| ApiError::StorageUnavailable)? {
-            return Err(ApiError::PasskeyBeingChecked);
-        }
+            .passkeys(move |tables| access.may_change_passkeys(tables, member, session));
+        read.await.map_err(|_| ApiError::StorageUnavailable)??;
         let prompt = self.begin_to_register(member, None).await?;
         Ok(AnotherPasskey {
             registration: ByteString(prompt.id.to_vec()),
@@ -322,11 +306,8 @@ impl Access {
         let access = self.clone();
         let stored = self.core_db()?.passkeys(move |tables| {
             // Whoever ended the session before this leaves no passkey behind.
-            if !access.may_change(tables, member, by)? {
-                return Ok(Err(ApiError::SessionEnded));
-            }
-            if are_looked_at(tables, member)? {
-                return Ok(Err(ApiError::PasskeyBeingChecked));
+            if let Err(refused) = access.may_change_passkeys(tables, member, by)? {
+                return Ok(Err(refused));
             }
             let row = PasskeyRow {
                 member,
@@ -360,14 +341,13 @@ impl Access {
         by: &Admitted,
         asked: PasskeyToRemove,
     ) -> Result<StepUpPrompt, ApiError> {
-        let member = by.member;
-        let read = self
-            .core_db()?
-            .passkeys(move |tables| Ok((tables.passkeys()?, are_looked_at(tables, member)?)));
-        let (rows, are_looked_at) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
-        if are_looked_at {
-            return Err(ApiError::PasskeyBeingChecked);
-        }
+        let (access, member, session) = (self.clone(), by.member, by.handle);
+        let read = self.core_db()?.passkeys(move |tables| {
+            let may_change = access.may_change_passkeys(tables, member, session)?;
+            Ok((tables.passkeys()?, may_change))
+        });
+        let (rows, may_change) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+        may_change?;
         is_spare(&rows, member, &asked.credential.0)?;
         let context = (self.lent(), by.handle);
         self.begin_step_up(by, RemovePasskey(asked), context).await
@@ -386,11 +366,8 @@ impl Access {
         let access = self.clone();
         let removed = self.core_db()?.passkeys(move |tables| {
             // As one is added: whoever was thrown out meanwhile removes nothing of theirs.
-            if !access.may_change(tables, member, by)? {
-                return Ok(Err(ApiError::SessionEnded));
-            }
-            if are_looked_at(tables, member)? {
-                return Ok(Err(ApiError::PasskeyBeingChecked));
+            if let Err(refused) = access.may_change_passkeys(tables, member, by)? {
+                return Ok(Err(refused));
             }
             if let Err(refused) = is_spare(&tables.passkeys()?, member, &asked.credential.0) {
                 return Ok(Err(refused));
@@ -422,5 +399,27 @@ impl Access {
         session: SessionHandle,
     ) -> Result<bool, vilicus_storage::Error> {
         Ok(self.lasts(session) && !tables.is_suspended(member)?)
+    }
+
+    /// The same for their passkeys, which stay as they are while root checks something: that of the administrator, whom
+    /// root replaces (D196), or the passkey that is there of whoever it has yet to see. What is added in a browser that
+    /// root has yet to see would outlive it, as a no takes the browser alone away ([`Unchecked`]).
+    fn may_change_passkeys(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        session: SessionHandle,
+    ) -> Result<Result<(), ApiError>, vilicus_storage::Error> {
+        if !self.may_change(tables, member, session)? {
+            return Ok(Err(ApiError::SessionEnded));
+        }
+        let now = self.now();
+        let Some(session) = self.state().sessions.look(session, now) else {
+            return Ok(Err(ApiError::SessionEnded));
+        };
+        let is_replaced = |own: AdministratorRow| own.member == member && own.replacing_at.is_some();
+        let is_checked = !tables.administrator()?.is_some_and(is_replaced)
+            && Unchecked::of(tables, &session.device)?.is_empty();
+        Ok(is_checked.then_some(()).ok_or(ApiError::PasskeyBeingChecked))
     }
 }

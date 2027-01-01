@@ -44,14 +44,14 @@ impl Home {
         }
     }
 
-    fn asks_with_keys(&self) -> ShownSecret {
+    pub(super) fn asks_with_keys(&self) -> ShownSecret {
         match self.asks(PASSPHRASE, NEXT, true).expect("asked") {
             PassphraseNext::RecoverySecret(shown) => shown,
             PassphraseNext::Confirmed(_) => panic!("the keys change"),
         }
     }
 
-    fn writes_down(&self, typed: &RetypedGroups) -> Result<StepUpPrompt, ApiError> {
+    pub(super) fn writes_down(&self, typed: &RetypedGroups) -> Result<StepUpPrompt, ApiError> {
         let core = self.core();
         let by = core.admitted(&self.session)?;
         core.wait(core.access.keep_new_recovery_secret(&by, typed))
@@ -114,7 +114,7 @@ impl Home {
         self.wizard.has_partitions(self.ella.member, true);
     }
 
-    fn confirms(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
+    pub(super) fn confirms(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
         let confirmed = confirm(prompt, &self.ella.soft);
         self.core().step_up(&self.session, &confirmed)
     }
@@ -163,11 +163,6 @@ impl Home {
         let entries = self.wizard.entries_like(self.ella.member, is_it, count);
         entries.len()
     }
-
-    /// The process ends, with nothing told to anybody, and another one starts.
-    fn crashes(&mut self) {
-        self.starts_again();
-    }
 }
 
 /// AC2 and AC3: the next passphrase unlocks and the former one does not; the paper, the other sessions and what is unlocked
@@ -202,7 +197,7 @@ fn a_member_chooses_another_passphrase() {
     // It is good once.
     assert_eq!(home.confirms(&prompt), Err(ApiError::StepUpUsed));
 
-    home.crashes();
+    home.starts_again();
     assert!(!home.opens(PASSPHRASE));
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(home.ella.member, true);
@@ -249,7 +244,7 @@ fn a_member_who_fears_an_exposure_has_other_keys() {
     // The household key is received with the next key, so the commitment is of it.
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(member, true);
-    home.crashes();
+    home.starts_again();
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(member, true);
 }
@@ -395,7 +390,7 @@ fn a_crash_before_the_write_leaves_the_former_passphrase() {
         .wizard
         .read(move |tables| tables.insert_passphrase_intent(&intent));
     assert!(stored);
-    home.crashes();
+    home.starts_again();
     assert_eq!((home.intents(), home.changes_told()), (0, vec![]));
     assert!(home.opens(PASSPHRASE));
 }
@@ -420,7 +415,7 @@ fn a_crash_after_the_write_is_told_of_at_the_next_start() {
         .read(move |tables| tables.insert_passphrase_intent(&intent));
     home.core().clocks.pass(Duration::from_secs(1));
     for _ in 0..2 {
-        home.crashes();
+        home.starts_again();
         assert_eq!(home.intents(), 0);
         assert_eq!(home.changes_told(), [AccountChange::Passphrase; 2]);
         assert_eq!(home.entries_of_changes(2), 2);
@@ -444,10 +439,10 @@ fn an_intent_waits_for_wrappers_that_can_be_read() {
     let path = home.core().data.join("wrappers.db");
     let whole = std::fs::read(&path).expect("read");
     std::fs::write(&path, vec![0x5a; whole.len()]).expect("written");
-    home.crashes();
+    home.starts_again();
     assert_eq!(home.intents(), 1);
     std::fs::write(&path, whole).expect("written");
-    home.crashes();
+    home.starts_again();
     assert_eq!(home.intents(), 0);
 }
 
@@ -465,7 +460,7 @@ fn copies_that_a_crash_left_take_their_place_at_the_next_unlock() {
     home.confirms(&prompt).expect("changed");
     let copies = home.core().data.join(format!("{member}.rekeyed"));
     assert!(copies.exists());
-    home.crashes();
+    home.starts_again();
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(member, true);
     assert!(!copies.exists());
@@ -640,7 +635,7 @@ fn a_log_under_the_former_key_goes_with_it() {
     home.core().access.household().leave_copies_for_tests();
     home.confirms(&prompt).expect("changed");
     std::fs::write(home.tasks().wal_path(), b"what nobody can read").expect("written");
-    home.crashes();
+    home.starts_again();
     assert!(home.opens(NEXT));
     home.wizard.has_partitions(home.ella.member, true);
 }

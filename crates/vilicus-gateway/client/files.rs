@@ -1,7 +1,7 @@
 // Written by web/build.mjs with the files beside it. Never edit it: bash web/check.sh --write writes it again.
 
 /// The paths of the client's pages.
-pub(crate) const PAGES: &[&str] = &["/","/admin-recovery","/enroll","/check","/profile","/private-destinations","/audit-sink","/audit-log"];
+pub(crate) const PAGES: &[&str] = &["/","/admin-recovery","/enroll","/pair","/check","/members","/private-destinations","/audit-sink","/audit-log"];
 
 /// The document of each page, by the language it is in. The first is for a browser that prefers none of them.
 const DOCUMENTS: &[(&str, &str)] = &[
@@ -17,9 +17,9 @@ pub(crate) const ASSETS: &[Asset] = &[
         bytes: include_bytes!("assets/client-BGEBIOPN.css"),
     },
     Asset {
-        path: "/assets/client-QGPKNNWC.js",
+        path: "/assets/client-Q3BR3VQ2.js",
         content_type: "text/javascript; charset=utf-8",
-        bytes: include_bytes!("assets/client-QGPKNNWC.js"),
+        bytes: include_bytes!("assets/client-Q3BR3VQ2.js"),
     },
     Asset {
         path: "/assets/icon-MIBFA6RL.svg",

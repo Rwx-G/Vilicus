@@ -5,10 +5,7 @@ use vilicus_types::{CallId, CertificateSource, Id, Language, RetryClass, UtcMill
 
 use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
-    AnotherPasskey, Call, CertificateFinding, ChosenLanguage, ChosenName, ClockToAcknowledge,
-    DestinationToName, DestinationToRemove, DeviceProof, Login, MadePasskey, NewMember, NewName,
-    NewPasskey, NewPassphrase, OwnDestination, OwnPasskey, PasskeyAlgorithm, PasskeyAssertion,
-    PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, Profile, PushDestination,
+    AnotherPasskey, Call, CertificateFinding, ChosenLanguage, ChosenName, ClockToAcknowledge, DestinationToName, DestinationToRemove, DeviceProof, DeviceToPair, Login, MadePasskey, NewMember, NewName, NewPasskey, NewPassphrase, OwnDestination, OwnPasskey, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, Profile, PushDestination,
     ReachedName, ReadyCertificate, RetypedGroups, SessionProof, SetupCode, ShownSecret,
     SinkToRemove, SinkToSet, StepUp, TypedReference, UnlockRequest,
 };
@@ -257,6 +254,20 @@ pub fn made_passkey() -> MadePasskey {
         attestation_object: ByteString(vec![2; 200]),
         device_key: ByteString(vec![4; 65]),
         device_proof: ByteString(vec![9; 64]),
+    }
+}
+
+/// A browser that is to be paired, by its form alone.
+pub fn device_to_pair() -> DeviceToPair {
+    let MadePasskey {
+        device_key,
+        device_proof,
+        ..
+    } = made_passkey();
+    DeviceToPair {
+        code: "012-3456".to_owned(),
+        device_key,
+        device_proof,
     }
 }
 

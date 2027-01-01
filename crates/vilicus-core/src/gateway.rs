@@ -56,7 +56,7 @@ use crate::clock::{ClockReading, Clocks};
 use crate::log;
 use crate::passkeys::access::Admitted;
 use crate::sockets::{Connection, Service};
-use crate::{audit_sink, private_destinations, suspension};
+use crate::{audit_sink, member_list, private_destinations, suspension};
 
 mod external;
 
@@ -544,6 +544,7 @@ impl GatewayService {
             | SessionRequest::ChangePassphrase(_)
             | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::PrivateDestinations
+            | SessionRequest::Members
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink
@@ -627,6 +628,10 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::Members => member_list::list(&access, &by)
+                .await
+                .map(GatewayReply::Members)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::AuditSink => audit_sink::status(&access, &by)
                 .await
                 .map(GatewayReply::AuditSink)
@@ -847,6 +852,15 @@ impl Service for GatewayService {
                 .begin_login()
                 .await
                 .map(GatewayReply::LoginChallenge)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::OpenPairing(device) => self
+                .to_its_end(async move { access.open_pairing(&device).await })
+                .await
+                .map(GatewayReply::PairingOpened),
+            GatewayRequest::Pairing(device) => access
+                .pairing(device)
+                .await
+                .map(GatewayReply::Pairing)
                 .map_err(|refused| refused.to_client_error()),
             GatewayRequest::DeviceNonce(device) => access
                 .begin_device_login(device)

@@ -11,6 +11,7 @@ import {
   isLoggedIn,
   isLoginChallenge,
   isLogoutScope,
+  isMemberList,
   isNamedDestinations,
   isPassphraseNext,
   isProfile,
@@ -103,6 +104,7 @@ test("the answers of a login are taken for ones only when they are of their type
     [isLogoutScope, { kind: "this_session" }],
     [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
     [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
+    [isMemberList, { members: [{ name: "a", is_unlocked: true, is_suspended: false, is_waiting: false }] }],
     [isStepUpResult, { kind: "done" }],
   ];
   for (const [isAnswer, answer] of cases) {
@@ -147,6 +149,13 @@ test("Story 9.9: the profile, another passkey and what comes next of a passphras
     assert.deepEqual(sessionView({ kind: "answered", answer: { ...state, notices: [{ kind }] } }).notices, [{ kind }]);
   }
   assert.ok(!isSessionState({ ...state, notices: [{ kind: "newer" }] }));
+});
+
+test("a member list is taken for one only when each member is whole", () => {
+  const whole = { name: "a", is_unlocked: true, is_suspended: false, is_waiting: false };
+  for (const field of Object.keys(whole)) {
+    assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
+  }
 });
 
 test("a change is sent once, as a call in JSON, and its id is another each time", async (context) => {

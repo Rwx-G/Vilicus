@@ -30,6 +30,8 @@ import { administratorBack, administratorMade, firstSignInView, named, otherName
 import "./admin-recovery.ts";
 import "./audit-log.ts";
 import "./audit-sink.ts";
+import "./member-list.ts";
+import "./pair.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
 import type { OwnAccount } from "./profile.ts";
@@ -70,7 +72,7 @@ function ownersOf({ administrator, member }: OwnDevices): ReadonlyArray<Owner> {
 }
 
 /** The titles of the pages of the instance admin, each of which is an element that shows it whole. */
-const ADMIN_PAGES = { private_destinations: "private.title", audit_sink: "sink.title" } as const;
+const ADMIN_PAGES = { members: "members.title", private_destinations: "private.title", audit_sink: "sink.title" } as const;
 
 /** The frame every page is shown in, and what it shows while nobody is signed in. */
 class Shell extends Component {
@@ -237,7 +239,7 @@ class Shell extends Component {
 
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   private get isOfInstance(): boolean {
-    return !["admin_recovery", "enroll_from_host", "check", "not_found"].includes(this.page);
+    return !["admin_recovery", "enroll_from_host", "pair", "check", "not_found"].includes(this.page);
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -497,7 +499,7 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of a new member is made, and their session says what comes next. */
+  /** The passkey of a new member is made, or this browser is paired: what comes next, the instance says. */
   private readonly memberIsHere = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
@@ -543,7 +545,8 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const page = this.renderRoot.querySelector<Component>("vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-profile");
+    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-profile";
+    const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
@@ -600,6 +603,8 @@ class Shell extends Component {
         return "recovery.title";
       case "enroll_from_host":
         return "enroll_host.title";
+      case "pair":
+        return "pair.title";
       case "check":
         return "check.title";
       case "profile":
@@ -697,6 +702,15 @@ class Shell extends Component {
     `;
   }
 
+  /** Nor this one: whether a pairing is under way is not said either. */
+  private pairing(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("pair.title")}</h1>
+      <p>${text("pair.explanation")}</p>
+      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+    `;
+  }
+
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   private checking(): TemplateResult {
     return html`
@@ -714,6 +728,8 @@ class Shell extends Component {
         return this.recovery();
       case "enroll_from_host":
         return this.enrollingFromHost();
+      case "pair":
+        return this.pairing();
       case "check":
         return this.checking();
       case "not_found":
@@ -729,6 +745,11 @@ class Shell extends Component {
             @exhausted=${this.triesAreUsed}
             @over=${this.timeIsOver}
           ></vilicus-profile>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "members":
+        return html`
+          <vilicus-member-list></vilicus-member-list>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "private_destinations":
@@ -795,6 +816,7 @@ class Shell extends Component {
     return html`
       <ul>
         <li>${this.linkTo("/profile", "profile.title")}</li>
+        <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
         <li>${this.linkTo("/audit-log", "audit.title")}</li>

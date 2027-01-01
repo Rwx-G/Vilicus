@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
-use vilicus_crypto::{PluginStateKey, PluginStateRoot};
+use vilicus_crypto::{MemberDek, PluginStateKey, PluginStateRoot};
 use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_storage::{
     CopiedFile, FileKeying, FrozenMigration, Handle, KeyEpoch, Migration, MigrationTrack,
@@ -390,12 +390,13 @@ impl RekeyedStores {
         rooms.sum()
     }
 
-    /// Copies every store, which `from` opens, under the key that `to` gives it.
-    pub(crate) fn copy(
-        &self,
-        from: &PluginStateRoot,
-        to: &PluginStateRoot,
-    ) -> Result<CopiedStores, KeyError> {
+    /// Copies every store, which `from` opens, under the key that `to` gives it. What an unlock could not put in place
+    /// goes there first, and where it cannot, nothing is copied: it may be all there is of a store under a key somebody has.
+    pub(crate) fn copy(&self, from: &MemberDek, to: &MemberDek) -> Result<CopiedStores, KeyError> {
+        for (_, copies) in &self.0 {
+            copies.settle(from.version())?;
+        }
+        let (from, to) = (from.plugin_state_root()?, to.plugin_state_root()?);
         let mut copied = Vec::new();
         for (plugin, copies) in &self.0 {
             copies.begin()?;

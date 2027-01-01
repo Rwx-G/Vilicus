@@ -98,8 +98,10 @@ use adding::Adding;
 use enrolling::Enrolling;
 use finishing::Finishing;
 use from_host::{FromHost, Word};
+use pairing::Pairing;
 use passphrase::{Changing, Settling};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
+use unchecked::{SignedOut, Unchecked};
 
 mod account;
 pub(crate) mod adding;
@@ -108,11 +110,13 @@ mod devices;
 pub(crate) mod enrolling;
 pub(crate) mod finishing;
 pub(crate) mod from_host;
+pub(crate) mod pairing;
 mod passphrase;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
 pub(crate) mod suspending;
+mod unchecked;
 pub(crate) mod unlocking;
 
 pub use requests::Admitted;
@@ -270,6 +274,8 @@ enum Counted {
     Recoveries,
     /// The enrollment tokens, for the same reason.
     Enrollments,
+    /// The pairing codes that a browser brings, for the same reason.
+    Pairings,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
     /// The checks of the administrator's passkey, for the same reason. They take no room from the logins.
@@ -362,6 +368,9 @@ struct State {
     enrolling: Enrolling,
     from_host: FromHost,
     changing: Changing,
+    pairing: Pairing,
+    /// Of whoever root has yet to see.
+    signed_out: SignedOut,
     adding: Adding,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
@@ -640,6 +649,8 @@ impl Access {
                 enrolling: Enrolling::default(),
                 from_host: FromHost::default(),
                 changing: Changing::default(),
+                pairing: Pairing::default(),
+                signed_out: SignedOut::default(),
                 adding: Adding::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
@@ -910,8 +921,15 @@ impl Access {
             return Err(refused((None, Refusal::UnknownCredential)));
         }
         let assertion = login.assertion.clone();
-        let of_device = bound.device().member;
+        let device = *bound.device();
+        let of_device = device.member;
         let core_db = self.core_db().map_err(Failed::new)?;
+        let unchecked = core_db.passkeys(move |tables| Unchecked::of(tables, &device));
+        self.may_sign_in(&unchecked.await?, at)
+            .map_err(|told| Failed {
+                member: Some(of_device),
+                ..Failed::new(told)
+            })?;
         let at_wall = self.0.clocks.read().wall;
         let (member, stored) = core_db
             .passkeys(move |tables| {
@@ -981,6 +999,7 @@ impl Access {
             (Authentication::PasskeyCheck, _) => Counted::Checks,
             (Authentication::AdminRecovery, _) => Counted::Recoveries,
             (Authentication::EnrollmentOpened, _) => Counted::Enrollments,
+            (Authentication::PairingOpened, _) => Counted::Pairings,
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,
@@ -1035,8 +1054,8 @@ impl Access {
     }
 
     /// Ends every session of `member`, with the requests that wait in them, and what was begun and is not done: a
-    /// login and the registration of a passkey, by which whoever is thrown out would come back. Every capability token
-    /// that acts for them is revoked too. It is for a suspension, a new enrollment, a recovery, or a passkey that is
+    /// login, the registration of a passkey and the pairing of a browser, by which whoever is thrown out would come back.
+    /// Every capability token that acts for them is revoked too. It is for a suspension, a new enrollment, a recovery, or a passkey that is
     /// removed (Stories 8.x and 9.x). Whoever calls it records why. It bars no login that comes after: a member who may
     /// have none is refused where one is verified ([`verified`]), and gets no token after [`Tokens::suspend`].
     pub fn end_sessions_of(&self, member: Id) -> usize {
@@ -1049,6 +1068,8 @@ impl Access {
         let mut state = self.state();
         state.endings += 1;
         state.registering.retain(|begun| begun.member != member);
+        state.pairing.end_of(member);
+        state.signed_out.forget(Unchecked::Member(member));
         let ended = state
             .sessions
             .end_all(|session| session.member == member && Some(session.handle) != kept);

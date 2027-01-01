@@ -11,14 +11,7 @@ use vilicus_types::{Id, InstanceName, UtcMillis};
 
 use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
-    AnotherPasskey, AuditView, CertificateFinding, CheckNumber, ChosenLanguage, ClockStatus,
-    ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce,
-    InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey,
-    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PasskeyCheck,
-    PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext, Profile, PushDestination,
-    ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode,
-    SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp,
-    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
+    AnotherPasskey, AuditView, CertificateFinding, CheckNumber, ChosenLanguage, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, InstanceState, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext, PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -108,6 +101,10 @@ pub enum GatewayRequest {
         /// What it made.
         made: MadePasskey,
     },
+    /// The key of a browser that is to be paired, with the pairing code (Story 9.7).
+    OpenPairing(DeviceToPair),
+    /// What became of the browser that was given this id for it.
+    Pairing(Id),
     /// A challenge for a login. The Core keeps nothing of it.
     LoginChallenge,
     /// What the device of this id signs to have a session bound to it. The Core keeps nothing of it, and does not say
@@ -199,6 +196,8 @@ pub enum SessionRequest {
     ExternalContent(Id),
     /// The private destinations, for the instance admin.
     PrivateDestinations,
+    /// The members and how their accounts stand, for the instance admin.
+    Members,
     /// The naming of a private destination, which waits for its confirmation then.
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
@@ -247,6 +246,7 @@ impl RequestBody for SessionRequest {
             | Self::PrivateDestinations
             | Self::Profile
             | Self::BeginPasskey
+            | Self::Members
             | Self::Clock
             | Self::AuditLog(_)
             | Self::AuditSink => false,
@@ -314,6 +314,7 @@ impl Wire for SessionRequest {
             Self::PrivateDestinations => Cbor::from("private_destinations"),
             Self::NameDestination(asked) => wire::tagged("name_destination", asked.to_cbor()),
             Self::RemoveDestination(asked) => wire::tagged("remove_destination", asked.to_cbor()),
+            Self::Members => Cbor::from("members"),
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
@@ -388,6 +389,7 @@ impl Wire for SessionRequest {
             "remove_destination" => {
                 DestinationToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDestination)
             }
+            "members" => read.no_payload(TYPE).map(|()| Self::Members),
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
             "profile" => read.no_payload(TYPE).map(|()| Self::Profile),
@@ -481,6 +483,7 @@ impl RequestBody for GatewayRequest {
             | Self::BeginAdministrator(_)
             | Self::BeginRecovery(_)
             | Self::BeginHostEnrollment(_)
+            | Self::Pairing(_)
             | Self::LoginChallenge
             | Self::CheckChallenge
             | Self::DeviceNonce(_)
@@ -494,6 +497,7 @@ impl RequestBody for GatewayRequest {
             | Self::Recover { .. }
             | Self::OpenHostEnrollment(_)
             | Self::EnrollFromHost { .. }
+            | Self::OpenPairing(_)
             | Self::Login(_)
             | Self::CheckPasskey(_) => true,
             Self::InSession { request, .. } => request.writes(),
@@ -559,6 +563,8 @@ impl Wire for GatewayRequest {
                 "enroll_from_host",
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
             ),
+            Self::OpenPairing(device) => wire::tagged("open_pairing", device.to_cbor()),
+            Self::Pairing(device) => wire::tagged("pairing", device.to_cbor()),
             Self::LoginChallenge => Cbor::from("login_challenge"),
             Self::CheckChallenge => Cbor::from("check_challenge"),
             Self::CheckPasskey(check) => wire::tagged("check_passkey", check.to_cbor()),
@@ -678,6 +684,8 @@ impl Wire for GatewayRequest {
                 };
                 fields.finish().map(|()| request)
             }
+            "open_pairing" => DeviceToPair::from_cbor(read.payload(TYPE)?).map(Self::OpenPairing),
+            "pairing" => Id::from_cbor(read.payload(TYPE)?).map(Self::Pairing),
             "login_challenge" => read.no_payload(TYPE).map(|()| Self::LoginChallenge),
             "check_challenge" => read.no_payload(TYPE).map(|()| Self::CheckChallenge),
             "check_passkey" => PasskeyCheck::from_cbor(read.payload(TYPE)?).map(Self::CheckPasskey),
@@ -821,6 +829,10 @@ pub enum GatewayReply {
     Recovered(RecoveryStep),
     /// To [`GatewayRequest::OpenHostEnrollment`].
     HostEnrollmentOpened(NewHostEnrollment),
+    /// To [`GatewayRequest::OpenPairing`]: the code was right.
+    PairingOpened(PendingDevice),
+    /// To [`GatewayRequest::Pairing`].
+    Pairing(PairingState),
     /// To [`GatewayRequest::LoginChallenge`].
     LoginChallenge(LoginChallenge),
     /// To [`GatewayRequest::CheckChallenge`].
@@ -876,6 +888,8 @@ pub enum GatewayReply {
     ExternalContent(ExternalContent),
     /// To [`SessionRequest::PrivateDestinations`].
     PrivateDestinations(NamedDestinations),
+    /// To [`SessionRequest::Members`].
+    Members(MemberList),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
     /// To [`SessionRequest::AuditLog`].
@@ -1005,6 +1019,8 @@ impl GatewayReply {
             | Self::SetupMark(_)
             | Self::AdministratorBegun(_)
             | Self::RecoveryBegun(_)
+            | Self::PairingOpened(_)
+            | Self::Pairing(_)
             | Self::LoginChallenge(_)
             | Self::CheckChallenge(_)
             | Self::PasskeyChecked(_)
@@ -1028,6 +1044,7 @@ impl GatewayReply {
             | Self::PasskeyBegun(_)
             | Self::PassphraseTaken(_)
             | Self::PrivateDestinations(_)
+            | Self::Members(_)
             | Self::AuditSink(_)
             | Self::AuditLog(_)
             | Self::Clock(_)
@@ -1057,6 +1074,8 @@ impl Wire for GatewayReply {
             Self::HostEnrollmentOpened(opened) => {
                 wire::tagged("host_enrollment_opened", opened.to_cbor())
             }
+            Self::PairingOpened(device) => wire::tagged("pairing_opened", device.to_cbor()),
+            Self::Pairing(state) => wire::tagged("pairing", state.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
             Self::DeviceNonce(given) => wire::tagged("device_nonce", given.to_cbor()),
             Self::CheckChallenge(given) => wire::tagged("check_challenge", given.to_cbor()),
@@ -1086,6 +1105,7 @@ impl Wire for GatewayReply {
             Self::PrivateDestinations(named) => {
                 wire::tagged("private_destinations", named.to_cbor())
             }
+            Self::Members(list) => wire::tagged("members", list.to_cbor()),
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::AuditLog(view) => wire::tagged("audit_log", view.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
@@ -1114,6 +1134,8 @@ impl Wire for GatewayReply {
             "host_enrollment_opened" => {
                 NewHostEnrollment::from_cbor(payload).map(Self::HostEnrollmentOpened)
             }
+            "pairing_opened" => PendingDevice::from_cbor(payload).map(Self::PairingOpened),
+            "pairing" => PairingState::from_cbor(payload).map(Self::Pairing),
             "login_challenge" => LoginChallenge::from_cbor(payload).map(Self::LoginChallenge),
             "device_nonce" => DeviceNonce::from_cbor(payload).map(Self::DeviceNonce),
             "check_challenge" => LoginChallenge::from_cbor(payload).map(Self::CheckChallenge),
@@ -1143,6 +1165,7 @@ impl Wire for GatewayReply {
             "private_destinations" => {
                 NamedDestinations::from_cbor(payload).map(Self::PrivateDestinations)
             }
+            "members" => MemberList::from_cbor(payload).map(Self::Members),
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "audit_log" => AuditView::from_cbor(payload).map(Self::AuditLog),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
@@ -1342,10 +1365,7 @@ mod tests {
     use vilicus_types::{DeadlineKind, Principal, SuspensionCause, Tier};
 
     use crate::client::{
-        Account, AccountNotice, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Changed,
-        ChangedRecord, DelaysSuspended, DestinationStep, EnrollmentStep, MemberAccount,
-        NamedDestination, PushServer, ServerStep, SetupName, SetupStep, SinkInForce, SinkTaking,
-        sample,
+    Account, AccountNotice, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Changed, ChangedRecord, DelaysSuspended, DestinationStep, EnrollmentStep, ListedMember, MemberAccount, NamedDestination, PairedDevice, PushServer, ServerStep, SetupName, SetupStep, SinkInForce, SinkTaking, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1454,6 +1474,8 @@ mod tests {
                 session: secret(),
                 made: sample::made_passkey(),
             },
+            GatewayRequest::OpenPairing(sample::device_to_pair()),
+            GatewayRequest::Pairing(sample::id()),
             GatewayRequest::LoginChallenge,
             GatewayRequest::Login(sample::login()),
             GatewayRequest::CheckChallenge,
@@ -1495,6 +1517,7 @@ mod tests {
             SessionRequest::Lock(LockScope::OwnData),
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
+            SessionRequest::Members,
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::AuditSink,
@@ -1530,6 +1553,7 @@ mod tests {
                 | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::BeginRecovery(_)
                 | GatewayRequest::BeginHostEnrollment(_)
+                | GatewayRequest::Pairing(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::CheckChallenge
                 | GatewayRequest::DeviceNonce(_)
@@ -1543,6 +1567,7 @@ mod tests {
                 | GatewayRequest::Recover { .. }
                 | GatewayRequest::OpenHostEnrollment(_)
                 | GatewayRequest::EnrollFromHost { .. }
+                | GatewayRequest::OpenPairing(_)
                 | GatewayRequest::Login(_)
                 | GatewayRequest::CheckPasskey(_) => true,
                 GatewayRequest::InSession { ref request, .. } => match request {
@@ -1559,6 +1584,7 @@ mod tests {
                     | SessionRequest::PrivateDestinations
                     | SessionRequest::Profile
                     | SessionRequest::BeginPasskey
+                    | SessionRequest::Members
                     | SessionRequest::Clock
                     | SessionRequest::AuditLog(_)
                     | SessionRequest::AuditSink => false,
@@ -1823,6 +1849,14 @@ mod tests {
                     seconds_left: Some(840),
                 },
             }),
+            GatewayReply::PairingOpened(PendingDevice {
+                device: sample::id(),
+            }),
+            GatewayReply::Pairing(PairingState::Waiting),
+            GatewayReply::Pairing(PairingState::Paired(PairedDevice {
+                user_handle: ByteString(vec![4; 32]),
+            })),
+            GatewayReply::Pairing(PairingState::Over),
             GatewayReply::LoginChallenge(challenge.clone()),
             GatewayReply::CheckChallenge(challenge.clone()),
             GatewayReply::PasskeyChecked(CheckNumber {
@@ -1873,6 +1907,14 @@ mod tests {
                     port: 8443,
                     range: "10.0.0.0/24".to_owned(),
                     named_at: UtcMillis::UNIX_EPOCH,
+                }],
+            }),
+            GatewayReply::Members(MemberList {
+                members: vec![ListedMember {
+                    name: "Ella".to_owned(),
+                    is_unlocked: true,
+                    is_suspended: false,
+                    is_waiting: true,
                 }],
             }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),

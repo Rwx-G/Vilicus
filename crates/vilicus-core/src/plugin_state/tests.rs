@@ -3,7 +3,6 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use vilicus_crypto::MemberDek;
 use vilicus_types::{PLUGIN_STATE_VALUE_MAX_BYTES, UNLOCK_WINDOW_DEFAULT, UtcMillis};
 
 use super::*;
@@ -638,6 +637,46 @@ fn the_state_outlives_a_crash_as_the_keys_change() {
         assert_eq!(token_of(&home, plugin), Ok(kept), "{is_written}");
         let other = other.plugin_state_root().expect("a root");
         assert!(!opens(&home, plugin, &other));
+        only_the_store_is_left(&home, plugin);
+    }
+}
+
+/// N3 of the review: where an unlock could not put a copy in place, before or between its two parts, it is all there is of
+/// the store. The next change of the keys leaves it, and is refused until the copy takes its place.
+#[test]
+fn a_copy_that_waits_is_kept_from_the_next_change() {
+    for is_half_done in [false, true] {
+        let home = Home::new(&format!("state-waits-{is_half_done}"));
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        let (plugin, kept) = with_token(&home);
+        home.household.leave_copies_for_tests();
+        let (mut change, next) = rekeying(&home);
+        let copied = change.copy(Arc::clone(&home.dek), Arc::clone(&next));
+        home.core.wait(copied).expect("copied");
+        home.core.wait(change.settle(true, 2));
+
+        let store = Store::of(&home.core.data, plugin).file;
+        let in_the_way = if is_half_done {
+            store.epoch_path()
+        } else {
+            store.wal_path()
+        };
+        let _ = std::fs::remove_file(&in_the_way);
+        std::fs::create_dir(&in_the_way).expect("made");
+        home.unlock(&next, UNLOCK_WINDOW_DEFAULT);
+        token_of(&home, plugin).expect_err("it waits");
+
+        let (mut change, _) = rekeying(&home);
+        let third = Arc::new(MemberDek::generate(ella(), 3).expect("a key"));
+        let copied = change.copy(Arc::clone(&next), third);
+        home.core.wait(copied).expect_err("one waits");
+        home.core.wait(change.settle(false, 2));
+        let copies = RekeyedCopies::of(store.directory(), ella());
+        assert!(copies.is_begun().expect("read"), "{is_half_done}");
+
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        home.unlock(&next, UNLOCK_WINDOW_DEFAULT);
+        assert_eq!(token_of(&home, plugin), Ok(kept), "{is_half_done}");
         only_the_store_is_left(&home, plugin);
     }
 }

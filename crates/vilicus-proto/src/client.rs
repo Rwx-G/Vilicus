@@ -473,6 +473,47 @@ client_type! {
 }
 
 client_type! {
+    /// A browser that is to be paired with a member, by the code that the terminal of the host shows.
+    DeviceToPair {
+        /// The pairing code without its last group, which stays in the browser. Spaces and hyphens do not count.
+        code: String,
+        /// The public key of this browser, an uncompressed point of P-256.
+        device_key: ByteString,
+        /// That this browser holds its private half: its signature for this pairing, whose context is the digits of
+        /// `code`.
+        device_proof: ByteString,
+    }
+}
+
+client_type! {
+    /// That the code was right. The browser is paired with nobody before the number of its key was typed at the host.
+    PendingDevice {
+        /// The id this browser has as a device from then on.
+        device: Id,
+    }
+}
+
+client_type! {
+    /// What became of a browser that brought a pairing code.
+    PairingState [
+        /// Nobody typed its number yet.
+        Waiting => "waiting",
+        /// It is paired. Its member signs in with a passkey.
+        Paired(PairedDevice) => "paired",
+        /// It is not paired, and will not be with that code.
+        Over => "over",
+    ]
+}
+
+client_type! {
+    /// What a paired browser keeps beside its key.
+    PairedDevice {
+        /// What the passkeys of its member keep, to say whose they are. It opens nothing.
+        user_handle: ByteString,
+    }
+}
+
+client_type! {
     /// That a login comes from a paired device.
     DeviceProof {
         /// The id of the device.
@@ -984,6 +1025,29 @@ client_type! {
     NamedDestinations {
         /// They are in the order they were named.
         destinations: Vec<NamedDestination>,
+    }
+}
+
+client_type! {
+    /// A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
+    /// (D5, D214).
+    ListedMember {
+        /// The name they chose, which somebody else typed.
+        name: String,
+        /// Whether their data is unlocked now.
+        is_unlocked: bool,
+        /// Whether they are suspended.
+        is_suspended: bool,
+        /// Whether they were added and wait to be admitted: they have no key of what the household shares yet.
+        is_waiting: bool,
+    }
+}
+
+client_type! {
+    /// The members of the household.
+    MemberList {
+        /// They are in the order they became members.
+        members: Vec<ListedMember>,
     }
 }
 

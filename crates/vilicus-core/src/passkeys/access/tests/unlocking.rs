@@ -20,6 +20,7 @@ use crate::household::tests::openings_that_fail;
 use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
 
+mod pairing;
 mod suspending;
 
 const WRONG: &str = "quartz umbrella ninety candle";
@@ -69,12 +70,17 @@ impl Home {
 
     /// The Core ends and starts again, on a host whose partitions are locked with it.
     pub(super) fn starts_again(&mut self) {
+        self.crashes();
+        self.session = self.sign_in();
+    }
+
+    /// The Core starts again, and nobody signs in.
+    fn crashes(&mut self) {
         for partition in [Partition::Member(self.ella.member), Partition::Household] {
             let closing = self.wizard.rooms.execution.close_partition(partition, LONG);
             self.core().wait(closing.finished());
         }
         self.wizard.crash();
-        self.session = self.sign_in();
     }
 
     fn sign_in(&self) -> SessionSecret {

@@ -563,7 +563,7 @@ impl Access {
         let household = self.household();
         let begun = household.begin_to_rekey(member, since);
         let (closing, mut rekeying) = begun.ok_or(ApiError::LockedMeanwhile)?;
-        self.account_changed(member);
+        self.window_changed(member);
         let is_closed = household
             .finish_locking(closing, Authentication::Lock)
             .await;

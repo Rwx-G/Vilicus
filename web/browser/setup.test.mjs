@@ -39,7 +39,7 @@ let held;
 const faults = [];
 /** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
 const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
-const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "check"].includes(pages[path]));
+const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
 
@@ -708,6 +708,19 @@ test(`Story 9.3: a member locks and unlocks their data, in ${browser?.name}`, as
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.7: a member pairs a further browser from the server, in ${browser?.name}`, async () => {
+  const other = await launched.newContext({ locale: language });
+  try {
+    const where = await other.newPage();
+    const goOn = await held.shareWith(where);
+    await pairFurtherBrowser(where);
+    await goOn();
+  } finally {
+    await other.close();
+  }
+  assert.deepEqual(faults, []);
+});
+
 test(`Story 9.5: an adult is added with a token of the server, in ${browser?.name}`, async () => {
   // This browser is Ella's: it takes nobody else's token, and spends none.
   const [here] = await held.passkeys();
@@ -767,6 +780,116 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
   }
   assert.deepEqual(faults, []);
 });
+
+/** Story 9.7: Ella, of {@link enrollFirstMember}, in the page `where` of a browser that has nothing of the instance. */
+async function pairFurtherBrowser(where) {
+  const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
+  const told = (key) => where.getByRole("status").getByText(text(key), { exact: true }).waitFor();
+  const shootThere = (name) => where.screenshot({ path: `/tmp/shots/pair-${browser.name}-${language}-${name}.png`, fullPage: true });
+  // What the page sends, as it gives it to the browser: Playwright has no body of a request of Firefox.
+  await where.addInitScript(() => {
+    const real = globalThis.fetch;
+    globalThis.bodies = [];
+    globalThis.fetch = (path, options) => {
+      globalThis.bodies.push(String(options?.body ?? ""));
+      return real(path, options);
+    };
+  });
+  const bodies = () => where.evaluate(() => globalThis.bodies);
+  const keyOfMember = async () => {
+    await where.evaluate(withAnotherTab);
+    return (await where.evaluate(memberKey)).id;
+  };
+  const begin = async (passphrase = ella.passphrase) => {
+    for (;;) {
+      const given = await host({ pair_begin: { name: "Ella", passphrase } });
+      if (given.refused !== "admin.passphrase_too_soon") {
+        return given;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+  await where.goto(`${ORIGIN}/pair`);
+  await title("pair.title", where).waitFor();
+  await where.getByText(text("pair.never_here"), { exact: true }).waitFor();
+  const field = where.getByRole("textbox", { name: text("pair.code"), exact: true });
+  const give = async (typed) => {
+    await field.fill(typed);
+    await pressed("pair.give").click();
+  };
+  /** Gives it until `seen`: the tests before used tries of this address, and the next one grows in half a minute. */
+  const giveUntil = async (seen, typed) => {
+    const noneLeft = where.getByText(text("pair.too_many_tries"), { exact: true });
+    while (!(await seen.isVisible())) {
+      await give(typed);
+      await seen.or(noneLeft).waitFor();
+      if (await noneLeft.isVisible()) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+      }
+    }
+  };
+  // AC1: what is no code does not leave the page, a passphrase above all.
+  await give(ella.passphrase);
+  await told("pair.code.mistyped");
+  assert.equal(await field.inputValue(), "");
+  assert.ok(!(await bodies()).some((body) => body.includes(ella.passphrase)), "it left the page");
+  await where.getByText(text("pair.keeps"), { exact: true }).waitFor();
+  await giveUntil(where.getByText(text("pair.code.refused"), { exact: true }), "000-0000-0000");
+  await shootThere("code");
+  assert.deepEqual(await begin("nobody chose this one"), { refused: "admin.wrong_passphrase" });
+
+  // The answer is lost, and the same code goes on with the same key.
+  const first = await begin();
+  assert.match(first, /^\d{3}-\d{4}-\d{4}$/);
+  await lose(routes.openPairing.path, where);
+  await give(first);
+  await told("pair.in_doubt");
+  const number = where.locator(".number");
+  await giveUntil(number, first);
+  const refused = await number.textContent();
+  assert.match(refused, /^\d{4} \d{4} \d{4}$/);
+  await where.getByRole("heading", { level: 2, name: text("pair.number"), exact: true }).waitFor();
+  await shootThere("number");
+  // D206: the last group of the code stays in the browser, and the Core knows it from the number alone.
+  const sent = await bodies();
+  const codes = sent.filter((body) => body.includes('"device_key"')).map((body) => JSON.parse(body).body.code);
+  assert.deepEqual(codes.slice(-2), [first, first].map((code) => code.replaceAll("-", "").slice(0, 7)));
+  assert.ok(!sent.some((body) => body.replaceAll("-", "").includes(first.replaceAll("-", ""))), "all of it left the page");
+  // AC2: another number pairs nothing, and after three of them the page begins again.
+  const wrong = refused.startsWith("0") ? "1111 1111 1111" : "0000 0000 0000";
+  for (const code of ["admin.other_pairing_number", "admin.other_pairing_number", "admin.pairing_numbers_used"]) {
+    assert.deepEqual(await host({ pair_number: { number: wrong } }), { refused: code });
+  }
+  await told("pair.over");
+  assert.equal(await keyOfMember(), undefined);
+  await shootThere("over");
+
+  await giveUntil(number, await begin());
+  const counts = await host({ pair_number: { number: await number.textContent() } });
+  assert.equal(counts.devices, 2);
+  // AC4: the passkey they have opens the session here, and nothing else does.
+  await pressed("action.sign_in").waitFor();
+  assert.equal(new URL(where.url()).pathname, "/");
+  assert.match(await keyOfMember(), /^\w{8}-/);
+  await shootThere("paired");
+  // Nobody signs in here before root goes on at the server, and then with no need to load the page again.
+  await pressed("action.sign_in").click();
+  await where.getByText(text("error.login.unchecked"), { exact: true }).waitFor();
+  await shootThere("unchecked");
+  assert.equal(await host({ pair_signed_in: {} }), false);
+  assert.equal(await host({ pair_sign_out: {} }), "done");
+  await pressed("action.sign_in").click();
+  const spoken = language === "fr" ? "en" : "fr";
+  await where.getByRole("heading", { level: 1, name: textIn(spoken, "member.locked"), exact: true }).waitFor();
+  assert.equal(await host({ pair_signed_in: {} }), true);
+  // Whoever comes back to the page is told that this browser has a key already.
+  await where.goto(`${ORIGIN}/pair`);
+  await where.getByText(text("pair.paired_already"), { exact: true }).waitFor();
+  await shootThere("again");
+  const log = String(await host({ audited: {} }));
+  assert.ok(log.includes("member.open_pairing Done") && log.includes("device.confirm_pairing Done"), log);
+  assert.ok(!log.includes(first), log);
+}
 
 /** Story 9.5, in the page `where` of a browser that has nothing of the instance. `token` is the one that root was given. */
 async function addAdult(where, give, token) {
@@ -874,9 +997,19 @@ test(`Story 11.10: a member reads what the audit log says of them, in ${browser?
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.9: a member changes their passkeys, passphrase, language and destination, in ${browser?.name}`, async () => {
+  await changeAccount();
+  assert.deepEqual(faults, []);
+});
+
+test(`Story 11.8: the administrator sees how the account of each member stands, in ${browser?.name}`, async () => {
+  await listMembers();
+  assert.deepEqual(faults, []);
+});
+
 /**
- * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with, the
- * passkey of the administrator, and their own as {@link readTheAuditLog} left it.
+ * The first member, once there is one, whose passkey is the one that the authenticator has: what they unlock with,
+ * and the passkeys of them and of the administrator.
  */
 const ella = {};
 
@@ -977,11 +1110,6 @@ async function unlockAndLock() {
   assert.ok(!log.includes(ella.passphrase) && !answers.join().includes(ella.passphrase));
 }
 
-test(`Story 9.9: a member changes their passkeys, passphrase, language and destination, in ${browser?.name}`, async () => {
-  await changeAccount();
-  assert.deepEqual(faults, []);
-});
-
 /** Story 9.9: the member has one passkey, and {@link readTheAuditLog} left the administrator signed in. */
 async function changeAccount() {
   const other = language;
@@ -1017,10 +1145,11 @@ async function changeAccount() {
   };
   const passkeys = page.locator("ul.passkeys > li");
 
+  const [administrates] = await held.passkeys();
   await page.goto(`${ORIGIN}/`);
   await button("action.sign_out").click();
   await title("session.signed_out").waitFor();
-  await held.holds(ella.signsIn);
+  await held.holds(ella.belongs);
   await button("action.sign_in").click();
   await shown("session.signed_in").waitFor();
   await pressed("window.lock").click();
@@ -1229,10 +1358,19 @@ async function changeAccount() {
   }
   assert.ok(!answers.join().includes(last));
 
-  // Signed out, the page speaks as the browser does.
+  // What comes after finds them in the language they had, with what they have now, and the administrator signed in.
+  spoken = language === "fr" ? "en" : "fr";
+  await page.getByRole("radio", { name: text(spoken === "fr" ? "enroll.language.french" : "enroll.language.english"), exact: true }).check();
+  await shown("profile.title").waitFor();
+  ella.passphrase = last;
+  [ella.belongs] = await held.passkeys();
   await page.goto(`${ORIGIN}/`);
   await pressed("action.sign_out").click();
+  // Signed out, the page speaks as the browser does.
   await title("session.signed_out").waitFor();
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
 }
 
 /** Story 11.10: the member that {@link unlockAndLock} left, whose data is locked, unlocks it and reads. */
@@ -1357,7 +1495,7 @@ async function readTheAuditLog() {
   await page.getByRole("link", { name: said("audit.title"), exact: true }).click();
   await entries.filter({ hasText: "tasks.meanwhile" }).waitFor();
   await isSeen(false);
-  [ella.signsIn] = await held.passkeys();
+  [ella.belongs] = await held.passkeys();
   await held.holds(ella.administrates);
   const beside = await page.context().newPage();
   const goOn = await held.shareWith(beside);
@@ -1373,6 +1511,62 @@ async function readTheAuditLog() {
   await entries.filter({ hasText: text("audit.did.instance.name_private_destination") }).first().waitFor();
   assert.equal(await entries.filter({ hasText: "tasks." }).count(), 0);
   await beside.close();
+}
+
+/**
+ * Story 11.8: {@link changeAccount} left the administrator signed in, and the data of the member unlocked. It ends with
+ * the member suspended, so it is the last.
+ */
+async function listMembers() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const [administrates] = await held.passkeys();
+  // AC4: the page is not there for a member, and the Core refuses what it would show.
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(ella.belongs);
+  await button("action.sign_in").click();
+  await pressed("window.lock").waitFor();
+  await page.goto(`${ORIGIN}/members`);
+  await page.getByRole("heading", { level: 1, name: textIn(spoken, "page.not_found"), exact: true }).waitFor();
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+
+  // AC1: what is unlocked stays so without a session, and the administrator reads that.
+  await held.holds(administrates);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+  const reads = [];
+  page.on("request", (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (pathname === routes.members.path) {
+      reads.push(search);
+    }
+  });
+  await page.getByRole("link", { name: text("members.title"), exact: true }).click();
+  await title("members.title").waitFor();
+  assert.ok(await title("members.title").evaluate((shown) => shown.matches(":focus")), "a reader starts at the title");
+  const rows = page.getByRole("listitem");
+  const rowOf = (name) => rows.filter({ has: page.getByText(name, { exact: true }) });
+  const stands = (name, key) => rowOf(name).getByText(text(key), { exact: true });
+  await stands("Ella", "members.unlocked").waitFor();
+  await stands("Ella", "members.active").waitFor();
+  assert.equal(await stands("Ella", "members.waiting").count(), 0);
+  // Story 9.5 left Bob, who has no key of the household.
+  await stands("Bob", "members.waiting").waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.equal(reads[0], "", "the administrator opened the page");
+  await shoot("members");
+
+  // Root suspends them, and the page says so by itself.
+  assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
+  await stands("Ella", "members.suspended").waitFor(BY_ITSELF);
+  await stands("Ella", "members.locked").waitFor();
+  assert.equal(await stands("Bob", "members.active").count(), 1);
+  assert.ok(reads.slice(1).length > 0 && reads.slice(1).every((search) => search === "?by-itself"), String(reads));
+  await shoot("members-suspended");
 }
 
 /** Story 9.1: the administrator becomes the first member too, in the same browser, and in the other language. */

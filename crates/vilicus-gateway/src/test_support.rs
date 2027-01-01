@@ -22,9 +22,7 @@ use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
     Account, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext, DeviceNonce,
-    InstanceState, LoggedIn, LoginChallenge, NamedDestinations, NamedMember, NewMember, NewPasskey,
-    PasskeyAlgorithm, Profile, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark,
-    SetupState, SinkStatus, SinkTaking, StepUpResult,
+    InstanceState, LoggedIn, LoginChallenge, MemberList, NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm, PendingDevice, Profile, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -497,6 +495,10 @@ impl FakeCore {
                     secret: secret(),
                     state: SetupState::NameNeeded,
                 }),
+                GatewayRequest::OpenPairing(_) => GatewayReply::PairingOpened(PendingDevice {
+                    device: new_passkey().device,
+                }),
+                GatewayRequest::Pairing(_) => GatewayReply::Pairing(PairingState::Waiting),
                 GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
                 GatewayRequest::CheckChallenge => GatewayReply::CheckChallenge(login_challenge()),
                 GatewayRequest::CheckPasskey(_) => GatewayReply::PasskeyChecked(CheckNumber {
@@ -555,6 +557,9 @@ impl FakeCore {
                             destinations: Vec::new(),
                         })
                     }
+                    SessionRequest::Members => GatewayReply::Members(MemberList {
+                        members: Vec::new(),
+                    }),
                     SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
                     SessionRequest::AuditLog(None) => GatewayReply::AuditLog(empty_audit_view()),
                     SessionRequest::Clock => GatewayReply::Clock(ClockStatus {

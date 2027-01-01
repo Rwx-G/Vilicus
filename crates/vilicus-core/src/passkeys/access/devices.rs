@@ -1,9 +1,10 @@
 //! The paired devices (D35, D184; Story 7.7).
 //!
 //! **No route leads here.** Whoever calls [`Access::register_device`] has settled that the member may have another
-//! device: an enrollment token (Story 9.1), or a pairing that the member confirmed (Story 9.7). Story 9.8 removes one.
-//! Nothing here can tell. The browser of the first administrator is paired with their passkey
-//! ([`Access::finish_first_registration`]).
+//! device. Nothing here can tell. No product path does yet: a browser is paired with the passkey that is made in it, at an
+//! enrollment or by the administrator, and a further one from the host ([`super::pairing`]), each in the transaction of
+//! what goes with it. The command that pairs one from the host removes it again when its member cannot sign in with it, and
+//! Story 9.8 removes any.
 
 use vilicus_storage::DeviceRow;
 
@@ -79,9 +80,19 @@ impl Access {
 
     /// Removes the device `id`, and ends its sessions and the logins that are under way. False when there is none.
     pub async fn remove_device(&self, id: Id) -> Result<bool, ApiError> {
+        let Some(member) = self.take_device(id).await? else {
+            return Ok(false);
+        };
+        let (how, done) = (Authentication::DeviceRemoved, AuditOutcome::Done);
+        self.0.trail.authenticated(Some(member), how, done).await;
+        Ok(true)
+    }
+
+    /// The same without an entry, which is for the caller to make. Gives whose it was; `None` when there is none.
+    pub(super) async fn take_device(&self, id: Id) -> Result<Option<Id>, ApiError> {
         let mut known = self.known().await?;
         let Some(place) = known.devices.iter().position(|device| device.id == id) else {
-            return Ok(false);
+            return Ok(None);
         };
         let removed = self
             .core_db()?
@@ -90,16 +101,16 @@ impl Access {
         removed.map_err(|_| ApiError::StorageUnavailable)?;
         let device = known.devices.remove(place);
         drop(known);
-        {
-            let now = self.now();
-            let mut state = self.state();
-            state.endings += 1;
-            state.sessions.end_all(|session| session.device.id == id);
-            state.forget_ended(now);
-        }
-        let (member, how) = (Some(device.member), Authentication::DeviceRemoved);
-        let done = AuditOutcome::Done;
-        self.0.trail.authenticated(member, how, done).await;
-        Ok(true)
+        self.end_sessions_on(id);
+        Ok(Some(device.member))
+    }
+
+    /// Ends the sessions of the device `id`, and the logins that are under way.
+    pub(super) fn end_sessions_on(&self, id: Id) {
+        let now = self.now();
+        let mut state = self.state();
+        state.endings += 1;
+        state.sessions.end_all(|session| session.device.id == id);
+        state.forget_ended(now);
     }
 }

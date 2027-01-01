@@ -41,7 +41,7 @@ So that a lost or retired browser loses its access at once.
 - [x] Settled by FR-50: removing a device needs an authenticated session; the `doc/capability-matrix.md` row is aligned.
 
 **Dependencies:**
-- Story 9.7 (devices beyond the enrollment browser)
+- Story 9.7 (devices beyond the enrollment browser; the command removes only the browser it just paired. No release ships `vilicus device pair` without this story, D206)
 
 **References:**
 - `doc/prd.md` FR-16, FR-50

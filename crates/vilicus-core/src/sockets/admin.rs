@@ -38,9 +38,10 @@ use crate::deadlines::Deadline;
 use crate::passkeys::access::adding::CannotAdd;
 use crate::passkeys::access::finishing::CannotFinish;
 use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
+use crate::passkeys::access::pairing::CannotPair;
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
 use crate::passkeys::access::suspending::CannotSuspend;
-use crate::passkeys::access::unlocking::NotUnlocked;
+use crate::passkeys::access::unlocking::{Named, NotUnlocked};
 
 mod files;
 pub(crate) mod health;
@@ -121,6 +122,18 @@ pub(crate) enum AdminRefused {
     NameRefused,
     /// Nobody is the only member.
     NoFirstMember,
+    /// No pairing is under way, or it is over.
+    NoPairing,
+    /// No browser brought the pairing code yet.
+    NoBrowser,
+    /// The key that came with the pairing code has another number.
+    OtherPairingNumber,
+    /// It has, and that was the last number that was looked at.
+    PairingNumbersUsed,
+    /// A browser was paired, and nobody said yet that it is the one in front of its member.
+    DeviceUnchecked,
+    /// No browser waits for that.
+    NothingToCheck,
     /// The household has no member who could add an adult.
     NoMember,
     /// Nobody checked yet who the adult is who was added last.
@@ -214,7 +227,7 @@ impl From<CannotRecover> for AdminRefused {
     }
 }
 
-/// Of what the unlock of a member at the host tells.
+/// Of what the passphrase of a member at the host tells.
 impl From<ApiError> for AdminRefused {
     fn from(error: ApiError) -> Self {
         match error {
@@ -251,6 +264,18 @@ impl From<CannotEnroll> for AdminRefused {
             CannotEnroll::NotDue(NotDue::OtherHousehold) => Self::OtherHousehold,
             CannotEnroll::Name => Self::NameRefused,
             CannotEnroll::Code(why) => why.into(),
+        }
+    }
+}
+
+impl From<CannotPair> for AdminRefused {
+    fn from(why: CannotPair) -> Self {
+        match why {
+            CannotPair::Unavailable => Self::CoreDbFailed,
+            CannotPair::NotBegun => Self::NoPairing,
+            CannotPair::NoBrowser => Self::NoBrowser,
+            CannotPair::OtherNumber => Self::OtherPairingNumber,
+            CannotPair::NumbersUsed => Self::PairingNumbersUsed,
         }
     }
 }
@@ -347,6 +372,12 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "admin.other_household",
             Self::NameRefused => "admin.name_refused",
             Self::NoFirstMember => "admin.no_first_member",
+            Self::NoPairing => "admin.no_pairing",
+            Self::NoBrowser => "admin.no_browser_yet",
+            Self::OtherPairingNumber => "admin.other_pairing_number",
+            Self::PairingNumbersUsed => "admin.pairing_numbers_used",
+            Self::DeviceUnchecked => "admin.device_unchecked",
+            Self::NothingToCheck => "admin.nothing_to_check",
             Self::NoMember => "admin.no_member",
             Self::AddedUnchecked => "admin.added_unchecked",
             Self::AdditionUnderWay => "admin.addition_under_way",
@@ -411,6 +442,12 @@ impl ClientFacingError for AdminRefused {
             Self::OtherHousehold => "error.admin.other_household",
             Self::NameRefused => "error.admin.name_refused",
             Self::NoFirstMember => "error.admin.no_first_member",
+            Self::NoPairing => "error.admin.no_pairing",
+            Self::NoBrowser => "error.admin.no_browser_yet",
+            Self::OtherPairingNumber => "error.admin.other_pairing_number",
+            Self::PairingNumbersUsed => "error.admin.pairing_numbers_used",
+            Self::DeviceUnchecked => "error.admin.device_unchecked",
+            Self::NothingToCheck => "error.admin.nothing_to_check",
             Self::NoMember => "error.admin.no_member",
             Self::AddedUnchecked => "error.admin.added_unchecked",
             Self::AdditionUnderWay => "error.admin.addition_under_way",
@@ -453,6 +490,7 @@ impl ClientFacingError for AdminRefused {
             | Self::AdultLocked
             | Self::UnlockInFlight
             | Self::UnlockBusy
+            | Self::NoBrowser
             | Self::NotRecorded => RetryClass::Retryable,
             Self::ReplayUnknown => RetryClass::UnknownOutcome,
             Self::NotSuspended
@@ -487,6 +525,11 @@ impl ClientFacingError for AdminRefused {
             | Self::OtherHousehold
             | Self::NameRefused
             | Self::NoFirstMember
+            | Self::NoPairing
+            | Self::OtherPairingNumber
+            | Self::PairingNumbersUsed
+            | Self::DeviceUnchecked
+            | Self::NothingToCheck
             | Self::NoMember
             | Self::AddedUnchecked
             | Self::AdditionUnderWay
@@ -619,7 +662,13 @@ impl AdminService {
             Err(refused) => outcome::of_command(refused),
         };
         let audited = match &answered {
-            Ok((AdminReply::MemberFound(found), _)) => done.about(Some(found.id)),
+            Ok((
+                AdminReply::MemberFound(found)
+                | AdminReply::DeviceToCheck {
+                    member: Some(found),
+                },
+                _,
+            )) => done.about(Some(found.id)),
             Ok(_) => done,
             Err(_) => audited,
         };
@@ -648,7 +697,7 @@ impl AdminService {
     }
 
     /// Whom `request` is about, whatever comes of it, and who added them if it is the check of somebody who was added. Of a
-    /// search that is known once it found them. A command about a member that is not here has an entry that nobody is shown.
+    /// search that is known once it found them, and so it is of the question whose browser waits for its check. A command about a member that is not here has an entry that nobody is shown.
     ///
     /// An addition is about the adult whose passphrase is typed for it, as nobody else is a member yet.
     async fn subjects(&self, request: &AdminRequest) -> (Option<Id>, Option<Id>) {
@@ -657,6 +706,13 @@ impl AdminService {
             AdminRequest::Unlock { member, .. } => Some(*member),
             AdminRequest::AddAdult { by, .. } => Some(*by),
             AdminRequest::CancelAddition => access.adder_under_way(),
+            AdminRequest::BeginPairing { member }
+            | AdminRequest::PairedSignOut { member }
+            | AdminRequest::PairedSignedIn { member }
+            | AdminRequest::RemovePaired { member } => Some(*member),
+            AdminRequest::ConfirmPairing { .. } | AdminRequest::EndPairing => {
+                access.pairing_under_way()
+            }
             AdminRequest::AddedMemberSignOut { member }
             | AdminRequest::AddedMemberSignedIn { member } => {
                 return (Some(*member), access.adder_of(*member).await);
@@ -899,13 +955,8 @@ impl AdminService {
                     [] => first,
                     _ => return Err(AdminRefused::SeveralMembers),
                 };
-                let reply = AdminReply::MemberFound(FoundMember {
-                    id: found.id,
-                    name: found.name,
-                    unlocked_until: found.unlocked_until,
-                    proposed_minutes: self.names.access.proposed_minutes().await?,
-                });
-                Ok((reply, None))
+                let found = self.found(found).await?;
+                Ok((AdminReply::MemberFound(found), None))
             }
             AdminRequest::Unlock { member, minutes } => {
                 let typed = secret.ok_or(AdminRefused::NoSecret)?;
@@ -921,6 +972,71 @@ impl AdminService {
                 let kept = core_db.owe(owed.clone()).await;
                 kept.map_err(|_| AdminRefused::DoneUnrecorded)?;
                 Ok((AdminReply::Unlocked { until }, Some(owed)))
+            }
+            AdminRequest::BeginPairing { member } => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                if self.names.access.device_to_check().await?.is_some() {
+                    return Err(AdminRefused::DeviceUnchecked);
+                }
+                let begun = self.names.access.begin_pairing(member, typed).await;
+                let pending = begun.map_err(|why| match why {
+                    // Whatever ended the ways in of the member, no code waits.
+                    NotUnlocked::Other(ApiError::LockedMeanwhile) => AdminRefused::NoPairing,
+                    why => why.into(),
+                })?;
+                Ok((AdminReply::PairingBegun(pending), None))
+            }
+            // This and the end of it name no pairing. That is safe while one command at a time asks for them: the CLI holds
+            // the lock of the commands of the setup. Another way in has to name the pairing it means.
+            AdminRequest::ConfirmPairing { number } => {
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let confirmed = self.names.access.confirm_pairing(number, owed.clone());
+                Ok((AdminReply::DevicePaired(confirmed.await?), Some(owed)))
+            }
+            AdminRequest::EndPairing => {
+                self.names.access.end_pairing();
+                Ok((AdminReply::PairingEnded, None))
+            }
+            AdminRequest::DeviceToCheck => {
+                let member = self.names.access.device_to_check().await?;
+                let member = match member {
+                    Some(member) => Some(self.found(member).await?),
+                    None => None,
+                };
+                Ok((AdminReply::DeviceToCheck { member }, None))
+            }
+            AdminRequest::PairedSignOut { member } => {
+                match self.names.access.sign_paired_out(member).await? {
+                    true => Ok((AdminReply::PairedSignedOut, None)),
+                    false => Err(AdminRefused::NothingToCheck),
+                }
+            }
+            AdminRequest::PairedSignedIn { member } => {
+                let paired = self.names.access.is_paired_signed_in(member).await?;
+                let (device, is_signed_in) = paired.ok_or(AdminRefused::NothingToCheck)?;
+                if !is_signed_in {
+                    return Ok((AdminReply::SignedIn(false), None));
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let checked = self.names.access.paired_is_checked(device, owed.clone());
+                match checked.await? {
+                    true => Ok((AdminReply::SignedIn(true), Some(owed))),
+                    false => Err(AdminRefused::NothingToCheck),
+                }
+            }
+            AdminRequest::RemovePaired { member } => {
+                match self.names.access.remove_paired(member).await? {
+                    true => Ok((AdminReply::PairedRemoved, None)),
+                    false => Err(AdminRefused::NothingToCheck),
+                }
             }
             AdminRequest::ClockState => {
                 let state = core_db.clock_state().await?;
@@ -1128,6 +1244,16 @@ fn answered(redeemed: Redeemed, owed: OwedEntry) -> Answered {
 }
 
 impl AdminService {
+    /// What root is told of a member.
+    async fn found(&self, member: Named) -> Result<FoundMember, AdminRefused> {
+        Ok(FoundMember {
+            id: member.id,
+            name: member.name,
+            unlocked_until: member.unlocked_until,
+            proposed_minutes: self.names.access.proposed_minutes().await?,
+        })
+    }
+
     /// Answers `request` in a task of its own.
     async fn to_its_end(
         &self,
@@ -1174,6 +1300,18 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::EnrollFirst(_) => ("member.enroll_first", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignOut => ("member.sign_first_out", Tier::HumanOnly, Ordinary),
         AdminRequest::FirstMemberSignedIn => ("member.first_signed_in", Tier::HumanOnly, Ordinary),
+        AdminRequest::BeginPairing { .. } => ("device.pair", Tier::HumanOnly, Ordinary),
+        AdminRequest::ConfirmPairing { .. } => {
+            ("device.confirm_pairing", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::EndPairing => ("device.end_pairing", Tier::HumanOnly, Ordinary),
+        AdminRequest::DeviceToCheck => ("device.to_check", Tier::Read, Ordinary),
+        AdminRequest::PairedSignOut { .. } => ("device.sign_paired_out", Tier::HumanOnly, Ordinary),
+        AdminRequest::PairedSignedIn { .. } => {
+            ("device.paired_signed_in", Tier::HumanOnly, Ordinary)
+        }
+        // The removal of a device is of the set of section 17.
+        AdminRequest::RemovePaired { .. } => ("device.remove_paired", Tier::HumanOnly, Emergency),
         AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
         AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),
@@ -1273,7 +1411,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 59] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 65] = [
     AdminRefused::NoMember,
     AdminRefused::AddedUnchecked,
     AdminRefused::AdditionUnderWay,
@@ -1282,6 +1420,12 @@ pub(super) const ALL_REFUSED: [AdminRefused; 59] = [
     AdminRefused::NotAdmitted,
     AdminRefused::NameTaken,
     AdminRefused::AdultLocked,
+    AdminRefused::DeviceUnchecked,
+    AdminRefused::NothingToCheck,
+    AdminRefused::NoPairing,
+    AdminRefused::NoBrowser,
+    AdminRefused::OtherPairingNumber,
+    AdminRefused::PairingNumbersUsed,
     AdminRefused::SeveralMembers,
     AdminRefused::NoSuchMember,
     AdminRefused::WrongPassphrase,

@@ -3,8 +3,8 @@
 //! here, on a port of its own: one line of JSON for each request, and one for its answer.
 //!
 //! It also plays root at the host of an instance that has its name and nobody yet, for the browser test of the setup
-//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2) and of an adult
-//! who is added (Story 9.5).
+//! (Story 8.4), of the way back with the admin recovery code (Story 8.5), of the first member (Story 9.2), of an adult who
+//! is added (Story 9.5), of a further browser (Story 9.7) and of the member list (Story 11.8).
 //!
 //! The test runs without systemd: the cgroup of the Gateway is a file it wrote, and the audit log is kept in memory.
 
@@ -30,6 +30,7 @@ use vilicus_proto::audit::{
 };
 use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, to_json};
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
+use vilicus_proto::pairing::PairingNumber;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::value::Cbor;
 use vilicus_proto::wire::{self, DecodeError, Fields, Wire};
@@ -173,6 +174,22 @@ enum Asked {
         language: Language,
         code: String,
     },
+    /// What root does with `vilicus device pair`: the member `name` types their passphrase, which gives a code.
+    PairBegin {
+        name: String,
+        passphrase: String,
+    },
+    PairNumber {
+        number: String,
+    },
+    /// Root has the sessions of the browser that was paired end. Nobody signs in there before.
+    PairSignOut {},
+    /// Root says that the member signed in in the browser they paired.
+    PairSignedIn {},
+    /// What root does with `vilicus member suspend`, for the member who was enrolled first and with their own passphrase.
+    SuspendFirstMember {
+        passphrase: String,
+    },
     /// What root does with `vilicus member add`, with the passphrase of the adult who was enrolled first.
     AddAdult {
         name: String,
@@ -262,6 +279,10 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
             given.token.to_text().into()
         }
         Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
+        Ok(AdminReply::PairingBegun(pending)) => pending.code.to_text().into(),
+        Ok(AdminReply::DevicePaired(counts)) => {
+            json!({ "passkeys": counts.passkeys, "devices": counts.devices })
+        }
         Ok(AdminReply::SignedIn(is_signed_in)) => is_signed_in.into(),
         Ok(_) => "done".into(),
         Err(refused) => json!({ "refused": refused.to_string() }),
@@ -269,7 +290,6 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
 }
 
 impl Test {
-    /// What the Core answers to root, or the code of its refusal.
     /// The adult who was added and whom nobody checked yet.
     async fn unchecked(&self) -> Id {
         let host = self.host.as_ref().expect("an instance to set up");
@@ -279,9 +299,19 @@ impl Test {
         }
     }
 
+    /// What the Core answers to root, or the code of its refusal.
     async fn at_the_host(&self, request: AdminRequest) -> Value {
         let host = self.host.as_ref().expect("an instance to set up");
         said(host.ask(request).await)
+    }
+
+    /// Whose browser waits for its check.
+    async fn to_check(&self) -> Id {
+        let host = self.host.as_ref().expect("an instance to set up");
+        match host.ask(AdminRequest::DeviceToCheck).await {
+            Ok(AdminReply::DeviceToCheck { member }) => member.expect("one waits").id,
+            other => panic!("{other:?}"),
+        }
     }
 
     async fn serve(&self, mut client: TcpStream) -> io::Result<()> {
@@ -419,6 +449,34 @@ impl Test {
                 let host = self.host.as_ref().expect("an instance to set up");
                 let new = NewMember { name, language };
                 said(host.enroll_first(new, &code).await)
+            }
+            Asked::PairBegin { name, passphrase } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                match host.ask(AdminRequest::FindMember { name }).await {
+                    Ok(AdminReply::MemberFound(member)) => {
+                        said(host.begin_pairing(member.id, &passphrase).await)
+                    }
+                    other => said(other),
+                }
+            }
+            Asked::PairNumber { number } => {
+                let number = PairingNumber::from_text(&number).expect("a number");
+                self.at_the_host(AdminRequest::ConfirmPairing { number })
+                    .await
+            }
+            Asked::PairSignOut {} => {
+                let member = self.to_check().await;
+                self.at_the_host(AdminRequest::PairedSignOut { member })
+                    .await
+            }
+            Asked::PairSignedIn {} => {
+                let member = self.to_check().await;
+                self.at_the_host(AdminRequest::PairedSignedIn { member })
+                    .await
+            }
+            Asked::SuspendFirstMember { passphrase } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                said(host.suspend_first_member(&passphrase).await)
             }
             Asked::AddAdult {
                 name,

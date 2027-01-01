@@ -151,15 +151,6 @@ fn no_tool_gives_or_opens_anything_of_another_member() {
     let mut number = 10;
     for (_, tool, action) in &all {
         let (is_read, calls) = (tool.tier == Tier::Read, calls_of(tool, &theirs));
-        if is_read {
-            let finds = |given: &String| {
-                let found = home.in_session(noe(), action.as_str(), given.clone());
-                found.is_ok_and(|found| text_of(&found).contains(MARKER))
-            };
-            let found = calls.iter().filter(|given| finds(given)).count();
-            assert!(found > 0, "{action} finds the marker for nobody");
-            entries += calls.len();
-        }
         let mut is_audited = |token: Option<Id>| {
             if is_read {
                 entries += 1;
@@ -206,6 +197,15 @@ fn no_tool_gives_or_opens_anything_of_another_member() {
     assert!(home.readers(Partition::Member(ella())) > 0);
     assert!(home.readers(Partition::Household) > 0);
     assert_eq!(home.readers(Partition::Member(noe())), 0);
+    // Last, since this does open the files of Noé: what the tools missed above is there to be found.
+    for (_, tool, action) in all.iter().filter(|(_, tool, _)| tool.tier == Tier::Read) {
+        let finds = |given: String| {
+            let found = home.in_session(noe(), action.as_str(), given);
+            found.is_ok_and(|found| text_of(&found).contains(MARKER))
+        };
+        let found = calls_of(tool, &theirs).into_iter().any(finds);
+        assert!(found, "{action} finds the marker for nobody");
+    }
 }
 
 fn text_of(answer: &Object) -> String {

@@ -1379,7 +1379,7 @@ function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
   return hasFields(value) && (value["sink"] === void 0 || isInForce(value["sink"]));
 }
-var AUDITED_FOR = { own: null, at_host: null, nobody: null, administrator: null, somebody_else: null };
+var AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null, somebody_else: null };
 var OUTCOMES = { done: null, refused: null, failed: null, unknown: null };
 var TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null };
 var isOfKind = (kinds, withText, value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(kinds, value["kind"]) && (!withText.includes(value["kind"]) || typeof value["value"] === "string");
@@ -2257,7 +2257,7 @@ var en = {
   "stopped.explanation": "Nothing acts for the household by itself, until an adult allows it again.",
   "stopped.since": "They were stopped on {when:instant}.",
   "stopped.people": "You can go on using Vilicus yourself.",
-  "stopped.not_kept": "The server could not store it, and nobody was told. If Vilicus is started again, the assistants may act again. Try once more:",
+  "stopped.not_kept": "The server does not say that it stored it. If it did not, nobody was told, and the assistants may act again once Vilicus is started again. Try once more, it does no harm:",
   "stopped.again": "Stop them once more",
   "stopped.before": "Before you allow it again, find out why they were stopped.",
   "stopped.who": "The alert says who did it.",
@@ -2331,6 +2331,7 @@ var en = {
   "audit.by": "By: {who:text}",
   "audit.by.you": "You",
   "audit.by.at_host": "Somebody at the server, with a passphrase typed as yours",
+  "audit.by.itself": "Vilicus itself",
   "audit.by.administrator": "The administrator, at the time",
   "audit.by.somebody_else": "Somebody else with an account",
   "audit.tier.0": "It only reads.",
@@ -2377,7 +2378,7 @@ var en = {
   "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
   "audit.did.member.suspend": "Suspend a member",
-  "audit.did.member.unlock_ended": "The time was over, and the data locked by itself",
+  "audit.did.member.unlock_ended": "Lock the data again, as the time was over or Vilicus had to",
   "audit.did.member.recover": "Get back in with the recovery secret",
   "audit.did.member.login": "Sign in",
   "audit.did.member.logout": "Sign out",
@@ -3076,7 +3077,7 @@ var fr = {
   "stopped.explanation": "Rien n’agit tout seul pour le foyer, tant qu’un adulte ne l’autorise pas à nouveau.",
   "stopped.since": "Ils ont été arrêtés le {when:instant}.",
   "stopped.people": "Toi, tu peux continuer à utiliser Vilicus.",
-  "stopped.not_kept": "Le serveur n’a pas pu l’enregistrer, et personne n’a été prévenu. Si Vilicus redémarre, les assistants pourront agir à nouveau. Essaie encore une fois :",
+  "stopped.not_kept": "Le serveur ne confirme pas l’avoir enregistré. S’il ne l’a pas fait, personne n’a été prévenu, et les assistants pourront agir à nouveau quand Vilicus redémarrera. Essaie encore une fois, c’est sans risque :",
   "stopped.again": "Les arrêter encore une fois",
   "stopped.before": "Avant de les laisser agir à nouveau, cherche pourquoi ils ont été arrêtés.",
   "stopped.who": "L’alerte dit qui l’a fait.",
@@ -3153,6 +3154,7 @@ var fr = {
   "audit.by": "Par : {who:text}",
   "audit.by.you": "Toi",
   "audit.by.at_host": "Quelqu’un sur le serveur, avec une phrase secrète tapée comme étant la tienne",
+  "audit.by.itself": "Vilicus lui-même",
   "audit.by.administrator": "L’administrateur d’alors",
   "audit.by.somebody_else": "Quelqu’un d’autre qui a un compte",
   "audit.tier.0": "Cela ne fait que lire.",
@@ -3199,7 +3201,7 @@ var fr = {
   "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
   "audit.did.member.suspend": "Suspendre un membre",
-  "audit.did.member.unlock_ended": "Le temps était écoulé, et les données se sont verrouillées seules",
+  "audit.did.member.unlock_ended": "Reverrouiller les données, car le temps était écoulé ou Vilicus devait le faire",
   "audit.did.member.recover": "Retrouver l’accès avec le secret de secours",
   "audit.did.member.login": "Se connecter",
   "audit.did.member.logout": "Se déconnecter",
@@ -6070,6 +6072,36 @@ var AdminRecovery = class extends ByToken {
 };
 customElements.define("vilicus-admin-recovery", AdminRecovery);
 
+// src/audit-who.ts
+var PRINCIPALS = {
+  Member: "audit.by.Member",
+  Cli: "audit.by.Cli",
+  AiTask: "audit.by.AiTask",
+  Plugin: "audit.by.Plugin",
+  Event: "audit.by.Event",
+  Rule: "audit.by.Rule",
+  Display: "audit.by.Display",
+  Adapter: "audit.by.Adapter",
+  Playbook: "audit.by.Playbook"
+};
+var isKnown = (known, key) => Object.hasOwn(known, key);
+function whoOf({ principal, whose }) {
+  switch (whose.kind) {
+    case "at_host":
+      return "audit.by.at_host";
+    case "itself":
+      return "audit.by.itself";
+    case "somebody_else":
+      return "audit.by.somebody_else";
+    case "own":
+    case "administrator":
+      if (principal === "Member") {
+        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
+      }
+  }
+  return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
+}
+
 // src/audit-log.ts
 var ACTIONS = {
   "member.unlock": "audit.did.member.unlock",
@@ -6153,38 +6185,12 @@ var ACTIONS = {
   "plugin.state": "audit.did.plugin.state",
   "events.replay": "audit.did.events.replay"
 };
-var PRINCIPALS = {
-  Member: "audit.by.Member",
-  Cli: "audit.by.Cli",
-  AiTask: "audit.by.AiTask",
-  Plugin: "audit.by.Plugin",
-  Event: "audit.by.Event",
-  Rule: "audit.by.Rule",
-  Display: "audit.by.Display",
-  Adapter: "audit.by.Adapter",
-  Playbook: "audit.by.Playbook"
-};
 var TIERS = {
   "0": "audit.tier.0",
   "1": "audit.tier.1",
   "2": "audit.tier.2",
   H: "audit.tier.H"
 };
-var isKnown = (known, key) => Object.hasOwn(known, key);
-function whoOf({ principal, whose }) {
-  switch (whose.kind) {
-    case "at_host":
-      return "audit.by.at_host";
-    case "somebody_else":
-      return "audit.by.somebody_else";
-    case "own":
-    case "administrator":
-      if (principal === "Member") {
-        return whose.kind === "own" ? "audit.by.you" : "audit.by.administrator";
-      }
-  }
-  return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
-}
 function reasonOf2(outcome) {
   switch (outcome.kind) {
     case "refused":
@@ -6759,7 +6765,10 @@ var KillSwitchNotice = class extends Component {
             ${isKept ? b2`<p>${text("stopped.who")}</p>` : A}
             <button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.begin(inForce.switch)}>
               ${text("stopped.resume")}
-            </button>` : b2`<p>${text(this.isAdmin ? "stopped.not_yours.admin" : "stopped.not_yours")}</p>`}
+            </button>` : isKept || this.isAdmin ? b2`<p>${text(this.isAdmin ? "stopped.not_yours.admin" : "stopped.not_yours")}</p>` : (
+      // The server may not have said who the reader is.
+      A
+    )}
     </section>`;
   }
 };

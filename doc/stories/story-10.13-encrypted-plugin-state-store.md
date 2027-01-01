@@ -2,7 +2,7 @@
 title: 'Encrypted plugin state store'
 epic: 10
 story: 13
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-25, D95, D111, D102, AD-25]

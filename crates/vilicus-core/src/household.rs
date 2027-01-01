@@ -88,6 +88,7 @@ use crate::execution::{
 };
 use crate::keys::{HeldFileKey, KeyError, create_file, epoch_of, file_key};
 use crate::log;
+use crate::plugin_state::{CopiedStores, HeldStores, KnownPlugins, RekeyedStores};
 use crate::process::CLOSE_BOUND;
 use crate::record::Stamper;
 use crate::startup::NothingToRekey;
@@ -283,6 +284,7 @@ struct Shared {
     windows: Mutex<Windows>,
     /// Told as each window goes, for the plugins of its member.
     locked: watch::Sender<()>,
+    plugins: KnownPlugins,
     /// Held while the files of a partition are looked for and made, by what does it: whoever waits for that may give up.
     making: Arc<tokio::sync::Mutex<()>>,
     /// Held while a window is begun: a browser of a member and the host may both have the key at once, and the window that
@@ -342,12 +344,55 @@ impl Asked {
     }
 }
 
+/// The copies that are made of what the keys of a member open: their module files, and the stores of their plugins.
+struct Copies {
+    modules: RekeyedCopies,
+    stores: RekeyedStores,
+}
+
+/// What has its copy.
+#[derive(Default)]
+struct Copied {
+    modules: Vec<CopiedFile>,
+    stores: CopiedStores,
+}
+
+impl Copies {
+    fn of(data: &Path, member: Id) -> vilicus_storage::Result<Self> {
+        Ok(Self {
+            modules: RekeyedCopies::of(data, member),
+            stores: RekeyedStores::of(data, member)?,
+        })
+    }
+
+    fn room(&self) -> vilicus_storage::Result<u64> {
+        Ok(self.modules.room()?.saturating_add(self.stores.room()?))
+    }
+
+    fn are_whole(&self, copied: &Copied) -> vilicus_storage::Result<bool> {
+        Ok(self.modules.are_whole(&copied.modules)? && self.stores.are_whole(&copied.stores)?)
+    }
+
+    fn settle(&self, version: u32) -> vilicus_storage::Result<usize> {
+        Ok(self.modules.settle(version)? + self.stores.settle(version))
+    }
+}
+
+impl Copied {
+    fn len(&self) -> usize {
+        let of_stores = self.stores.iter().map(|(_, files)| files.len());
+        self.modules.len() + of_stores.sum::<usize>()
+    }
+}
+
 /// A member who is locked and gets other keys. Until it is dropped, none of their files opens, whoever asks.
 pub(crate) struct Rekeying {
     household: Household,
     member: Id,
     held: Option<HeldFiles>,
-    copied: Arc<Vec<CopiedFile>>,
+    copied: Arc<Copied>,
+    /// From before the copies are made until they are settled.
+    stores: HeldStores,
 }
 
 impl Drop for Rekeying {
@@ -362,7 +407,8 @@ impl Drop for Rekeying {
 }
 
 impl Rekeying {
-    /// Copies every file of the member of `from`, under the keys that `to` gives them. `closing` of the member is over.
+    /// Copies every file of the member of `from` and the state of their plugins, under the keys that `to` gives them.
+    /// `closing` of the member is over.
     pub(crate) async fn copy(
         &mut self,
         from: Arc<MemberDek>,
@@ -375,7 +421,7 @@ impl Rekeying {
         let partition = Partition::Member(self.member);
         let files = self
             .household
-            .with_copies(self.member, |copies| Ok(copies.files()?));
+            .with_copies(self.member, |copies| Ok(copies.modules.files()?));
         let modules: Vec<ModuleName> = files
             .await?
             .iter()
@@ -389,9 +435,19 @@ impl Rekeying {
             StaysLocked::Unavailable
         })?;
         self.held = Some(held);
+        let listed = self
+            .household
+            .with_copies(self.member, |copies| Ok(copies.stores.plugins()));
+        let mut plugins = listed.await?;
+        // A request of an earlier window may be about to make the first store of its plugin.
+        plugins.extend(self.household.plugins().of_member(self.member));
+        self.stores = self.household.hold_stores(self.member, plugins).await?;
         let copied = self.household.with_copies(self.member, move |copies| {
+            let stores = &copies.stores;
+            let stores = stores.copy(&from.plugin_state_root()?, &to.plugin_state_root()?)?;
+            let copies = &copies.modules;
             copies.begin()?;
-            let mut copied = Vec::new();
+            let mut modules = Vec::new();
             for file in copies.files()? {
                 let copy = || -> Result<CopiedFile, KeyError> {
                     let old = HeldFileKey::for_file(file_key(&*from, &file)?, &file)?;
@@ -400,12 +456,12 @@ impl Rekeying {
                     let new = HeldFileKey::for_file(new, &file)?;
                     Ok(copies.add(&file, &old, &new, epoch)?)
                 };
-                copied.push(copy().inspect_err(|_| {
+                modules.push(copy().inspect_err(|_| {
                     // Left out, it would be lost with its key.
                     log::line(format_args!("{}: it has no copy", file.file_name()));
                 })?);
             }
-            Ok(copied)
+            Ok(Copied { modules, stores })
         });
         self.copied = Arc::new(copied.await?);
         Ok(())
@@ -549,6 +605,7 @@ impl Household {
             trail,
             windows: Mutex::default(),
             locked: watch::Sender::default(),
+            plugins: KnownPlugins::default(),
             making: Arc::default(),
             beginning: tokio::sync::Mutex::default(),
             shared: tokio::sync::Mutex::default(),
@@ -896,6 +953,9 @@ impl Household {
         if !may_open {
             return Err(StaysLocked::LockedMeanwhile);
         }
+        if !is_open {
+            self.settle_stores(&dek).await;
+        }
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
         let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
         let registry = execution.handlers().registry();
@@ -933,6 +993,47 @@ impl Household {
         };
         let made = made.await.map_err(|error| not_made(&error))?;
         made.map_err(|error| not_made(&error))
+    }
+
+    /// Has the state of the plugins of the member of `dek` take the key that was made for it, where a crash kept it from
+    /// that. What cannot be done now keeps a plugin from its state, and nobody from this unlock.
+    async fn settle_stores(&self, dek: &MemberDek) {
+        let (member, version) = (dek.member(), dek.version());
+        let left = self.with_copies(member, |copies| Ok(copies.stores.with_copies_left()?));
+        let Ok(left) = left.await else {
+            return;
+        };
+        if left.is_empty() {
+            return;
+        }
+        if let Ok(held) = self.hold_stores(member, left).await {
+            let settled = self.with_copies(member, move |copies| {
+                let _held = held;
+                Ok(copies.stores.settle(version))
+            });
+            // What fails has its line in the log.
+            let _ = settled.await;
+        }
+    }
+
+    /// Holds the stores of `plugins` of `member`, unless a job has one of them still after [`CLOSE_BOUND`].
+    async fn hold_stores(
+        &self,
+        member: Id,
+        plugins: HashSet<Id>,
+    ) -> Result<HeldStores, StaysLocked> {
+        let held = timeout(CLOSE_BOUND, self.0.plugins.hold(member, plugins)).await;
+        held.map_err(|_| {
+            log::line(format_args!(
+                "the state of a plugin of member {member} is in use still, and takes no other key now"
+            ));
+            StaysLocked::Unavailable
+        })
+    }
+
+    /// What the Core holds of each plugin.
+    pub(crate) fn plugins(&self) -> &KnownPlugins {
+        &self.0.plugins
     }
 
     /// Opens the files of an unlock, and returns once they serve. False when they do not and their member is locked
@@ -1081,6 +1182,7 @@ impl Household {
             member,
             held: None,
             copied: Arc::default(),
+            stores: HeldStores::default(),
         };
         Some((closing, rekeying))
     }
@@ -1192,11 +1294,14 @@ impl Household {
     async fn with_copies<T: Send + 'static>(
         &self,
         member: Id,
-        work: impl FnOnce(&RekeyedCopies) -> Result<T, KeyError> + Send + 'static,
+        work: impl FnOnce(&Copies) -> Result<T, KeyError> + Send + 'static,
     ) -> Result<T, StaysLocked> {
         let execution = self.execution().ok_or(StaysLocked::Unavailable)?;
-        let copies = RekeyedCopies::of(self.data().ok_or(StaysLocked::Unavailable)?, member);
-        let done = execution.pool().run(move || work(&copies)).await;
+        let data = self.data().ok_or(StaysLocked::Unavailable)?.to_owned();
+        let done = execution
+            .pool()
+            .run(move || work(&Copies::of(&data, member)?))
+            .await;
         let not_done = |why: &dyn std::fmt::Display| {
             log::line(format_args!(
                 "the files of member {member} under a new key: {why}"

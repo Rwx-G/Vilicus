@@ -99,6 +99,11 @@ impl RekeyedCopies {
         Ok(all.saturating_add(largest.saturating_mul(2)))
     }
 
+    /// Whether there is a place with copies, of whatever version.
+    pub fn is_begun(&self) -> Result<bool> {
+        Ok(self.directory().try_exists()?)
+    }
+
     /// An empty place for the copies, whatever an earlier try left there.
     pub fn begin(&self) -> Result<()> {
         self.discard()?;

@@ -7,8 +7,9 @@ use vilicus_crypto::MemberDek;
 use vilicus_types::{PLUGIN_STATE_VALUE_MAX_BYTES, UNLOCK_WINDOW_DEFAULT, UtcMillis};
 
 use super::*;
+use crate::audit::Authentication;
 use crate::audit::tests::instance_key;
-use crate::household::tests::Home;
+use crate::household::tests::{Home, ends, rekeying};
 use crate::record::tests_call::{ella, noe};
 
 type Done = Result<StateReply, StateRefused>;
@@ -549,4 +550,222 @@ fn the_frozen_hash_is_that_of_the_schema() {
             migration.sha256
         );
     }
+}
+
+/// The data types and the taint of what `plugin` stored as "token", and its value, if it can be read.
+fn token_of(home: &Home, plugin: OwnedPlugin) -> Result<(StateReply, Consumed), StateRefused> {
+    let states = states(home);
+    let asked = StateRequest::Get(name("token"));
+    home.core.wait(states.act(plugin, asked, Consumed::NOTHING))
+}
+
+/// A plugin of Ella, who is unlocked, with a value that came from her mail.
+fn with_token(home: &Home) -> (OwnedPlugin, (StateReply, Consumed)) {
+    let plugin = new_plugin(Some(ella()));
+    let came_from = Consumed {
+        data_types: vec![DataType::MailRaw],
+        taint: EffectiveTaint::External,
+    };
+    let states = states(home);
+    let stored = states.act(plugin, put_of("token", b"of a service"), came_from.clone());
+    home.core.wait(stored).expect("stored");
+    let value = StateReply::Found(value(b"of a service"));
+    (plugin, (value, came_from))
+}
+
+/// D111 and D207: whoever gets another DEK has the state of each of their plugins with it, with what it came from, and
+/// the key that is given up opens nothing that is left. The plugins of others are not touched.
+#[test]
+fn the_state_takes_the_next_key_of_its_owner() {
+    let home = Home::new("state-rekeyed");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let ((one, kept), (other, _)) = (with_token(&home), with_token(&home));
+    let of_household = new_plugin(None);
+    put(&home, &states(&home), of_household, "a", b"1").expect("stored");
+
+    let (rekeying, next) = rekeying(&home);
+    assert_eq!(token_of(&home, one), Err(StateRefused::OwnerLocked));
+    ends(&home, rekeying, &next);
+    let (former, next) = (&home.dek, &next);
+    let former = former.plugin_state_root().expect("a root");
+    let next = next.plugin_state_root().expect("a root");
+    for plugin in [one, other] {
+        assert_eq!(token_of(&home, plugin), Ok(kept.clone()));
+        assert!(opens(&home, plugin, &next) && !opens(&home, plugin, &former));
+        only_the_store_is_left(&home, plugin);
+    }
+    assert_eq!(get(&home, &states(&home), of_household, "a"), found(b"1"));
+    put(&home, &states(&home), one, "b", b"2").expect("stored");
+}
+
+/// Nothing but the store itself and its sidecar: a copy would be under the former key, or wait for an unlock.
+fn only_the_store_is_left(home: &Home, plugin: OwnedPlugin) {
+    let store = Store::of(&home.core.data, plugin).file;
+    let directory = std::fs::read_dir(store.directory()).expect("read");
+    let mut left: Vec<_> = directory.map(|one| one.expect("read").path()).collect();
+    left.retain(|path| {
+        // Both are empty once the store is closed.
+        let is_empty = std::fs::metadata(path).is_ok_and(|one| one.is_file() && one.len() == 0);
+        ![store.path(), store.epoch_path()].contains(path) && !is_empty
+    });
+    assert_eq!(left, Vec::<PathBuf>::new());
+}
+
+/// A Core that ends with the copies made leaves them to the next unlock, which has the one key that `wrappers.db` has: the
+/// former one before it was written, and the next one after that.
+#[test]
+fn the_state_outlives_a_crash_as_the_keys_change() {
+    for is_written in [false, true] {
+        let home = Home::new(&format!("state-crash-{is_written}"));
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        let (plugin, kept) = with_token(&home);
+        home.household.leave_copies_for_tests();
+        let (mut rekeying, next) = rekeying(&home);
+        let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+        home.core.wait(copied).expect("copied");
+        home.core.wait(rekeying.are_copied()).expect("whole");
+        home.core.wait(rekeying.settle(is_written, 2));
+        let store = Store::of(&home.core.data, plugin).file;
+        let copies = store.directory().join(format!("{}.rekeyed", ella()));
+        assert!(copies.exists());
+
+        let (has, other) = if is_written {
+            (&next, &home.dek)
+        } else {
+            (&home.dek, &next)
+        };
+        home.unlock(has, UNLOCK_WINDOW_DEFAULT);
+        assert_eq!(token_of(&home, plugin), Ok(kept), "{is_written}");
+        let other = other.plugin_state_root().expect("a root");
+        assert!(!opens(&home, plugin, &other));
+        only_the_store_is_left(&home, plugin);
+    }
+}
+
+/// The key is given up only while every store has its copy and is as it was, and there is room for all of them.
+#[test]
+fn a_store_without_its_copy_keeps_the_key() {
+    let home = Home::new("state-lacking");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (plugin, kept) = with_token(&home);
+    home.lock(ella());
+    let modules = RekeyedCopies::of(&home.core.data, ella());
+    home.household
+        .has_free_for_tests(modules.room().expect("read"));
+    let has_room = home.household.has_room_to_rekey(ella());
+    assert!(!home.core.wait(has_room).expect("read"));
+
+    for is_new in [true, false] {
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        let (mut rekeying, next) = rekeying(&home);
+        let copied = rekeying.copy(Arc::clone(&home.dek), next);
+        home.core.wait(copied).expect("copied");
+        home.core.wait(rekeying.are_copied()).expect("whole");
+        let store = Store::of(&home.core.data, plugin).file;
+        let other = directory_of(&home.core.data, new_plugin(Some(ella())));
+        if is_new {
+            std::fs::create_dir(&other).expect("made");
+        } else {
+            let copies = store.directory().join(format!("{}.rekeyed", ella()));
+            std::fs::remove_file(copies.join(store.file_name())).expect("removed");
+        }
+        home.core
+            .wait(rekeying.are_copied())
+            .expect_err("not every one");
+        home.core.wait(rekeying.settle(false, 1));
+        if is_new {
+            std::fs::remove_dir(&other).expect("removed");
+        }
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+        assert_eq!(token_of(&home, plugin), Ok(kept.clone()));
+        home.lock(ella());
+    }
+}
+
+/// A request that has the key still as its owner was locked may write the store after its copy was made.
+#[test]
+fn a_request_that_runs_at_the_lock_keeps_the_key() {
+    let home = Home::new("state-running");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let lent = home.household.plugin_state_root(Some(ella()));
+    let asked = home.household.asked(ella());
+    let begun = home.household.begin_to_rekey(ella(), asked);
+    let (closing, _rekeying) = begun.expect("unlocked");
+    let closed = home.household.finish_locking(closing, Authentication::Lock);
+    assert!(!home.core.wait(closed));
+    drop(lent.expect("unlocked"));
+}
+
+/// A job that outlived the lock of an earlier window may write the store after its copy was made: the window of now does
+/// not know of it, and the key stays.
+#[test]
+fn a_job_of_an_earlier_window_keeps_the_key() {
+    let home = Home::new("state-earlier");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (plugin, kept) = with_token(&home);
+    let files = Arc::clone(&states(&home).of(plugin).is_removed);
+    let job = home.core.wait(files.lock_owned());
+    assert!(home.lock(ella()));
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (mut rekeying, next) = rekeying(&home);
+    let copied = rekeying.copy(Arc::clone(&home.dek), next);
+    home.core.wait(copied).expect_err("in use");
+    let store = Store::of(&home.core.data, plugin).file;
+    let copies = RekeyedCopies::of(store.directory(), ella());
+    assert!(!copies.is_begun().expect("read"));
+    home.core.wait(rekeying.settle(false, 1));
+    drop(job);
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    assert_eq!(token_of(&home, plugin), Ok(kept));
+}
+
+/// A plugin that is removed while its owner gets other keys waits for the exchange, and its store does not come back.
+#[test]
+fn a_plugin_that_is_removed_as_the_key_changes_leaves_no_store() {
+    let home = Home::new("state-removed-beside");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let (plugin, _) = with_token(&home);
+    let (mut rekeying, next) = rekeying(&home);
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    let removes = {
+        let states = states(&home);
+        home.rooms
+            .runtime
+            .spawn(async move { states.remove(plugin).await })
+    };
+    let files = Arc::clone(&states(&home).of(plugin).is_removed);
+    // Those of `files`, of the table, of the change and of the removal that waits.
+    let deadline = std::time::Instant::now() + MINUTE;
+    while Arc::strong_count(&files) < 4 {
+        assert!(std::time::Instant::now() < deadline, "it does not wait");
+        std::thread::yield_now();
+    }
+    let directory = directory_of(&home.core.data, plugin);
+    assert!(directory.exists());
+    home.core.wait(rekeying.settle(true, 2));
+    home.core.wait(removes).expect("it ended").expect("removed");
+    assert!(!directory.exists());
+    home.unlock(&next, UNLOCK_WINDOW_DEFAULT);
+    assert!(!directory.exists());
+}
+
+/// The same between a crash and the unlock that would put the copy in place.
+#[test]
+fn a_plugin_that_is_removed_after_a_crash_leaves_no_copy() {
+    let home = Home::new("state-removed-crash");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let ((plugin, _), (other, kept)) = (with_token(&home), with_token(&home));
+    home.household.leave_copies_for_tests();
+    let (mut rekeying, next) = rekeying(&home);
+    let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(&next));
+    home.core.wait(copied).expect("copied");
+    home.core.wait(rekeying.settle(true, 2));
+    home.core
+        .wait(states(&home).remove(plugin))
+        .expect("removed");
+    home.unlock(&next, UNLOCK_WINDOW_DEFAULT);
+    assert!(!directory_of(&home.core.data, plugin).exists());
+    assert_eq!(token_of(&home, plugin), Err(StateRefused::Removed));
+    assert_eq!(token_of(&home, other), Ok(kept));
 }

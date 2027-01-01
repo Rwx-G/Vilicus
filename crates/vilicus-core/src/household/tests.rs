@@ -757,7 +757,7 @@ fn copies_take_their_place_without_the_key_of_the_household() {
 }
 
 /// Begins to change the keys of the member of `home`, whose files are closed by then.
-fn rekeying(home: &Home) -> (Rekeying, Arc<MemberDek>) {
+pub(crate) fn rekeying(home: &Home) -> (Rekeying, Arc<MemberDek>) {
     let asked = home.household.asked(ella());
     let begun = home.household.begin_to_rekey(ella(), asked);
     let (closing, rekeying) = begun.expect("unlocked");
@@ -768,7 +768,7 @@ fn rekeying(home: &Home) -> (Rekeying, Arc<MemberDek>) {
 }
 
 /// Has the files of the member of `home` take the keys of `next`, and opens them with these.
-fn ends(home: &Home, mut rekeying: Rekeying, next: &Arc<MemberDek>) {
+pub(crate) fn ends(home: &Home, mut rekeying: Rekeying, next: &Arc<MemberDek>) {
     let copied = rekeying.copy(Arc::clone(&home.dek), Arc::clone(next));
     home.core.wait(copied).expect("copied");
     home.core.wait(rekeying.settle(true, next.version()));

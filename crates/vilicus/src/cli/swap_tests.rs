@@ -168,25 +168,25 @@ fn compressed_memory_is_as_what_is_behind_it() {
 fn a_file_on_btrfs_is_as_all_of_its_devices() {
     let tree = Tree::new("btrfs", &["/swap/btrfs.img"]);
     tree.disk();
-    tree.device(
-        "dm-0",
-        &["sda5"],
-        &[("dm/uuid", "CRYPT-LUKS2-x"), ("dm/name", "root")],
-    );
     let mounts = |source: &str| {
         format!(
             "1 0 8:5 / / rw - ext4 /dev/sda5 rw\n2 1 0:42 /@swap /swap rw shared:1 - btrfs {source} rw"
         )
     };
-    tree.has("proc/self/mountinfo", &mounts("/dev/mapper/root"));
+    tree.has("proc/self/mountinfo", &mounts("/dev/mapper/root0"));
     assert_eq!(tree.clear(), unknown("/swap/btrfs.img"));
     tree.has("sys/fs/btrfs/features/one", "1");
-    tree.has("sys/fs/btrfs/0a1b/devices/dm-0", "");
+    // As many that encrypt as make it unlikely that the one that does not is listed first.
+    for number in 0..16 {
+        let device = format!("dm-{number}");
+        tree.device(&device, &["sda5"], &[("dm/uuid", "CRYPT-LUKS2-x"), ("dm/name", &format!("root{number}"))]);
+        tree.has(&format!("sys/fs/btrfs/0a1b/devices/{device}"), "");
+    }
     assert_eq!(tree.clear(), []);
     tree.has("sys/fs/btrfs/0a1b/devices/sda5", "");
     assert_eq!(tree.clear(), clear(&["/swap/btrfs.img"]));
     assert_eq!(tree.0.clear()[0].name, r"on btrfs\0400a1b /swap/btrfs.img");
-    tree.has("proc/self/mountinfo", "1 0 0:42 / / rw - zfs pool rw");
+    tree.has("proc/self/mountinfo", "1 0 0:42 / / rw - zfs /dev/sda5 rw");
     assert_eq!(tree.clear(), unknown("/swap/btrfs.img"));
 }
 

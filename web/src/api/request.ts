@@ -601,7 +601,7 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
 }
 
 /** Each state of an addition, and whether it has an end. */
-const ADDITION_ENDS: Readonly<Record<AdditionState["kind"], boolean>> = {
+export const ADDITION_ENDS: Readonly<Record<AdditionState["kind"], boolean>> = {
   delay: true,
   unreached: true,
   adult_suspended: true,

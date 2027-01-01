@@ -716,15 +716,15 @@ export const fr = {
   "additions.unreached":
     "Les notifications d’un adulte n’arrivent pas, donc il reste plus de temps pour refuser\u202f: jusqu’à ce qu’elles arrivent, et en principe au plus tard jusqu’au {until:instant}.",
   "additions.adult_suspended":
-    "Un adulte qui aurait pu refuser a été suspendu, donc il reste plus de temps\u202f: en principe jusqu’au {until:instant}, ou jusqu’à la fin de cette suspension.",
+    "Un adulte est suspendu et ne peut pas refuser, donc il reste plus de temps\u202f: en principe jusqu’au {until:instant}, ou jusqu’à la fin de cette suspension.",
   "additions.delay.yours":
-    "Un adulte peut te refuser au moins jusqu’au {until:instant}. Ensuite, tu reçois ce partage quand un autre adulte déverrouille.",
+    "Un adulte peut te refuser pendant un certain temps, en principe au plus tard jusqu’au {until:instant}. Ensuite, tu reçois ce partage quand un autre adulte déverrouille.",
   "additions.suspended":
     "Cette personne est suspendue et ne reçoit rien. Si elle ne doit pas revenir, refuse-la\u202f: c’est définitif.",
   "additions.orphaned":
     "Depuis une suspension, aucun adulte ne répond de cette personne. Elle ne reçoit rien tant qu’un adulte ne reprend pas cet ajout à son compte.",
   "additions.orphaned.yours":
-    "Depuis une suspension, aucun adulte ne répond de toi. Demande à un adulte de reprendre ton ajout à son compte dans Vilicus.",
+    "Aucun adulte ne répond de toi pour le moment. Demande à un adulte de reprendre ton ajout à son compte dans Vilicus.",
   "additions.unchecked":
     "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien la personne nommée. Elle ne reçoit rien avant.",
   "additions.unchecked.yours":
@@ -736,8 +736,8 @@ export const fr = {
     "Le délai est passé\u202f: tu reçois ce que le foyer partage quand un autre adulte déverrouille. Si tes données sont alors déverrouillées, verrouille-les puis déverrouille-les.",
   "additions.refuse": "Refuser cette personne",
   "additions.take_back": "Annuler cet ajout",
-  "additions.confirm": "Tu refuses cette personne, dont un autre adulte répond\u202f:",
-  "additions.confirm.own": "Tu annules l’ajout de cette personne, dont tu réponds\u202f:",
+  "additions.confirm": "Tu refuses cette personne, qui a été ajoutée au foyer\u202f:",
+  "additions.confirm.own": "Tu annules l’ajout de cette personne\u202f:",
   "additions.take_over": "Reprendre cet ajout à mon compte",
   "additions.confirm.over": "Tu réponds désormais de cette personne\u202f:",
   "additions.confirm.over.next":
@@ -749,10 +749,12 @@ export const fr = {
   "additions.refused.done": "Sa session est fermée et elle ne peut plus se connecter. Elle ne reçoit rien du foyer.",
   "additions.refused.not_done":
     "Cette personne n’a pas été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si personne d’autre ne l’a refusée, elle a maintenant ce que le foyer partage\u202f: fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "additions.refused.in_doubt":
+    "On ne sait pas encore si cette personne a été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si aucune alerte ne dit qu’elle a été refusée, elle a maintenant ce que le foyer partage\u202f: fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
   "additions.taken_over.done": "Tu réponds maintenant de cette personne, et le délai pour la refuser a recommencé.",
   "additions.taken_over.not_done":
     "Tu n’as pas repris cet ajout à ton compte. Reviens à la liste pour voir où il en est.",
-  "additions.in_doubt":
+  "additions.taken_over.in_doubt":
     "On ne sait pas encore si c’est fait. Reviens à la liste pour voir si cette personne attend encore, et où en est l’ajout.",
   "audit.title": "Ce que le journal d’audit dit de toi",
   "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi ou en ton nom, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",

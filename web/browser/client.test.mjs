@@ -716,8 +716,8 @@ for (const browser of CHOSEN) {
           [{ state: { ...delay, kind: "unreached" }, is_checked: false }, [["additions.unreached", until], ["additions.not_checked"]], []],
           [{ state: { ...delay, kind: "adult_suspended" } }, [["additions.adult_suspended", until], ["additions.refuse"]], ["additions.delay", "additions.unreached"]],
           [{ state: { kind: "suspended" } }, [["additions.suspended"], ["additions.refuse"]], ["additions.take_over", "additions.due"]],
-          [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due"]],
-          [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned.yours"]], ["additions.orphaned", "additions.take_over"]],
+          [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due", "additions.by"]],
+          [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned.yours"]], ["additions.orphaned", "additions.take_over", "additions.by"]],
           [{ state: { kind: "unchecked" }, is_checked: false }, [["additions.unchecked"]], ["additions.not_checked"]],
           [{ state: { kind: "due" }, is_own: true }, [["additions.due"], ["additions.by_you"], ["additions.take_back"]], ["additions.by", "additions.refuse"]],
           [{ state: { kind: "due" }, may_refuse: false }, [["additions.due.yours"]], ["additions.refuse", "additions.take_back", "additions.due"]],
@@ -746,6 +746,12 @@ for (const browser of CHOSEN) {
         await page.goto(`${ANSWERED}/additions`);
         await press("additions.refuse");
         await says("error.member_addition.admitted").waitFor();
+        // It stays while the list is read again, which the admission itself has each page do.
+        const readAgain = `${routes.pendingAdditions.path}?${byItself}`;
+        ofAdministrator[readAgain] = json(200, { additions: [{ ...noah, name: "Lou", state: delay }] });
+        await lookAgain();
+        await page.getByText("Lou", { exact: true }).waitFor();
+        assert.ok(await says("error.member_addition.admitted").isVisible());
         // What cannot be read is asked for again.
         ofAdministrator[routes.pendingAdditions.path] = refusal("core.busy", "retryable");
         await page.goto(`${ANSWERED}/additions`);

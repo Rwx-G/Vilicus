@@ -675,12 +675,12 @@ export const en = {
   "additions.unreached":
     "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and as a rule no longer than {until:instant}.",
   "additions.adult_suspended":
-    "An adult was suspended who could have refused them, so there is more time: as a rule until {until:instant}, or until that suspension ends.",
+    "An adult is suspended and cannot refuse them, so there is more time: as a rule until {until:instant}, or until that suspension ends.",
   "additions.delay.yours":
-    "An adult can refuse you at least until {until:instant}. After that you get it once another adult unlocks.",
+    "An adult can refuse you for a while, as a rule until {until:instant} at the latest. After that you get it once another adult unlocks.",
   "additions.suspended": "They are suspended, and get nothing. If they are not to come back, refuse them: that ends it for good.",
   "additions.orphaned": "Since a suspension no adult answers for them. They get nothing until one takes this over.",
-  "additions.orphaned.yours": "Since a suspension no adult answers for you. Ask one to take your addition over in Vilicus.",
+  "additions.orphaned.yours": "No adult answers for you at the moment. Ask one to take your addition over in Vilicus.",
   "additions.unchecked":
     "The time is over, but nobody confirmed at the server that this is the person who was named. They get nothing before that.",
   "additions.unchecked.yours":
@@ -691,8 +691,8 @@ export const en = {
     "The time is over: you get what the household shares once another adult unlocks. If your data is unlocked then, lock it and unlock it again.",
   "additions.refuse": "Refuse this person",
   "additions.take_back": "Take back this addition",
-  "additions.confirm": "You refuse this person, for whom another adult answers:",
-  "additions.confirm.own": "You take back the addition of this person, for whom you answer:",
+  "additions.confirm": "You refuse this person, who was added to the household:",
+  "additions.confirm.own": "You take back the addition of this person:",
   "additions.take_over": "Take this over",
   "additions.confirm.over": "You answer for this person from now on:",
   "additions.confirm.over.next":
@@ -704,9 +704,11 @@ export const en = {
   "additions.refused.done": "They are signed out and cannot sign in any more. They get nothing of the household.",
   "additions.refused.not_done":
     "They were not refused. Go back and look whether they still wait. If they do not and nobody else refused them, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.refused.in_doubt":
+    "Nobody can say yet whether they were refused. Go back and look whether they still wait. If they do not, and no alert says that they were refused, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
   "additions.taken_over.done": "You answer for them now, and the time to refuse them has begun again.",
   "additions.taken_over.not_done": "You did not take them over. Go back and look how it stands now.",
-  "additions.in_doubt": "Nobody can say yet whether it was done. Go back and look whether they still wait, and how.",
+  "additions.taken_over.in_doubt": "Nobody can say yet whether it was done. Go back and look whether they still wait, and how.",
   "audit.title": "What the audit log says about you",
   "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",

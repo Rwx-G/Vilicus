@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import {
+  ADDITION_ENDS,
   change,
   isDeviceNonce,
   isInstanceState,
@@ -128,13 +129,10 @@ test("the additions are taken for ones only when each is whole, in a state that 
   for (const field of Object.keys(whole)) {
     assert.ok(!areTaken({ [field]: undefined }), field);
   }
-  for (const kind of ["suspended", "orphaned", "unchecked", "due"]) {
-    assert.ok(areTaken({ state: { kind } }), kind);
-  }
-  for (const kind of ["delay", "unreached", "adult_suspended"]) {
+  for (const [kind, hasEnd] of Object.entries(ADDITION_ENDS)) {
     assert.ok(areTaken({ state: { kind, value: { ends_at: "a" } } }), kind);
-    assert.ok(!areTaken({ state: { kind } }), kind);
-    assert.ok(!areTaken({ state: { kind, value: {} } }), kind);
+    assert.equal(areTaken({ state: { kind } }), !hasEnd, kind);
+    assert.equal(areTaken({ state: { kind, value: {} } }), !hasEnd, kind);
   }
   assert.ok(!areTaken({ state: { kind: "newer" } }));
 });

@@ -736,7 +736,7 @@ fn a_long_record_ends_no_list() {
     let quotes = "\"".repeat(2000);
     let mut bodies = vec![quotes.clone(); 90];
     bodies.extend([longest("m"), "short".to_owned(), longest("\u{1f34e}")]);
-    bodies.extend([longest("\u{1}"), "short".to_owned()]);
+    bodies.extend([longest("\n"), "short".to_owned()]);
     let mut letters = Vec::new();
     for body in &bodies {
         let quantity = ("quantity", Value::Integer(7));

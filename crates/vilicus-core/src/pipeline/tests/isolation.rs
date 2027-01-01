@@ -112,7 +112,7 @@ fn askers() -> Vec<Instance> {
     let roles = std::iter::successors(Some(AiRole::Reader), |role| match role {
         AiRole::Reader => Some(AiRole::Planner),
         AiRole::Planner => Some(AiRole::Drafter),
-        AiRole::Drafter => Some(AiRole::Researcher { task: id(TASK) }),
+        AiRole::Drafter => Some(AiRole::Researcher { task: id(40) }),
         AiRole::Researcher { .. } => None,
     });
     let processes = roles.map(|role| {
@@ -173,8 +173,13 @@ fn no_tool_gives_or_opens_anything_of_another_member() {
             number += 1;
             let mut answers = Vec::new();
             for (task, instance) in (TASK..).zip(askers()) {
+                let task = match instance.process().map(|process| process.role) {
+                    // It is started for one task, and has no other.
+                    Some(AiRole::Researcher { task }) => task,
+                    _ => id(task),
+                };
                 let grant = Grant {
-                    task: id(task),
+                    task,
                     ..every_tool(&home)
                 };
                 let by = home.asker(instance, grant);
@@ -240,6 +245,9 @@ fn a_tool_that_reads_gives_what_is_in_the_scope_of_its_member() {
     let home = Home::of_both("in-scope-read");
     let first = home.note_by(ella(), "own", "Pommes");
     let second = home.note_by(ella(), "own", "Poires");
+    // The clock of these tests stands still, so that only their ids say which of them counts as the newer.
+    let mut in_order = [(&first, "Pommes"), (&second, "Poires")];
+    in_order.sort_by(|one, other| other.0.cmp(one.0));
     let shared = home.note_by(noe(), "household", "Prunes");
     let by = home.asker(planner(), every_tool(&home));
     let list = |partition: &str, more: &str| {
@@ -252,14 +260,15 @@ fn a_tool_that_reads_gives_what_is_in_the_scope_of_its_member() {
         )
     };
     let own = list("own", "");
-    let (poires, pommes) = (note(&second, "Poires", "1"), note(&first, "Pommes", "1"));
-    assert_eq!(own["read"].to_string(), format!("[{poires},{pommes}]"));
+    let [newer, older] = in_order.map(|(id, title)| note(id, title, "1"));
+    assert_eq!(own["read"].to_string(), format!("[{newer},{older}]"));
     assert_eq!(own["records"].to_string(), "[]");
     assert_eq!(own["more"], false);
     let one = list("own", r#", "title": "Pommes""#);
     assert_eq!(ids(&one, "read"), [first.as_str()]);
-    let before = list("own", &format!(r#", "after": "{second}""#));
-    assert_eq!(ids(&before, "read"), [first.as_str()]);
+    let [newer, older] = in_order.map(|(id, _)| id);
+    let before = list("own", &format!(r#", "after": "{newer}""#));
+    assert_eq!(ids(&before, "read"), [older.as_str()]);
     assert_eq!(ids(&list("household", ""), "read"), [shared.as_str()]);
     // Through the typed API of another module: their own, then that of the household, and no revision.
     for (of, title) in [(&first, "Pommes"), (&shared, "Prunes")] {

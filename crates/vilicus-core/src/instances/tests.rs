@@ -15,9 +15,9 @@ use vilicus_proto::message::PEER_PROTOCOL;
 use vilicus_types::{ClientError, UtcMillis};
 
 use super::*;
-use crate::sockets::Connection;
 use crate::sockets::race::{First, first};
 use crate::sockets::tests::{Client, Core, Helper, LIMITS, list, make_peer};
+use crate::tokens::Caller;
 
 const QUICK: Bounds = Bounds {
     answer: Duration::from_secs(5),
@@ -36,14 +36,13 @@ fn plugin() -> Instance {
 struct NoTools;
 
 impl Tools for NoTools {
-    fn list(&self, _: &AiProcess) -> Vec<Tool> {
+    fn list(&self, _: &Caller) -> Vec<Tool> {
         Vec::new()
     }
 
     async fn call(
         &self,
-        _: &AiProcess,
-        _: &Arc<Connection>,
+        _: &Caller,
         _: &str,
         _: Arguments,
     ) -> Result<Result<Object, ClientError>, Fault> {
@@ -161,7 +160,9 @@ impl Host {
             let _ = connection.write_all(said.as_bytes());
         });
         let sockets = Arc::clone(&core.sockets);
-        let instances = Instances::within(sockets, helper.client(), Arc::new(NoTools), bounds);
+        let tokens = core.tokens.clone();
+        let instances =
+            Instances::within(sockets, helper.client(), Arc::new(NoTools), tokens, bounds);
         Self {
             core,
             helper,

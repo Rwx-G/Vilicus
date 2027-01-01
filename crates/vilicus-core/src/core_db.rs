@@ -1324,6 +1324,25 @@ impl CoreDb {
         self.read(|tables| tables.suspensions()).await
     }
 
+    /// Has every adult told what `alert` gives for the time it is, with `owed`, the audit entry of what they are told.
+    pub(crate) async fn tell_adults(
+        &self,
+        alert: impl FnOnce(UtcMillis) -> AdultsAlert + Send + 'static,
+        owed: OwedEntry,
+    ) -> Result<(), CoreDbError> {
+        self.run(move |keeper| {
+            let now = keeper.clocks.read().wall;
+            let alert = Alert::from(alert(now));
+            keeper.store.transaction(|tables| {
+                queue::raise(tables, &alert, 1, now)?;
+                keep_entry(tables, &owed)
+            })?;
+            log::line(format_args!("{alert}"));
+            Ok(())
+        })
+        .await
+    }
+
     /// Ends the suspension `id`, acknowledged by `by`, and tells every adult. `last_doubt` came with the
     /// state `by` was shown ([`ClockState`]): refused if the clocks came in doubt, or the Core was restarted, since. The caller has
     /// checked who that is: root on the administration socket (Story 5.6). No delay ends earlier for it

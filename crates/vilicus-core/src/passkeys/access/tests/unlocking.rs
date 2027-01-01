@@ -8,6 +8,8 @@ use vilicus_types::{
     PASSPHRASE_BACKOFF_MAX, UNLOCK_WINDOW_DEFAULT,
 };
 
+mod at_host;
+
 use super::enrolling::{Newcomer, PASSPHRASE, Wizard, name_and_language};
 use super::finishing::alone;
 use super::streams::{held, is_over};
@@ -117,7 +119,9 @@ impl Home {
         });
         happens();
         drop(slots);
-        self.wizard.rooms.runtime.block_on(unlocked)
+        let unlocked = self.wizard.rooms.runtime.block_on(unlocked);
+        core.records_all();
+        unlocked
     }
 
     pub(super) fn lock_in(&self, session: &SessionSecret) -> Option<u16> {

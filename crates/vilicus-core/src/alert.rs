@@ -190,6 +190,12 @@ pub enum AdultsAlert {
         /// The member.
         member: Id,
     },
+    /// Wrong passphrases were typed for a member at the host, several in a row, with `vilicus unlock` (Story 9.4). It is
+    /// raised for each one from there on, and told again once an hour at most, like any alert.
+    WrongPassphrasesAtHost {
+        /// The member.
+        member: Id,
+    },
     /// `core.db` knew no counter for `wrappers.db`, being new: an older `wrappers.db` put in its place
     /// before now would not have been found (D155).
     WrappersUnchecked,
@@ -274,6 +280,32 @@ pub enum AdultsAlert {
         /// When it was stored.
         at: UtcMillis,
     },
+    /// Root is about to have Vilicus listen on a public address or on an overlay network (FR-6, Story 11.2). It is told
+    /// before anything changes, so that nothing is opened that nobody was told of, whatever ends the change.
+    ExposureChanging {
+        /// An address of what root asked for is public, or stands for every address of the host.
+        is_public: bool,
+        /// Root asked for an overlay network.
+        has_overlay: bool,
+        /// When. Each time is a cause of its own, as for a private destination.
+        at: UtcMillis,
+    },
+    /// A change at the host of where Vilicus listens ended, and this is where the kernel has it listen since.
+    ExposureChanged {
+        /// It is what root asked for, and nothing else.
+        is_as_asked: bool,
+        /// An address of it is public, or stands for every address of the host.
+        is_public: bool,
+        /// It is reached through an overlay network too.
+        has_overlay: bool,
+        /// When it ended.
+        at: UtcMillis,
+    },
+    /// Such a change ended, and where Vilicus listens since could not be looked at.
+    ExposureUnknown {
+        /// When.
+        at: UtcMillis,
+    },
     /// The instance admin asked for another recovery code in the place of the one there is (Story 8.5).
     AdminCodeReplacing {
         /// When they confirmed it.
@@ -321,6 +353,12 @@ impl fmt::Display for AdultsAlert {
                 formatter,
                 "member {member}: a passkey was refused, since its counter did not go up; it may have been \
                  copied, and is to be removed and registered again"
+            ),
+            Self::WrongPassphrasesAtHost { member } => write!(
+                formatter,
+                "member {member}: several wrong passphrases in a row were typed for them at the host, with \
+                 `vilicus unlock`. If it was not them, somebody who is root there tries to guess it: find out who, and \
+                 have the member choose another passphrase if it could be guessed"
             ),
             Self::WrappersUnchecked => formatter.write_str(
                 "core.db is new: an older wrappers.db would not have been found until now",
@@ -417,6 +455,48 @@ impl fmt::Display for AdultsAlert {
                  the code there is, which ends what they had"
             ),
             Self::AdministratorUnchecked { at } => unchecked(formatter, *at),
+            Self::ExposureChanging {
+                is_public,
+                has_overlay,
+                at,
+            } => {
+                let what = match (is_public, has_overlay) {
+                    (true, true) => "on a public address and on an overlay network",
+                    (true, false) => "on a public address",
+                    (false, _) => "on an overlay network",
+                };
+                write!(
+                    formatter,
+                    "root on the host asked at {at} that Vilicus listen {what}. Where it listens since is told next. If it \
+                     is not, or if nobody of you knows of it, ask who has access to the host"
+                )
+            }
+            Self::ExposureChanged {
+                is_as_asked,
+                is_public,
+                has_overlay,
+                at,
+            } => {
+                write!(formatter, "root on the host changed where Vilicus listens. ")?;
+                if !is_as_asked {
+                    formatter.write_str("It is not as they asked. ")?;
+                }
+                write!(formatter, "Since {at} it listens ")?;
+                formatter.write_str(if *is_public {
+                    "on a public address, so that the internet may reach its sign-in page"
+                } else {
+                    "on private addresses alone, which the internet does not reach"
+                })?;
+                if *has_overlay {
+                    formatter.write_str(", and on an overlay network, for whoever is on it")?;
+                }
+                formatter.write_str(". If nobody of you knows of it, ask who has access to the host")
+            }
+            Self::ExposureUnknown { at } => write!(
+                formatter,
+                "root on the host changed where Vilicus listens, and at {at} it was not known where it listens since: the \
+                 internet may reach its sign-in page. `sudo vilicus status` at the host looks again"
+            ),
         }
     }
 }

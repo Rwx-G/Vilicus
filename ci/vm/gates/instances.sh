@@ -69,6 +69,13 @@ an unknown argument: -32602
 an argument twice: -32602
 an unknown parameter: -32602
 an unknown method: -32601'
+# Story 10.2: each is given a token as it connects, and nothing is done without it.
+is "the tokens of the AI process" "$(journal_of $ai | sed -n '/^a token: /p; /^without a token: /p; /^another token: /p')" \
+  'a token: 32 digits
+without a token: "token.missing"
+another token: "token.unknown"'
+wait_for "the plugin calls a tool" said $plugin '^call: {"text":"milk"}$'
+wait_for "and none without its token" said $plugin '^without a token: token.missing$'
 group=$(systemctl show --property=ControlGroup --value $plugin)
 is "the plugin is in the slice" "$group" "/vilicus.slice/$slice/$plugin"
 is "the AI process is in the slice" "$(systemctl show --property=ControlGroup --value $ai)" "/vilicus.slice/$slice/$ai"

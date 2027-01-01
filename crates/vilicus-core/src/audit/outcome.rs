@@ -3,6 +3,7 @@
 
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_types::{ClientFacingError, ErrorCode};
 
 use crate::alert::Intruder;
@@ -58,11 +59,21 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::NeverHadCode
         | AdminRefused::CodeMistyped
         | AdminRefused::NoSecret
+        | AdminRefused::NoSuchMember
+        | AdminRefused::SeveralMembers
+        | AdminRefused::WrongPassphrase
+        | AdminRefused::PassphraseTooSoon
+        | AdminRefused::UnlockInFlight
+        | AdminRefused::UnlockBusy
+        | AdminRefused::LockedMeanwhile
+        | AdminRefused::WindowRefused
+        | AdminRefused::KeysRefused
         | AdminRefused::FinishNotBegun
         | AdminRefused::OtherNumber
         | AdminRefused::CheckRefused
         | AdminRefused::SomebodySignedIn
         | AdminRefused::CodeNotCopied
+        | AdminRefused::PublicAddress
         | AdminRefused::HasMember
         | AdminRefused::FirstUnchecked
         | AdminRefused::SetupOpen
@@ -70,6 +81,17 @@ pub(crate) fn of_command(error: AdminRefused) -> AuditOutcome {
         | AdminRefused::NameRefused
         | AdminRefused::NoFirstMember
         | AdminRefused::DoneConflict => AuditOutcome::Refused(error.code()),
+    }
+}
+
+/// Of the end of a change of where the Gateway listens. One that nobody could look at is in doubt, whatever the CLI makes
+/// of it.
+pub(crate) const fn of_exposure(end: ListenEnd, listening: Option<Listening>) -> AuditOutcome {
+    match (end, listening) {
+        (ListenEnd::Refused, _) => refused("exposure.refused_on_host"),
+        (ListenEnd::Held, Some(_)) => AuditOutcome::Done,
+        (ListenEnd::PutBack, Some(_)) => failed("exposure.put_back"),
+        (ListenEnd::InDoubt, _) | (_, None) => failed("exposure.in_doubt"),
     }
 }
 

@@ -1,5 +1,5 @@
-# Stories 8.4, 9.1 and 9.3: the whole setup of an installed instance, from its code to its first member, who unlocks and
-# locks, and Story 8.5: another
+# Stories 8.4, 9.1, 9.3 and 9.4: the whole setup of an installed instance, from its code to its first member, who unlocks and
+# locks, in the browser and at the host, and Story 8.5: another
 # admin recovery code, and the way back with it. On the shipped units: a browser
 # and a passkey in software (administrator_browser.py), root at a terminal, and a push server on a network of its own.
 . "$(dirname "$0")/common.sh"
@@ -117,6 +117,8 @@ shows "The administrator has no recovery code yet"
 shows "THE SETUP OF THIS INSTANCE IS NOT FINISHED"
 shows "never used to sign in"
 shows "sudo vilicus bootstrap finish"
+# systemd has the socket of the setup until the next start, and nobody answers there.
+case $shown in *"is not what it does"*) failed "the setup that is over is taken for a change that was cut short" ;; esac
 
 # --- AC10: whatever happens now, the administrator is there and the setup goes on
 sudo systemctl kill --signal=KILL $core
@@ -382,6 +384,15 @@ root_runs "without a terminal" 1 member enroll-first
 shows "no terminal"
 enrolls 2 root_enrolls
 gets "the member is enrolled, signed in and unlocked" 200 unlocked_minutes signed POST /api/v1/enrollment/finish "{\"reference\":\"$reference\"}"
+
+# --- Story 11.2, AC4: every adult is told when root changes where Vilicus listens
+pushes() { journal_of vilicus-gate-network | grep -c "^pushed /$topic " || true; }
+before=$(pushes)
+root_runs "root says where Vilicus listens" 0 instance listen 127.0.0.1 10.213.0.1
+is_told() { test "$(pushes)" -gt "$before"; }
+wait_for "the member is told" is_told
+wait_for "the name answers" answers
+
 root_checks
 root_runs "vilicus status, for a script" 0 status
 shows "There is nothing to see to."
@@ -410,6 +421,26 @@ sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "the member signs in" 200 '"name":"Ella"' sign-in
 case $came in *unlocked_minutes*) failed "a restart left the member unlocked" ;; esac
+
+# --- Story 9.4: root runs it and the member types, at a terminal and nowhere else. The browser is told
+at_host="-- /usr/bin/vilicus unlock Ella"
+hidden="expect browser. expect stop:"
+root_runs "without a terminal nobody unlocks" 1 unlock Ella
+shows "no terminal"
+root_runs "a name that nobody has" 1 unlock "quartz umbrella ninety candle"
+shows "no member has that name"
+is "it is not repeated" "$(echo "$shown" | grep -c quartz || true)" 0
+root_runs "more than a name" 2 unlock Ella "$name"
+at_a_terminal "a wrong passphrase at the host" 1 expect "Enter alone" send '2\n' $hidden echo off \
+  send 'quartz umbrella ninety candle\n' expect "does not unlock the member" $at_host
+does signed GET /api/v1/session
+case $came in "200 "*unlocked_minutes*) failed "a wrong passphrase unlocked" ;; "200 "*) echo "ok: still locked" ;; *) failed "the session: $came" ;; esac
+sleep 1
+(umask 077 && printf '%s\n' "$passphrase" >"$work/typed")
+at_a_terminal "theirs at the host" 0 expect "Enter alone" send '2\n' $hidden echo off \
+  answer "cat $work/typed" expect "Unlocked until" $at_host
+gets "the browser has the time that is left" 200 '"unlocked_minutes":120' signed GET /api/v1/session
+gets "and locks it" 200 own_data signed POST /api/v1/lock '{"kind":"own_data"}'
 gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 browser=("${of_administration[@]}")
 gets "and the administrator, with a passkey of their own" 200 '"kind":"administrator"' sign-in

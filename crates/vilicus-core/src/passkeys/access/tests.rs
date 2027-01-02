@@ -6,6 +6,8 @@ use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+mod account;
+mod alerts;
 mod audit_sink;
 mod audit_view;
 mod checking;
@@ -15,6 +17,7 @@ mod enrolling;
 mod finishing;
 mod first;
 mod kill_switch;
+mod passphrase;
 mod private_destinations;
 pub(crate) mod recovery;
 mod requests;
@@ -24,7 +27,7 @@ mod unlocking;
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
 use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_proto::client::{Account, MemberAccount, SetupCode};
+use vilicus_proto::client::{Account, AccountNotice, MemberAccount, SetupCode};
 use vilicus_proto::signed::{possession_bytes, session_bytes};
 use vilicus_proto::{CanonicalBytes, wire};
 use vilicus_types::{ActionName, Language, Principal, SESSION_IDLE};
@@ -453,7 +456,7 @@ impl Core {
 }
 
 /// What [`Access::kept`] reads.
-pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 5], Option<u8>);
+pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 6], Option<u8>);
 
 impl Access {
     /// All that a request can change here but the entries of failures and the counter of its session, which each
@@ -479,6 +482,7 @@ impl Access {
             entries: _,
             counters_told: _,
             enrolling,
+            changing,
             // Nor is an enrollment token of these.
             from_host: _,
             // Nor is a pairing.
@@ -488,6 +492,7 @@ impl Access {
             // Who is added is of the tests of an addition.
             adding: _,
             clock_news: _,
+            alert_marks: _,
         } = &*state;
         (
             sessions.times(),
@@ -497,6 +502,7 @@ impl Access {
                 requests.len(),
                 tickets.len(),
                 registering.len(),
+                changing.len(),
             ],
             enrolling.step_for_tests(),
         )
@@ -524,6 +530,8 @@ fn state_of(member: Id) -> SessionState {
         setup: None,
         enrollment: None,
         enrollment_seconds_left: None,
+        // Each has one passkey.
+        notices: vec![AccountNotice::OnePasskey],
     }
 }
 
@@ -1598,10 +1606,16 @@ fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
     soft.flags &= !USER_VERIFIED;
     assert_eq!(core.register_it(noe(), &mut soft), refused);
     // Two first ones at once drew two handles: the second would be a member with two.
-    let [first, second] = [0, 1].map(|_| {
-        core.wait(core.access.begin_registration(noe()))
-            .expect("begun")
-    });
+    let begin = || {
+        let begun = core.wait(core.access.begin_registration(noe()));
+        begun.expect("begun")
+    };
+    let first = begin();
+    // Another one takes its place. It is as if its end was looked at already.
+    let waits = core.access.state().registering.pop_back();
+    let second = begin();
+    let waits = waits.expect("it waits");
+    core.access.state().registering.push_back(waits);
     assert_ne!(first.user_handle, second.user_handle);
     for (prompt, number, expected) in [(first, 4, Ok(())), (second, 5, refused)] {
         let mut soft = SoftPasskey::new(INSTANCE, number);
@@ -1613,11 +1627,19 @@ fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
 #[test]
 fn so_many_registrations_wait_and_the_oldest_goes_first() {
     let core = Core::new("registrations");
-    let begin = || {
-        core.wait(core.access.begin_registration(ella()))
+    let begin = |member| {
+        core.wait(core.access.begin_registration(member))
             .expect("begun")
     };
-    let prompts: Vec<_> = (0..=REGISTRATIONS_AT_ONCE).map(|_| begin()).collect();
+    let mut prompts: Vec<_> = (1..REGISTRATIONS_AT_ONCE)
+        .map(|_| begin(new_id()))
+        .collect();
+    // Whoever begins again and again has one that waits, and takes the place of nobody.
+    for _ in 0..REGISTRATIONS_AT_ONCE {
+        begin(ella());
+    }
+    assert_eq!(core.access.state().registering.len(), REGISTRATIONS_AT_ONCE);
+    prompts.push(begin(noe()));
     let answers = [&prompts[0], &prompts[1]].map(|prompt| {
         let mut soft = SoftPasskey::new(INSTANCE, 1);
         soft.user_handle = prompt.user_handle;

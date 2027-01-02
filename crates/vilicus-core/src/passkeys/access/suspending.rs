@@ -32,6 +32,7 @@ use vilicus_crypto::SecretText;
 use vilicus_proto::admin::{HostMember, MemberToSuspend};
 
 use super::*;
+use crate::deadlines::end_addition;
 use crate::unlock::{FirstFactor, UnlockRefused};
 
 /// Why nobody was suspended.
@@ -127,12 +128,20 @@ impl Access {
             .passkeys(|tables| {
                 let (suspended, adults) =
                     (tables.suspended_members()?, queue::active_adults(tables)?);
-                let members = tables.members()?.into_iter().map(|row| HostMember {
-                    is_suspended: suspended.contains(&row.id),
-                    is_adult: adults.contains(&row.id),
-                    id: row.id,
-                    name: row.name,
-                });
+                let additions = tables.additions()?;
+                let is_refused = |member: Id| {
+                    let mut additions = additions.iter();
+                    additions.any(|row| row.member == member && row.refused.is_some())
+                };
+                let members = tables.members()?.into_iter();
+                let members = members
+                    .filter(|row| !is_refused(row.id))
+                    .map(|row| HostMember {
+                        is_suspended: suspended.contains(&row.id),
+                        is_adult: adults.contains(&row.id),
+                        id: row.id,
+                        name: row.name,
+                    });
                 Ok(members.collect())
             })
             .await
@@ -182,6 +191,13 @@ impl Access {
                 at,
             };
             tables.suspend_member(member, at)?;
+            // Nobody is admitted by the time that passed: the delay begins anew for whoever waits, by the one who takes
+            // the addition over or by the lift.
+            for row in tables.additions()? {
+                if row.member == member || row.added_by == member {
+                    end_addition(tables, row.member)?;
+                }
+            }
             queue::raise(tables, &alert.into(), 1, at)?;
             keep_entry(tables, &owed)?;
             let known = Known::read(tables)?;
@@ -200,8 +216,11 @@ impl Access {
             self.tokens().suspend(asked.member);
             Ok(())
         });
+        let has_additions = !known.additions.is_empty();
         drop(known);
-        if suspended.is_ok() || closing.is_some() {
+        if suspended.is_ok() && has_additions {
+            self.additions_changed();
+        } else if suspended.is_ok() || closing.is_some() {
             self.member_list_changed();
         }
         if let Some(closing) = closing {

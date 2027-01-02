@@ -194,20 +194,20 @@ root_runs "it is made once" 1 bootstrap finish
 # --- AC3 and AC7: the notifications, by the shipped Core and the shipped egress proxy
 gets "the setup goes on" 200 '"kind":"destination"' signed GET /api/v1/session
 destination="{\"host\":\"$push\",\"port\":443,\"topic\":\"vilicus-gate-7f3k9q2m5x8c1v4b6n0z\",\"language\":\"fr\"}"
-gets "a server at home that nobody named is not reached" 503 push.not_sent signed POST /api/v1/admin/destination "$destination"
+gets "a server at home that nobody named is not reached" 503 push.not_sent signed POST /api/v1/destination "$destination"
 is "and hears nothing" "$(journal_of vilicus-gate-network | grep -c '^pushed ' || true)" 0
 gets "it is to be named" 200 request_id signed POST /api/v1/private-destinations/name \
   "{\"host\":\"$push\",\"port\":443,\"range\":\"10.213.0.0/24\"}"
 gets "it is named" 200 done confirm "${came#* }"
-gets "a test goes there" 200 typed signed POST /api/v1/admin/destination "$destination"
+gets "a test goes there" 200 typed signed POST /api/v1/destination "$destination"
 wait_for "the notification" said vilicus-gate-network '^pushed /vilicus-gate-7f3k9q2m5x8c1v4b6n0z '
 # Of a test. An alert about security has a reference too, and says that it is one.
 references() { journal_of vilicus-gate-network | sed -n 's/^pushed .* demande ton attention\. (\([0-9A-Z]*\))$/\1/p'; }
 last_reference() { references | tail -1; }
 has_tests() { test "$(references | wc -l)" = "$1"; }
 reference=$(last_reference)
-gets "another reference confirms nothing" 400 push.reference signed POST /api/v1/admin/destination/confirm '{"reference":"22222222"}'
-gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
+gets "another reference confirms nothing" 400 push.reference signed POST /api/v1/destination/confirm '{"reference":"22222222"}'
+gets "the one that arrived does" 200 '"kind":"backup_secret"' signed POST /api/v1/destination/confirm "{\"reference\":\"$reference\"}"
 
 # --- AC4: the backup secret, and the end
 gets "a backup secret" 200 '"secret"' signed POST /api/v1/admin/setup/backup-secret
@@ -284,7 +284,7 @@ is "their passkey was checked this time" "$(echo "$shown" | grep -c "NOBODY CHEC
 gets "a test goes where they are alerted" 200 typed signed POST /api/v1/admin/destination/again
 wait_for "the second test" has_tests 2
 reference=$(last_reference)
-gets "it still reaches them" 200 '"kind":"first_member"' signed POST /api/v1/admin/destination/confirm "{\"reference\":\"$reference\"}"
+gets "it still reaches them" 200 '"kind":"first_member"' signed POST /api/v1/destination/confirm "{\"reference\":\"$reference\"}"
 root_runs "vilicus status" 5 status
 shows "There is no member yet"
 shows "This instance is set up."
@@ -521,7 +521,7 @@ household_adds() {
     expect "They are not enrolled yet" expect ": " answer "cat $work/go" \
     expect "restarted and signed them out" expect "yes or no: " answer "cat $work/go" \
     expect "nobody signed in as the member who was added since" expect "yes or no: " answer "touch $work/asked && cat $work/go" \
-    expect "Noe is a member of the household" >"$work/shown" 2>&1 &
+    expect "Noe is a member: they signed in" >"$work/shown" 2>&1 &
   command_of_root=$!
   wait_for "the token is brought" test -e "$work/begun"
   token=$(sudo grep -aoE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' "$work/screen" | tail -1)
@@ -545,6 +545,8 @@ sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "they sign in after a crash" 200 '"name":"Noe"' sign-in
 gets "and unlock what is theirs alone" 200 '"has_household":false' signed POST /api/v1/unlock "{\"passphrase\":\"$passphrase\",\"minutes\":60}"
+at_a_terminal "nobody is refused without a yes" 1 expect "Noe was added" send 'no\n' -- /usr/bin/vilicus member veto
+gets "who waits is still there" 200 '"name":"Noe"' signed GET /api/v1/session
 for one in "${secrets[@]}" "$passphrase" "$recovery" "$token"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0
@@ -604,6 +606,9 @@ gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlo
 # --- Story 10.9, AC1, AC4 and AC5: root stops everything, which holds over a restart, and the adult resumes with their passkey
 root_runs "everything is stopped" 0 killswitch
 shows "Root cannot"
+root_runs "vilicus status says so" 5 status
+shows "The kill switch holds since"
+shows "Root cannot"
 does signed GET /api/v1/session
 case $came in "200 "*unlocked_minutes*) failed "what they unlocked is open" ;; "200 "*) echo "ok: signed in, and locked" ;; *) failed "got '$came'" ;; esac
 sudo systemctl restart vilicus.target
@@ -611,6 +616,8 @@ wait_for "the name answers" answers
 gets "the member signs in again" 200 '"name":"Ella"' sign-in
 gets "the switch holds over a restart" 200 '"is_kept":true' signed GET /api/v1/kill-switch
 switch=$(value switch)
+root_runs "and so does vilicus status" 5 status
+shows "The kill switch holds since"
 gets "and they unlock as before" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 gets "they ask to resume" 200 request_id signed POST /api/v1/kill-switch/resume "{\"switch\":\"$switch\"}"
 gets "it holds until they confirm" 200 "$switch" signed GET /api/v1/kill-switch
@@ -618,6 +625,8 @@ gets "they ask again" 200 request_id signed POST /api/v1/kill-switch/resume "{\"
 gets "and confirm with their passkey" 200 done confirm "${came#* }"
 does signed GET /api/v1/kill-switch
 is "nothing is stopped any more" "$came" '200 {}'
+shown=$(sudo /usr/bin/vilicus status </dev/null 2>&1) || true
+is "vilicus status answers, and says nothing of it" "$(echo "$shown" | grep -ciE '^Processes|kill switch')" 1
 suspend="-- /usr/bin/vilicus member suspend"
 root_runs "without a terminal nobody is suspended" 1 member suspend
 at_a_terminal "nobody is without a yes" 1 expect "1. Ella" send '1\n' expect "NOBODY COULD LIFT IT" send 'no\n' $suspend

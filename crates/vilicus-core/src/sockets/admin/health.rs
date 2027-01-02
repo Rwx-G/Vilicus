@@ -17,11 +17,14 @@ use tokio::time::{Instant, timeout_at};
 use vilicus_proto::admin::{AdminRequest, SetupStatus, TokenStatus};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::health::{
-    ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound, DeadLetterHealth,
-    DeadLetters, EntryState, FileHealth, FirstMember, InstanceHealth, KeptHealth, MemberHealth,
-    PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+    AdditionHealth, AdditionStage, ChainCheck, ChainResult, CoreDbState, CounterFinding,
+    CounterFound, DeadLetterHealth, DeadLetters, EntryState, FileHealth, FirstMember,
+    InstanceHealth, KeptHealth, MemberHealth, PartitionKind, SinkHealth, SuspendedDelays,
+    Unreached, WrappersState,
 };
-use vilicus_storage::{AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables};
+use vilicus_storage::{
+    AlertRecipient, AuditCheckResult, AuditCheckRow, AuditWatchRow, CoreTables, MemberRow,
+};
 use vilicus_types::{
     ActionName, AvailabilityState, ClientFacingError as _, Id, ModuleName, Partition, UtcMillis,
 };
@@ -35,6 +38,7 @@ use crate::core_db::{CoreDbError, wrappers_state};
 use crate::egress::ProxyHealth;
 use crate::gateway::SILENT_AFTER;
 use crate::log;
+use crate::passkeys::access::admitting::{self, standing};
 use crate::push::{self, DestinationState};
 
 /// How long `core.db` may take for all that is asked of it. `[ASSUMPTION]`. The CLI waits for longer.
@@ -267,6 +271,7 @@ pub(super) fn without_secrets(mut health: InstanceHealth) -> InstanceHealth {
     if let Some(kept) = &mut health.kept {
         kept.unreached.iter_mut().for_each(|one| one.name = None);
         kept.members.iter_mut().for_each(|one| one.name = None);
+        kept.additions.iter_mut().for_each(|one| one.name = None);
     }
     // When a dead letter failed is when its partition was opened, and its id has that time too.
     let letters = health.dead_letters.iter_mut();
@@ -333,6 +338,40 @@ fn counter_findings(
     Ok(found.collect())
 }
 
+/// The adults who were added and are not admitted, by the names of `members`. One who did not enroll yet is seen
+/// to by the command that added them.
+fn additions(
+    tables: &CoreTables<'_>,
+    members: &[MemberRow],
+) -> vilicus_storage::Result<Vec<AdditionHealth>> {
+    let mut told = Vec::new();
+    for row in tables.additions()? {
+        let Some(standing) = standing(tables, &row)? else {
+            continue;
+        };
+        let (stage, ends_at) = match standing {
+            admitting::Standing::Suspended => (AdditionStage::Suspended, None),
+            admitting::Standing::Orphaned => (AdditionStage::Orphaned, None),
+            admitting::Standing::Delay { ends_at } => (AdditionStage::Delay, Some(ends_at)),
+            admitting::Standing::Unreached { ends_at } => (AdditionStage::Unreached, Some(ends_at)),
+            admitting::Standing::AdultSuspended { ends_at } => {
+                (AdditionStage::AdultSuspended, Some(ends_at))
+            }
+            admitting::Standing::Unchecked => (AdditionStage::Unchecked, None),
+            admitting::Standing::Due => (AdditionStage::Due, None),
+            admitting::Standing::Refused => (AdditionStage::KeysLeft, None),
+        };
+        let member = members.iter().find(|member| member.id == row.member);
+        told.push(AdditionHealth {
+            name: member.map(|member| member.name.clone()),
+            stage,
+            ends_at,
+            is_checked: row.is_checked,
+        });
+    }
+    Ok(told)
+}
+
 /// What `core.db` says of the instance at `now`, to a Core that runs for `running` and knows who `is_unlocked`.
 pub(crate) fn kept(
     tables: &CoreTables<'_>,
@@ -391,6 +430,7 @@ pub(crate) fn kept(
         not_as_sent: tables.audit_difference()?.map(told),
         audit_sink,
         unreached: unreached.collect(),
+        additions: additions(tables, &members)?,
         members: members
             .iter()
             .map(|row| MemberHealth {

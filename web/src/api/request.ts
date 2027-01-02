@@ -1,5 +1,8 @@
 import type {
   Account,
+  AccountNotice,
+  AdditionState,
+  AnotherPasskey,
   ApiError,
   AuditedAction,
   AuditedFor,
@@ -24,10 +27,15 @@ import type {
   NewPasskey,
   MemberList,
   NamedDestinations,
+  AlertList,
+  UnseenAlerts,
   NamedMember,
   PairingState,
   PendingDevice,
   ClockStatus,
+  PassphraseNext,
+  PendingAdditions,
+  Profile,
   PushServer,
   RecoveryStep,
   SinkStatus,
@@ -434,9 +442,20 @@ export function isSessionState(value: unknown): value is SessionState {
     isAccount(value["account"]) &&
     (value["setup"] === undefined || isSetupStep(value["setup"])) &&
     (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"])) &&
-    isOptionalNumber(value["enrollment_seconds_left"])
+    isOptionalNumber(value["enrollment_seconds_left"]) &&
+    Array.isArray(value["notices"]) &&
+    value["notices"].every(isAccountNotice)
   );
 }
+
+/** Each kind of an `AccountNotice`, or this does not compile. */
+const NOTICE_KINDS = {
+  one_passkey: null,
+  no_destination: null,
+} satisfies Record<AccountNotice["kind"], null>;
+
+const isAccountNotice = (value: unknown): value is AccountNotice =>
+  hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(NOTICE_KINDS, value["kind"]);
 
 function isAccount(value: unknown): value is Account {
   if (!hasFields(value)) {
@@ -552,14 +571,25 @@ export function isNamedMember(value: unknown): value is NamedMember {
 
 export function isNewPasskey(value: unknown): value is NewPasskey {
   return (
+    isToMake(value) &&
+    typeof value["device"] === "string" &&
+    isOptionalText(value["name"]) &&
+    isOptionalNumber(value["seconds_left"])
+  );
+}
+
+export function isAnotherPasskey(value: unknown): value is AnotherPasskey {
+  return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one: unknown) => typeof one === "string");
+}
+
+/** What every passkey that is to be made has. */
+function isToMake(value: unknown): value is Record<string, unknown> {
+  return (
     hasFields(value) &&
     typeof value["registration"] === "string" &&
     typeof value["challenge"] === "string" &&
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
-    typeof value["device"] === "string" &&
-    isOptionalText(value["name"]) &&
-    isOptionalNumber(value["seconds_left"]) &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(
@@ -623,6 +653,37 @@ export function isDestinationNext(value: unknown): value is DestinationNext {
   return hasFields(value) && (value["kind"] === "typed" || (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])));
 }
 
+export function isPassphraseNext(value: unknown): value is PassphraseNext {
+  return (
+    hasFields(value) &&
+    ((value["kind"] === "recovery_secret" && isShownSecret(value["value"])) ||
+      (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])))
+  );
+}
+
+export function isProfile(value: unknown): value is Profile {
+  const isPasskey = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["credential"] === "string" &&
+    typeof one["registered_at"] === "string" &&
+    ["string", "undefined"].includes(typeof one["signed_in_at"]) &&
+    typeof one["is_synced"] === "boolean";
+  const isDestination = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["host"] === "string" &&
+    typeof one["port"] === "number" &&
+    typeof one["language"] === "string" &&
+    typeof one["confirmed_at"] === "string" &&
+    typeof one["is_failing"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["passkeys"]) &&
+    value["passkeys"].every(isPasskey) &&
+    typeof value["devices"] === "number" &&
+    (value["destination"] === undefined || isDestination(value["destination"]))
+  );
+}
+
 export function isNamedDestinations(value: unknown): value is NamedDestinations {
   const isOne = (one: unknown): boolean =>
     hasFields(one) &&
@@ -631,6 +692,38 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
     typeof one["range"] === "string" &&
     typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+
+/** Each state of an addition, and whether it has an end. */
+export const ADDITION_ENDS: Readonly<Record<AdditionState["kind"], boolean>> = {
+  delay: true,
+  unreached: true,
+  adult_suspended: true,
+  suspended: false,
+  orphaned: false,
+  unchecked: false,
+  due: false,
+};
+
+export function isPendingAdditions(value: unknown): value is PendingAdditions {
+  const isState = (state: unknown): boolean =>
+    hasFields(state) &&
+    Object.entries(ADDITION_ENDS).some(
+      ([kind, hasEnd]) =>
+        state["kind"] === kind &&
+        (!hasEnd || (hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string")),
+    );
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["member"] === "string" &&
+    typeof one["name"] === "string" &&
+    ["undefined", "string"].includes(typeof one["added_by"]) &&
+    typeof one["is_own"] === "boolean" &&
+    typeof one["may_refuse"] === "boolean" &&
+    typeof one["enrolled_at"] === "string" &&
+    typeof one["is_checked"] === "boolean" &&
+    isState(one["state"]);
+  return hasFields(value) && Array.isArray(value["additions"]) && value["additions"].every(isOne);
 }
 
 export function isMemberList(value: unknown): value is MemberList {
@@ -712,6 +805,42 @@ export function isClockStatus(value: unknown): value is ClockStatus {
     hasFields(value) &&
     typeof value["now"] === "string" &&
     (value["suspended"] === undefined || isOne(value["suspended"]))
+  );
+}
+
+const isUint64 = (value: unknown): boolean => typeof value === "string" && /^\d{1,20}$/.test(value);
+
+export function isUnseenAlerts(value: unknown): value is UnseenAlerts {
+  return hasFields(value) && isUint64(value["all"]) && isUint64(value["security"]);
+}
+
+/** What an alert is about is of a kind that this page may not know, if the server is newer. */
+export function isAlertList(value: unknown): value is AlertList {
+  const isSubject = (subject: unknown): boolean =>
+    hasFields(subject) &&
+    typeof subject["kind"] === "string" &&
+    hasFields(subject["value"]) &&
+    typeof subject["value"]["kind"] === "string" &&
+    (subject["value"]["value"] === undefined || hasFields(subject["value"]["value"]));
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    isUint64(one["id"]) &&
+    isSubject(one["subject"]) &&
+    typeof one["is_security"] === "boolean" &&
+    typeof one["raised_at"] === "string" &&
+    typeof one["last_raised_at"] === "string" &&
+    isUint64(one["times"]) &&
+    ["undefined", "string"].includes(typeof one["over_at"]) &&
+    typeof one["is_seen"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["alerts"]) &&
+    value["alerts"].every(isOne) &&
+    isUnseenAlerts(value["left_out"]) &&
+    isUint64(value["left_out_seen"]) &&
+    typeof value["is_waiting"] === "boolean" &&
+    isUint64(value["passkeys"]) &&
+    isUint64(value["devices"])
   );
 }
 

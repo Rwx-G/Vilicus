@@ -23,6 +23,7 @@
 //! It is the last to stop, so that the alerts of the end are stored, and then saves the uptime. The key
 //! its transactions need outlives the wipe of SIGTERM until then (`vilicus_crypto::CoreRowsKey`).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -32,7 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::SendTimeoutError;
-use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot, watch as tokio_watch};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_crypto::{
     CoreRowsKey, CryptoError, DatabaseKey, InstanceKey, PluginStateRoot, os_random,
@@ -41,29 +42,29 @@ use vilicus_proto::audit::{AuditHash, AuditOutcome, AuditPosition, AuditReceipt}
 use vilicus_proto::health::{CounterFinding, KeptHealth, WrappersState};
 use vilicus_storage::{
     Acknowledger, AlertId, AlertRecipient, AuditCheckResult, AuditCheckRow, AuditDifferenceRow,
-    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying, Moment,
-    PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId, SuspensionRow,
-    WrapperCounterRow,
+    AuditHead, AuditLossRow, AuditSinkRow, CoreStore, CoreTables, DeadlineId, FileKeying,
+    FormerDestinationRow, Moment, PrivateDestinationRow, PushDestinationRow, RowSeal, SuspensionId,
+    SuspensionRow, WrapperCounterRow,
 };
 use vilicus_types::{
     ActionName, Id, RuntimePolicyKey, Tier, TimeZoneName, UNLOCK_WINDOW_DEFAULT, UtcMillis,
 };
 
-use crate::alert::queue::{self, AlertList, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
+use crate::alert::queue::{self, Attempt, AttemptOutcome, DeliveryRefused, QueuedAlert};
 use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert};
 use crate::audit::watch;
 use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
 use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
-    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength, has_lasted,
+    Deadline, Delays, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength, has_lasted,
 };
 use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
 use crate::log;
 use crate::member_keys::LastConfirmedVersion;
 use crate::push::destinations::Along;
-use crate::push::{self, Push, Reached, Sent};
+use crate::push::{self, Push, Reached, Sent, former};
 use crate::sockets::admin::health;
 use crate::suspension::Part;
 
@@ -768,6 +769,19 @@ impl AuditEnd {
     }
 }
 
+/// For each account that has alerts, a number that is another once what it is shown of them is ([`queue::marks`]).
+pub(crate) type AlertMarks = Arc<HashMap<Id, u64>>;
+
+/// Where the writer says that the alerts of an account changed.
+#[derive(Clone, Debug)]
+struct AlertNews(Arc<tokio_watch::Sender<AlertMarks>>);
+
+impl Default for AlertNews {
+    fn default() -> Self {
+        Self(Arc::new(tokio_watch::Sender::new(AlertMarks::default())))
+    }
+}
+
 /// What the writer thread owns.
 struct Keeper {
     store: CoreStore,
@@ -776,6 +790,10 @@ struct Keeper {
     alerts: Arc<Alerts>,
     suspended: Arc<AtomicBool>,
     clock_news: Arc<AtomicU64>,
+    alert_news: AlertNews,
+    /// What the file had of the alerts when [`AlertNews`] was last told: how many rows were written, and the numbers of
+    /// [`CoreTables::alerts_mark`].
+    told_alerts: Option<(u64, [i64; 8])>,
     /// The last turn failed: said once, not at each turn.
     is_failing: bool,
     spool: Spool,
@@ -819,13 +837,37 @@ impl Keeper {
             alerts,
             suspended,
             clock_news: Arc::default(),
+            alert_news: AlertNews::default(),
+            told_alerts: None,
             is_failing: false,
             spool,
             audit_end: AuditEnd::default(),
             shown_losses: Vec::new(),
         };
         keeper.try_turn(true)?;
+        keeper.tell_of_alerts();
         Ok(keeper)
+    }
+
+    /// Says which accounts have other alerts than before, if there are any. It is asked after each job, and reads the
+    /// alerts only once they changed. What cannot be read is told after the next job.
+    fn tell_of_alerts(&mut self) {
+        let changes = self.store.changes();
+        if self.told_alerts.is_some_and(|(told, _)| told == changes) {
+            return;
+        }
+        let told = self.told_alerts.map(|(_, mark)| mark);
+        let read = self.store.transaction(|tables| {
+            let mark = tables.alerts_mark()?;
+            let marks = (told != Some(mark)).then(|| queue::marks(tables));
+            Ok::<_, vilicus_storage::Error>((mark, marks.transpose()?))
+        });
+        if let Ok((mark, marks)) = read {
+            self.told_alerts = Some((changes, mark));
+            if let Some(marks) = marks {
+                self.alert_news.0.send_replace(Arc::new(marks));
+            }
+        }
     }
 
     /// Reads the clocks. A doubt they show counts from now on, before anything is written of it.
@@ -897,6 +939,7 @@ impl Keeper {
             }
         }
         self.settle_spool();
+        self.tell_of_alerts();
     }
 
     /// The clocks as they stand now, once what they show was written.
@@ -1131,6 +1174,7 @@ pub struct CoreDb {
     wrapper_writes: Arc<tokio::sync::Mutex<()>>,
     suspended: Arc<AtomicBool>,
     clock_news: Arc<AtomicU64>,
+    alert_news: AlertNews,
     audit_end: AuditEnd,
     sink_seal: Seal,
     plugin_state_root: Arc<PluginStateRoot>,
@@ -1177,6 +1221,7 @@ impl CoreDb {
         let mut keeper = Keeper::resume(store, clocks, of_keeper.0, of_keeper.1, spool)?;
         let audit_end = keeper.audit_end.clone();
         let clock_news = Arc::clone(&keeper.clock_news);
+        let alert_news = keeper.alert_news.clone();
         let (queue, mut jobs) = mpsc::channel::<Job>(QUEUED_JOBS);
         threads
             .spawn("core-db".to_owned(), move || {
@@ -1208,6 +1253,7 @@ impl CoreDb {
             wrapper_writes: Arc::default(),
             suspended,
             clock_news,
+            alert_news,
             audit_end,
             sink_seal,
             plugin_state_root: Arc::new(plugin_state_root),
@@ -1249,8 +1295,10 @@ impl CoreDb {
             let taken = Arc::clone(&taken);
             Box::new(move |keeper| {
                 if !taken.swap(true, Ordering::SeqCst) {
-                    // The caller may be gone.
-                    let _ = reply.send(job(keeper));
+                    let done = job(keeper);
+                    // First, so that whoever changed an alert finds it told. The caller may be gone.
+                    keeper.tell_of_alerts();
+                    let _ = reply.send(done);
                 }
             })
         };
@@ -1279,6 +1327,24 @@ impl CoreDb {
         work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
     ) -> Result<T, CoreDbError> {
         self.read(work).await
+    }
+
+    /// The same, with what starts the delay of an addition in that transaction.
+    pub(crate) async fn with_delays<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>, &Delays<'_>) -> Result<T, vilicus_storage::Error>
+        + Send
+        + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.run(move |keeper| {
+            // A doubt from before it is not that of a new delay.
+            keeper.try_turn(false)?;
+            let now = keeper.clocks.read();
+            let Keeper { store, time, .. } = keeper;
+            let delays = Delays { time, now };
+            Ok(store.transaction(|tables| work(tables, &delays))?)
+        })
+        .await
     }
 
     /// Runs `work` on where the bootstrap of the instance stands, in one transaction.
@@ -1954,6 +2020,7 @@ impl CoreDb {
                 ..destination
             };
             let set = |tables: &CoreTables<'_>| {
+                former::replaced(tables, &confirmed, confirmed.confirmed_at)?;
                 tables.set_push_destination(&confirmed)?;
                 along(tables)
             };
@@ -1998,7 +2065,34 @@ impl CoreDb {
     pub(crate) async fn reach(
         &self,
     ) -> Result<(Vec<PushDestinationRow>, Vec<PrivateDestinationRow>), CoreDbError> {
-        self.read(|tables| Ok((tables.push_destinations()?, tables.private_destinations()?)))
+        self.read(|tables| {
+            let mut places = tables.push_destinations()?;
+            let former = tables.former_destinations()?;
+            places.extend(former.iter().map(former::as_destination));
+            Ok((places, tables.private_destinations()?))
+        })
+        .await
+    }
+
+    /// The destinations that others took the place of and that are to be told still.
+    pub(crate) async fn former_destinations(
+        &self,
+    ) -> Result<Vec<FormerDestinationRow>, CoreDbError> {
+        self.run(|keeper| {
+            let now = keeper.clocks.read().wall;
+            Ok(keeper
+                .store
+                .transaction(|tables| former::still_told(tables, now))?)
+        })
+        .await
+    }
+
+    /// `former` was told.
+    pub(crate) async fn former_is_told(
+        &self,
+        former: FormerDestinationRow,
+    ) -> Result<(), CoreDbError> {
+        self.read(move |tables| tables.remove_former_destination(&former).map(drop))
             .await
     }
 
@@ -2007,10 +2101,9 @@ impl CoreDb {
         self.read(|tables| tables.audit_sink()).await
     }
 
-    /// The alerts for the account `member`, for a client of theirs. That of the instance admin has those to the instance
-    /// admin.
-    pub async fn alerts_of(&self, member: Id) -> Result<AlertList, CoreDbError> {
-        self.read(move |tables| queue::list(tables, member)).await
+    /// Where it is said that the alerts of an account changed: one is raised, raised again, over or marked as seen.
+    pub(crate) fn alert_news(&self) -> tokio_watch::Receiver<AlertMarks> {
+        self.alert_news.0.subscribe()
     }
 
     /// Whether what is told to the instance admin and to each member arrives.

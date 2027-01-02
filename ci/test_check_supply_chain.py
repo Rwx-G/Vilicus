@@ -710,7 +710,7 @@ GATE_JOBS = {
             "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
             "pkg-config --modversion openssl",
             "cargo build --workspace --frozen --config ci/cargo-vendored.toml",
-            "cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking::",
+            "cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking:: --skip passkeys::access::tests::enrolling::",
         ),
     ),
     "unlock-tests": (
@@ -719,6 +719,14 @@ GATE_JOBS = {
             "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
             "pkg-config --modversion openssl",
             "cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking::",
+        ),
+    ),
+    "enrolling-tests": (
+        "Build - tests of the enrollment",
+        (
+            "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
+            "pkg-config --modversion openssl",
+            "cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::enrolling::",
         ),
     ),
     "deny": ("Supply chain - cargo deny", ("cargo deny --locked check",)),

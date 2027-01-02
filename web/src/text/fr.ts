@@ -131,6 +131,8 @@ export const fr = {
     "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
   "alerts.nothing.back": "Revenir et en envoyer un autre",
   "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page\u202f: elle dit si cette étape est faite.",
+  "alerts.changed_in_doubt":
+    "Vilicus n’a pas répondu. Reviens à ton compte\u202f: il dit depuis quand les alertes vont là où elles vont.",
   "alerts.back": "Revenir",
   "alerts.confirm":
     "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
@@ -175,7 +177,7 @@ export const fr = {
   "setup.finished.explanation":
     "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
   "setup.second_passkey":
-    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+    "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Tu peux l’ajouter sous «\u202fTon compte\u202f».",
   "recovery.title": "Revenir comme administrateur",
   "recovery.explanation":
     "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
@@ -357,9 +359,112 @@ export const fr = {
   "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par «\u202fAdministration\u202f». Réessaie avec elle.",
   "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par «\u202fMembre\u202f» et ton nom est la tienne dans le foyer. Celle qui commence par «\u202fAdministration\u202f» ne sert qu’à administrer Vilicus.",
   "action.administer": "Administrer Vilicus",
+  "notice.one_passkey": "Tu n’as qu’une clé d’accès",
+  "notice.one_passkey.why":
+    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter, et cette version de Vilicus ne sait pas encore te faire revenir. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why.administrator":
+    "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter sans le serveur et le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.go": "Ajouter une deuxième clé d’accès",
+  "notice.no_destination": "Les alertes ne te parviennent pas",
+  "notice.no_destination.why":
+    "Depuis plus d’un jour, Vilicus n’a aucun endroit où t’alerter quand aucune page n’est ouverte. Si quelqu’un d’autre utilisait ton compte, tu ne l’apprendrais pas.",
+  "notice.no_destination.go": "Choisir où Vilicus t’alerte",
+  "profile.title": "Ton compte",
+  "profile.trying": "Un instant.",
+  "profile.back": "Revenir à ton compte",
+  "profile.passkeys": "Tes clés d’accès",
+  "profile.passkey.since": "Clé d’accès ajoutée le {when:instant}",
+  "profile.passkey.synced": "Le service qui la garde pour toi peut la copier sur tes autres appareils.",
+  "profile.passkey.bound": "Elle reste sur l’appareil ou la clé de sécurité où elle a été créée.",
+  "profile.passkey.used": "Dernière connexion avec elle le {when:instant}",
+  "profile.passkey.unused": "Aucune connexion avec elle jusqu’ici",
+  "profile.passkey.remove": "Retirer cette clé d’accès",
+  "profile.add": "Ajouter une clé d’accès",
+  "profile.add.how":
+    "Ton navigateur demande où garder la nouvelle\u202f: choisis un autre appareil ou une clé de sécurité. Ensuite, tu la confirmes avec une clé d’accès que tu as déjà.",
+  "profile.add.held": "L’appareil choisi a déjà une clé d’accès à toi. Prends-en un autre.",
+  "profile.add.confirm": "Si tu confirmes, qui a la nouvelle clé d’accès se connecte à ta place.",
+  "profile.add.confirm.with":
+    "Prends une clé d’accès que tu avais avant, pas la nouvelle. Si tu ne confirmes pas, la nouvelle n’ouvre rien, et tu peux l’effacer de ton appareil.",
+  "profile.add.done": "Tu peux maintenant te connecter avec la nouvelle clé d’accès.",
+  "profile.add.not_done": "La nouvelle clé d’accès n’ouvre rien\u202f: efface-la de l’appareil où elle est.",
+  "profile.add.in_doubt":
+    "Reviens à ton compte\u202f: si la nouvelle clé d’accès est dans la liste, elle est bonne. Sinon elle n’ouvre rien\u202f: efface-la de l’appareil où elle est.",
+  "profile.remove.confirm": "Si tu confirmes, cette clé d’accès ne te connecte plus\u202f:",
+  "profile.remove.confirm.sessions":
+    "Toutes tes autres sessions prennent alors fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
+  "profile.remove.confirm.with":
+    "Confirme avec une clé d’accès que tu gardes, pas avec celle-ci\u202f: cela montre que tu l’as encore.",
+  "profile.remove.done": "Elle n’ouvre plus rien\u202f: efface-la aussi de ton appareil.",
+  "profile.remove.not_done": "Cette clé d’accès est toujours bonne. Ne l’efface pas de ton appareil.",
+  "profile.remove.in_doubt":
+    "Ne l’efface pas encore de ton appareil. Reviens à ton compte\u202f: tant qu’elle est dans la liste, elle est bonne.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number}\u00a0navigateur est associé à ton compte.",
+      many: "{devices:number}\u00a0de navigateurs sont associés à ton compte.",
+      other: "{devices:number}\u00a0navigateurs sont associés à ton compte.",
+    },
+  },
+  "profile.passphrase": "Elle déverrouille tes données. Si quelqu’un peut la connaître, change-la maintenant.",
+  "profile.passphrase.locked": "Pour la changer, déverrouille d’abord tes données, sur la page d’accueil.",
+  "profile.passphrase.not_admitted":
+    "Tu ne peux pas encore la changer. Ce sera possible quand tu auras ce que le foyer partage\u202f: «\u202fAdultes ajoutés\u202f» dit où ça en est.",
+  "profile.passphrase.not_admitted.meanwhile":
+    "Si tu crains que quelqu’un la connaisse, demande à un autre adulte de suspendre ton compte sur le serveur. Plus personne ne pourra alors se connecter à ta place, et toi non plus. Tes données restent. Cette version de Vilicus ne sait pas encore mettre fin à une suspension.",
+  "profile.destination": "Tes alertes",
+  "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
+  "profile.destination.server": "Vilicus t’alerte par ce serveur\u202f:",
+  "profile.destination.failing": "La dernière alerte n’y est pas arrivée.",
+  "profile.destination.since": "Depuis le {when:instant}",
+  "profile.destination.changed":
+    "Les alertes vont maintenant là où le test est arrivé. Si ce n’est pas le même endroit qu’avant, une dernière alerte part vers celui d’avant.",
+  "profile.language.everywhere": "Elle change sur tous tes appareils, et pour les alertes aussi.",
+  "passphrase.title": "Changer ta phrase secrète",
+  "passphrase.known": "Est-ce que quelqu’un d’autre peut connaître celle que tu as maintenant\u202f?",
+  "passphrase.known.no": "Non, j’en veux juste une autre",
+  "passphrase.known.yes": "Oui, ou je ne sais pas",
+  "passphrase.known.choose": "Dis d’abord si quelqu’un d’autre peut la connaître.",
+  "passphrase.keys.why": "Une autre phrase secrète ne suffit pas dans ce cas\u202f: Vilicus change aussi ta clé.",
+  "passphrase.keys.paper": "Tu reçois un nouveau secret de secours. Prépare de quoi écrire.",
+  "passphrase.keys.locks":
+    "Tes données sont verrouillées, et toutes tes autres sessions prennent fin. Tu les déverrouilles avec la nouvelle phrase secrète.",
+  "passphrase.keys.copies":
+    "Qui a une copie du serveur d’avant ouvre toujours ce qu’elle contient, avec la phrase secrète de ce moment-là.",
+  "passphrase.current": "La phrase secrète que tu as maintenant",
+  "passphrase.next": "La nouvelle",
+  "passphrase.chosen": "Nouvelle phrase secrète",
+  "passphrase.paper": "Note ton nouveau secret de secours",
+  "passphrase.paper.why": "Il remplace celui de ton papier. Rien n’a encore changé.",
+  "passphrase.paper.former":
+    "Garde le papier d’avant tant que cette page ne dit pas que le changement est fait. Ensuite il n’ouvre plus rien, et tu le détruis.",
+  "passphrase.paper.once":
+    "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, rien ne change, et ce secret ne sert à rien.",
+  "passphrase.confirm":
+    "Si tu confirmes, la nouvelle phrase secrète déverrouille tes données, et celle d’avant ne le fait plus.",
+  "passphrase.confirm.keys":
+    "Ta clé change aussi\u202f: le papier que tu viens d’écrire est alors le bon, et celui d’avant n’ouvre plus rien. Garde les deux tant que cette page ne dit pas que c’est fait.",
+  "passphrase.confirm.locks": "Tes données sont alors verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.done": "Utilise la nouvelle phrase secrète à partir de maintenant.",
+  "passphrase.done.keys":
+    "Le nouveau papier est le bon. Détruis celui d’avant\u202f: il n’ouvre plus rien. Tes données sont verrouillées\u202f: déverrouille-les sur la page d’accueil, avec la nouvelle phrase secrète.",
+  "passphrase.not_done": "Ta phrase secrète est toujours celle d’avant.",
+  "passphrase.not_done.keys":
+    "Ce changement n’a pas été fait. Raye le papier que tu as écrit pour lui\u202f: il n’ouvre rien. Garde celui que tu avais. Si tes données sont maintenant verrouillées, déverrouille-les avec la phrase secrète que tu avais. Des fichiers abîmés, ou un serveur sans place pour les copier, peuvent en être la cause\u202f: changer la phrase secrète seule ne demande pas de copie.",
+  "passphrase.in_doubt":
+    "Verrouille tes données et déverrouille-les\u202f: la phrase secrète qui marche est la bonne.",
+  "passphrase.in_doubt.keys":
+    "Garde les deux papiers. Verrouille tes données et déverrouille-les\u202f: si la nouvelle phrase secrète marche, le nouveau papier est le bon. Si c’est celle d’avant, le papier d’avant est le bon.",
+  "passphrase.over":
+    "Tes données ont été verrouillées, donc le changement commencé ici n’a pas été fait. Si tu as noté un nouveau secret pour lui, raye-le. Si tu as changé ta phrase secrète dans une autre fenêtre, c’est ce que dit cette fenêtre qui compte.",
+  "passphrase.paper.over":
+    "Le secret affiché ici ne sert plus à rien\u202f: cela a pris trop de temps, Vilicus a redémarré, ou tu as recommencé dans une autre fenêtre. Raye-le. Rien n’a été changé ici. Recommence.",
+  "passphrase.known.no.keys":
+    "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
-  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: cette version de Vilicus ne sait pas encore le faire.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: les adultes ont d’abord au moins un jour pour te refuser. «\u202fAdultes ajoutés\u202f» dit où ça en est.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -478,7 +583,7 @@ export const fr = {
     "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
   "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi\u202f: tu la branches ici, ou tu la poses contre le téléphone.",
   "pair.passkey.elsewhere":
-    "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+    "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là. Ouvre d’abord Vilicus sur cet ordinateur, et ajoute une autre clé d’accès sous «\u202fTon compte\u202f», sur ton téléphone ou sur une clé de sécurité.",
   "pair.steps": "Ensuite, sur le serveur",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
@@ -729,6 +834,61 @@ export const fr = {
     "Les délais reprennent alors. Aucun ne raccourcit\u202f: chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
+  "additions.title": "Adultes ajoutés",
+  "additions.explanation":
+    "Un adulte ajouté reçoit ce que le foyer partage au bout d’un jour au moins, quand un autre adulte déverrouille. D’ici là, chaque adulte peut refuser cette personne.",
+  "additions.none": "Personne n’attend.",
+  "additions.notice": "Une personne a été ajoutée comme adulte et attend",
+  "additions.notice.look": "Voir cet ajout, et refuser cette personne si besoin",
+  "additions.yours": "Ton ajout à ce foyer est en attente\u202f: tu n’as pas encore ce qu’il partage",
+  "additions.by": "Répond de cette personne",
+  "additions.by_you":
+    "Tu réponds de cette personne\u202f: l’ajout a été fait sur le serveur avec ta phrase secrète, ou tu l’as repris à ton compte. Si ce n’était pas toi, annule-le maintenant et change ta phrase secrète.",
+  "additions.since": "Inscription le {when:instant}.",
+  "additions.delay": "Un refus est possible au moins jusqu’au {until:instant}.",
+  "additions.unreached":
+    "Les notifications d’un adulte n’arrivent pas, donc il reste plus de temps pour refuser\u202f: jusqu’à ce qu’elles arrivent, et en principe au plus tard jusqu’au {until:instant}.",
+  "additions.adult_suspended":
+    "Un adulte est suspendu et ne peut pas refuser, donc il reste plus de temps\u202f: en principe jusqu’au {until:instant}, ou jusqu’à la fin de cette suspension.",
+  "additions.delay.yours":
+    "Un adulte peut te refuser pendant un certain temps, en principe au plus tard jusqu’au {until:instant}. Ensuite, tu reçois ce partage quand un autre adulte déverrouille.",
+  "additions.suspended":
+    "Cette personne est suspendue et ne reçoit rien. Si elle ne doit pas revenir, refuse-la\u202f: c’est définitif.",
+  "additions.orphaned":
+    "Depuis une suspension, aucun adulte ne répond de cette personne. Elle ne reçoit rien tant qu’un adulte ne reprend pas cet ajout à son compte.",
+  "additions.orphaned.yours":
+    "Aucun adulte ne répond de toi pour le moment. Demande à un adulte de reprendre ton ajout à son compte dans Vilicus.",
+  "additions.unchecked":
+    "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien la personne nommée. Elle ne reçoit rien avant.",
+  "additions.unchecked.yours":
+    "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien toi. Demande à la personne qui a fait ton ajout.",
+  "additions.not_checked": "Personne n’a encore confirmé sur le serveur que c’est bien la personne nommée.",
+  "additions.due":
+    "Le délai est passé\u202f: cette personne reçoit ce que le foyer partage dès qu’un adulte déverrouille, mais pas tant que tout est arrêté. D’ici là, un refus reste possible.",
+  "additions.due.yours":
+    "Le délai est passé\u202f: tu reçois ce que le foyer partage quand un autre adulte déverrouille, mais pas tant que tout est arrêté. Si tes données sont alors déverrouillées, verrouille-les puis déverrouille-les.",
+  "additions.refuse": "Refuser cette personne",
+  "additions.take_back": "Annuler cet ajout",
+  "additions.confirm": "Tu refuses cette personne, qui a été ajoutée au foyer\u202f:",
+  "additions.confirm.own": "Tu annules l’ajout de cette personne\u202f:",
+  "additions.take_over": "Reprendre cet ajout à mon compte",
+  "additions.confirm.over": "Tu réponds désormais de cette personne\u202f:",
+  "additions.confirm.over.next":
+    "Chaque adulte a de nouveau 24\u00a0heures au moins pour la refuser. Ensuite, elle reçoit ce que le foyer partage, une fois son identité confirmée sur le serveur et quand un adulte déverrouille. Ne confirme que si tu sais qui c’est.",
+  "additions.confirm.lost":
+    "Sa session se ferme tout de suite et elle ne peut plus se connecter. Ce qu’elle a enregistré depuis son inscription est perdu pour de bon. Elle n’a jamais rien eu du foyer.",
+  "additions.confirm.keys": "Ses clés sont effacées du serveur la prochaine fois qu’un adulte déverrouille.",
+  "additions.confirm.told": "Chaque adulte apprend que c’est toi. Le journal d’audit le garde.",
+  "additions.refused.done": "Sa session est fermée et elle ne peut plus se connecter. Elle ne reçoit rien du foyer.",
+  "additions.refused.not_done":
+    "Cette personne n’a pas été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si personne d’autre ne l’a refusée, elle a maintenant ce que le foyer partage\u202f: fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "additions.refused.in_doubt":
+    "On ne sait pas encore si cette personne a été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si aucune alerte ne dit qu’elle a été refusée, elle a maintenant ce que le foyer partage\u202f: fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "additions.taken_over.done": "Tu réponds maintenant de cette personne, et le délai pour la refuser a recommencé.",
+  "additions.taken_over.not_done":
+    "Tu n’as pas repris cet ajout à ton compte. Reviens à la liste pour voir où il en est.",
+  "additions.taken_over.in_doubt":
+    "On ne sait pas encore si c’est fait. Reviens à la liste pour voir si cette personne attend encore, et où en est l’ajout.",
   "audit.title": "Ce que le journal d’audit dit de toi",
   "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi ou en ton nom, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
   "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
@@ -784,6 +944,12 @@ export const fr = {
   "audit.did.member.add_adult": "Commencer l’ajout d’un adulte",
   "audit.did.member.authorize_addition": "Autoriser l’ajout d’un adulte",
   "audit.did.member.cancel_addition": "Arrêter l’ajout d’un adulte",
+  "audit.did.member.refuse_addition": "Refuser un adulte ajouté",
+  "audit.did.member.take_over_addition": "Reprendre l’ajout d’un adulte à son compte",
+  "audit.did.member.admitted": "Recevoir ce que le foyer partage",
+  "audit.did.member.may_refuse_adult": "Demander qui peut être refusé",
+  "audit.did.member.refuse_adult": "Commencer à refuser un adulte",
+  "audit.did.member.authorize_refusal": "Autoriser le refus d’un adulte",
   "audit.did.member.sign_added_out": "Déconnecter l’adulte ajouté",
   "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
@@ -794,6 +960,10 @@ export const fr = {
   "audit.did.member.logout": "Se déconnecter",
   "audit.did.member.step_up": "Confirmer une action avec une clé d’accès",
   "audit.did.member.add_passkey": "Ajouter une clé d’accès",
+  "audit.did.member.remove_passkey": "Retirer une clé d’accès",
+  "audit.did.member.change_passphrase": "Changer la phrase secrète",
+  "audit.did.member.destination": "Régler où un membre reçoit ses alertes",
+  "audit.did.member.change_destination": "Demander à changer où un membre reçoit ses alertes",
   "audit.did.member.use_session": "Utiliser une session",
   "audit.did.member.prove_session": "Montrer avec une clé d’accès qui est là",
   "audit.did.member.enroll": "Ajouter un membre",
@@ -886,6 +1056,361 @@ export const fr = {
   "sink.confirm.replaces": "S’il y a déjà un puits, il ne reçoit plus rien. Garde la copie qu’il a.",
   "sink.confirm.remove":
     "Plus rien n’est envoyé à ce serveur. Un changement du journal d’audit par quelqu’un qui a la main sur le serveur de Vilicus ne pourra plus se voir. Garde la copie qu’il a\u202f:",
+  "alerts.list.title": "Alertes",
+  "alerts.list.explanation":
+    "Ce que Vilicus a à te dire, le plus récent en premier. Tu le vois ici, que tes données soient verrouillées ou non.",
+  "alerts.list.seen_means":
+    "Marquer une alerte comme vue ne vaut que pour toi. Ça ne change rien à ce dont elle parle, et ne règle rien.",
+  "alerts.list.none": "Il n’y a aucune alerte pour toi.",
+  "alerts.list.asking": "En attente de tes alertes.",
+  "alerts.list.failed": "Tes alertes n’ont pas pu être lues. Il y en a peut-être que tu ne vois pas ici.",
+  "alerts.list.old": "Ce qui suit n’est peut-être plus à jour.",
+  "alerts.mark": "Marquer comme vue",
+  "alerts.mark_all": "Marquer comme vues toutes celles d’ici",
+  "alerts.seen": "Vue",
+  "alerts.new": "Nouvelle",
+  "alerts.security": "Sécurité",
+  "alerts.raised": "Le {when:instant}",
+  "alerts.raised.first": "Pour la première fois le {when:instant}",
+  "alerts.over": "Terminé depuis le {when:instant}",
+  "alerts.times": {
+    by: "times",
+    cases: {
+      one: "C’est arrivé {times:number}\u00a0fois.",
+      many: "C’est arrivé {times:number}\u00a0de fois.",
+      other: "C’est arrivé {times:number}\u00a0fois.",
+    },
+  },
+  "alerts.left_out": {
+    by: "all",
+    cases: {
+      one: "{all:number}\u00a0autre alerte que tu n’as pas vue ne tient pas ici. Marque comme vues celles que tu as lues, et elle viendra.",
+      many: "{all:number}\u00a0d’autres alertes que tu n’as pas vues ne tiennent pas ici. Marque comme vues celles que tu as lues, et elles viendront.",
+      other: "{all:number}\u00a0autres alertes que tu n’as pas vues ne tiennent pas ici. Marque comme vues celles que tu as lues, et elles viendront.",
+    },
+  },
+  "alerts.left_out.security": {
+    by: "security",
+    cases: {
+      one: "{security:number}\u00a0d’entre elles concerne la sécurité.",
+      many: "{security:number}\u00a0d’entre elles concernent la sécurité.",
+      other: "{security:number}\u00a0d’entre elles concernent la sécurité.",
+    },
+  },
+  "alerts.left_out.seen": {
+    by: "seen",
+    cases: {
+      one: "{seen:number}\u00a0alerte plus ancienne que tu as vue n’est pas montrée.",
+      many: "{seen:number}\u00a0d’alertes plus anciennes que tu as vues ne sont pas montrées.",
+      other: "{seen:number}\u00a0alertes plus anciennes que tu as vues ne sont pas montrées.",
+    },
+  },
+  "alerts.unseen": {
+    by: "all",
+    cases: {
+      one: "{all:number}\u00a0nouvelle alerte",
+      many: "{all:number}\u00a0de nouvelles alertes",
+      other: "{all:number}\u00a0nouvelles alertes",
+    },
+  },
+  "alerts.unseen.security": {
+    by: "all",
+    cases: {
+      one: "{all:number}\u00a0nouvelle alerte, sur la sécurité",
+      many: "{all:number}\u00a0de nouvelles alertes, dont une au moins sur la sécurité",
+      other: "{all:number}\u00a0nouvelles alertes, dont une au moins sur la sécurité",
+    },
+  },
+  "alerts.unread": "Alertes, pas encore lues",
+  "alerts.show_new": {
+    by: "all",
+    cases: {
+      one: "Afficher {all:number}\u00a0alerte arrivée entre-temps",
+      many: "Afficher {all:number}\u00a0d’alertes arrivées entre-temps",
+      other: "Afficher {all:number}\u00a0alertes arrivées entre-temps",
+    },
+  },
+  "alerts.waiting":
+    "Ton entrée dans le foyer n’est pas encore confirmée, donc cette page ne montre que ce qui te concerne. Une notification peut arriver pour autre chose, que tu ne peux pas voir.",
+  "alerts.own": "Ton compte en ce moment",
+  "alerts.own.explanation":
+    "S’il y en a plus que tu n’en connais, quelqu’un d’autre a peut-être un accès à ton compte.",
+  "alerts.passkeys": {
+    by: "count",
+    cases: {
+      one: "{count:number}\u00a0clé d’accès",
+      many: "{count:number}\u00a0de clés d’accès",
+      other: "{count:number}\u00a0clés d’accès",
+    },
+  },
+  "alerts.devices": {
+    by: "count",
+    cases: {
+      one: "{count:number}\u00a0navigateur associé",
+      many: "{count:number}\u00a0de navigateurs associés",
+      other: "{count:number}\u00a0navigateurs associés",
+    },
+  },
+  "alerts.unknown": "Vilicus a une alerte que cette page ne connaît pas",
+  "alerts.unknown.do": "La page est plus ancienne que le serveur. Recharge-la pour lire l’alerte.",
+  "alert.field.member": "Membre",
+  "alert.field.by": "Qui l’a fait",
+  "alert.field.in_name_of": "Par quelqu’un sur le serveur, avec une phrase secrète tapée comme étant celle de",
+  "alert.field.kept_passkeys": "Clés d’accès gardées, qui n’ouvrent plus rien\u202f: {count:number}",
+  "alert.field.unpaired_devices": "Navigateurs qui ne sont plus associés\u202f: {count:number}",
+  "alert.field.passkeys_then": "Clés d’accès à ce moment-là\u202f: {count:number}",
+  "alert.field.devices_then": "Navigateurs associés à ce moment-là, avec le nouveau\u202f: {count:number}",
+  "alert.field.paired_then": "Navigateurs associés à ce moment-là\u202f: {count:number}",
+  "alert.field.account": "Le compte de",
+  "alert.field.not_as_asked": "Ce n’est pas ce qui avait été demandé.",
+  "alert.field.public": "Avec une adresse qu’on peut joindre depuis internet.",
+  "alert.field.not_public": "Sans adresse qu’on puisse joindre depuis internet.",
+  "alert.field.overlay": "Aussi par un réseau superposé, comme Tailscale.",
+  "alert.field.not_added": "Qui devait être ajouté",
+  "alert.field.added": "Qui a été ajouté",
+  "alert.field.refused": "Qui a été refusé",
+  "alert.field.answered_by": "Qui répondait de cette personne",
+  "alert.field.answered": "C’est l’adulte qui répondait de cette personne.",
+  "alert.field.stuck_consumer": "Ce qui ne se termine pas",
+  "alert.field.recipient": "Les notifications de",
+  "alert.field.server": "Serveur, sous le nom tapé par l’administration",
+  "alert.field.range": "Adresses qu’il peut avoir",
+  "alert.field.replaced": "Jusque-là",
+  "alert.field.module": "Partie de Vilicus",
+  "alert.field.partition": "Les données de",
+  "alert.field.consumer": "Ce qui ne l’a pas reçu",
+  "alert.field.dead_letter": "Numéro de l’événement",
+  "alert.field.socket": "Entrée du serveur",
+  "alert.field.asked_at": "Demandé le {when:instant}",
+  "alert.field.at": "Fait le {when:instant}",
+  "alert.field.ends_at": "Il se termine le {when:instant}",
+  "alert.field.available": "Libre\u202f: {size:number}\u00a0Mo",
+  "alert.field.required": "Nécessaire\u202f: {size:number}\u00a0Mo",
+  "alert.field.entries_before": "Entrées avant\u202f: {count:number}",
+  "alert.field.entries_now": "Entrées maintenant\u202f: {count:number}",
+  "alert.field.logs": "Journaux remplacés\u202f: {count:number}",
+  "alert.field.passkeys": "Clés d’accès lors de l’ajout\u202f: {count:number}",
+  "alert.field.devices": "Navigateurs associés lors de l’ajout\u202f: {count:number}",
+  "alert.field.from_host": "L’ajout a commencé sur le serveur.",
+  "alert.field.not_from_host": "L’ajout a commencé dans l’administration, dans un navigateur.",
+  "alert.field.is_own": "L’un des délais concerne une chose que cette personne a demandée.",
+  "alert.field.has_sink": "Le puits d’audit distant est sur ce serveur, et ne reçoit plus rien non plus.",
+  "alert.who.named": "Sous le nom choisi par cette personne\u202f:",
+  "alert.who.gone": "Quelqu’un qui n’est pas membre en ce moment",
+  "alert.who.administrator": "L’administration",
+  "alert.whose.household": "Tout le foyer",
+  "alert.whose.home": "La maison",
+  "alert.cause.clock_jump": "L’horloge du serveur a fait un saut.",
+  "alert.cause.clock_behind": "L’horloge du serveur était en retard.",
+  "alert.cause.delay_disagreement": "L’horloge du serveur et le temps que Vilicus a compté ne concordent pas.",
+  "alert.change.passkey_added": "Une clé d’accès a été ajoutée.",
+  "alert.change.passkey_removed": "Une clé d’accès a été retirée.",
+  "alert.change.passphrase": "Les mots qui ouvrent les données ont été changés.",
+  "alert.change.passphrase_and_keys":
+    "Les mots qui ouvrent les données, les clés et le papier de secours ont été changés, car quelqu’un d’autre les connaissait peut-être.",
+  "alert.change.destination": "Les alertes vont ailleurs.",
+  "alert.adults.member_key_refused": "Les clés d’un membre n’ont pas passé une vérification",
+  "alert.adults.member_key_refused.do":
+    "Vilicus ne lui a pas donné accès aux données du foyer. Ce qui est gardé de ses clés a été changé ou abîmé. Demande à la personne qui s’occupe du serveur ce que dit le journal du serveur.",
+  "alert.adults.wrappers_refused": "Le fichier des clés du foyer a été modifié",
+  "alert.adults.wrappers_refused.do":
+    "Ce n’est pas Vilicus qui a écrit ce qu’il contient, et il l’a refusé. Demande à la personne qui s’occupe du serveur qui a touché aux fichiers, et si une sauvegarde peut être remise.",
+  "alert.adults.security_delays_suspended": "L’horloge du serveur n’est pas fiable",
+  "alert.adults.security_delays_suspended.do":
+    "Les délais qui protègent le foyer sont arrêtés jusqu’à ce que quelqu’un ait vérifié l’horloge. Tant que c’est le cas, un cadre en haut de chaque page permet à un adulte de le faire. Marquer cette alerte comme vue ne le fait pas.",
+  "alert.adults.suspension_acknowledged": "Quelqu’un a confirmé l’horloge du serveur",
+  "alert.adults.suspension_acknowledged.do":
+    "Les délais qui protègent le foyer reprennent, chacun pour le temps qui lui reste. Si l’horloge était fausse à ce moment-là, dis-le aux autres et fais-la régler.",
+  "alert.adults.wrappers_missing": "Le fichier des clés du foyer a disparu",
+  "alert.adults.wrappers_missing.do":
+    "Personne ne peut déverrouiller ses données tant qu’il n’est pas remis. Demande à la personne qui s’occupe du serveur de le remettre depuis une sauvegarde.",
+  "alert.adults.passkey_counter": "Une clé d’accès a peut-être été copiée",
+  "alert.adults.passkey_counter.do":
+    "Vilicus l’a refusée, car son compteur n’a pas avancé. Si c’est la tienne, ne t’en sers plus\u202f: ajoutes-en une autre dans «\u202fTon compte\u202f», retires-y celle-ci, et préviens la personne qui s’occupe du serveur.",
+  "alert.adults.wrappers_unchecked": "Vilicus n’a pas pu savoir si les clés du foyer étaient à jour",
+  "alert.adults.wrappers_unchecked.do":
+    "Il venait d’avoir un nouveau fichier à lui\u202f: un ancien fichier de clés serait passé inaperçu jusqu’ici. Demande à la personne qui s’occupe du serveur si elle a remis quelque chose.",
+  "alert.adults.wrapper_write_missing": "Le dernier changement des clés du foyer manque",
+  "alert.adults.wrapper_write_missing.do":
+    "Vilicus s’est arrêté juste avant de l’écrire, ou quelqu’un a remis un ancien fichier. Demande à la personne qui s’occupe du serveur lequel des deux s’est passé.",
+  "alert.adults.core_db_behind": "Vilicus tourne avec une ancienne copie de son propre fichier",
+  "alert.adults.core_db_behind.do":
+    "Les délais et les alertes qu’il contient sont ceux de ce jour-là, et de plus récents manquent peut-être. Demande à la personne qui s’occupe du serveur si elle a remis une sauvegarde. Sinon, quelqu’un d’autre l’a fait.",
+  "alert.adults.certificate_expiring": "Le certificat de Vilicus arrive à sa fin",
+  "alert.adults.certificate_expiring.do":
+    "Après ce jour, les navigateurs refuseront d’ouvrir Vilicus. Rappelle à la personne qui s’occupe du serveur de le renouveler.",
+  "alert.adults.audit_chain_broken": "Le journal d’audit a été modifié ou abîmé",
+  "alert.adults.audit_chain_broken.do":
+    "Il dit qui a fait quoi dans Vilicus, et ce qu’il dit d’avant est peut-être faux. Tes données ne sont pas touchées. L’administration a la même alerte\u202f: demande ce qui s’est passé, et demande aussi à quelqu’un d’autre si la réponse ne te convainc pas.",
+  "alert.adults.private_destination_named": "Vilicus peut maintenant joindre un serveur du réseau de la maison",
+  "alert.adults.private_destination_named.do":
+    "C’est l’administration qui l’a nommé. Si personne chez toi ne connaît ce serveur, demande pourquoi.",
+  "alert.adults.member_enrolled": "Quelqu’un est maintenant membre du foyer",
+  "alert.adults.member_enrolled.do":
+    "Si tu ne connais pas cette personne, ou si on ne t’a rien dit, demande tout de suite à la personne qui s’occupe du serveur. Cette version ne sait pas encore retirer un membre.",
+  "alert.adults.private_destination_removed": "Vilicus ne peut plus joindre un serveur du réseau de la maison",
+  "alert.adults.private_destination_removed.do":
+    "C’est l’administration qui l’a retiré. Si tes alertes passaient par ce serveur, plus aucune notification ne t’arrive, et tu ne les trouves plus qu’ici.",
+  "alert.adults.audit_sink_set": "La fin du journal d’audit est maintenant copiée sur un autre serveur",
+  "alert.adults.audit_sink_set.do":
+    "C’est l’administration qui l’a mis en place. Un serveur d’avant ne reçoit plus rien. Si tu ne connais pas ce serveur, demande à qui il est.",
+  "alert.adults.audit_sink_removed": "Le journal d’audit n’est plus copié sur un autre serveur",
+  "alert.adults.audit_sink_removed.do":
+    "C’est l’administration qui a retiré ce serveur. Quelqu’un qui a la main sur le serveur de Vilicus pourrait maintenant modifier le journal sans que ça se voie. Demande pourquoi.",
+  "alert.adults.audit_sink_unreached": "Le serveur qui garde la copie du journal d’audit ne prend plus rien",
+  "alert.adults.audit_sink_unreached.do":
+    "Tant que ça dure, un changement du journal ne se verrait pas de là-bas. Demande à la personne qui s’occupe du serveur de regarder si ce serveur fonctionne.",
+  "alert.adults.administrator_recovered": "L’administration de Vilicus a une nouvelle clé d’accès",
+  "alert.adults.administrator_recovered.do":
+    "Quelqu’un s’est servi du papier de secours de l’administration, et ce qu’elle avait avant ne marche plus. Ça n’ouvre rien de ce qui est à toi. Si personne chez toi ne l’a fait, quelqu’un a ce papier et la main sur le serveur\u202f: débranche le serveur du réseau avant de t’en resservir.",
+  "alert.adults.admin_code_replacing": "L’administration a demandé un nouveau papier de secours",
+  "alert.adults.admin_code_replacing.do":
+    "Celui qui existe est peut-être perdu, ou lu par quelqu’un d’autre. Il reste valable jusqu’à ce que le serveur ait fait le suivant. Si personne chez toi ne l’a demandé, quelqu’un d’autre a le navigateur et la clé d’accès de l’administration\u202f: préviens tout de suite la personne qui s’occupe du serveur.",
+  "alert.adults.administrator_unchecked": "Personne n’a vérifié à qui est la clé d’accès de l’administration",
+  "alert.adults.administrator_unchecked.do":
+    "Cette étape a été sautée sur le serveur\u202f: la clé est peut-être à quelqu’un d’autre. Demande à la personne qui s’occupe du serveur de faire vérifier\u202f: elle demande un autre papier de secours dans l’administration, puis lance «\u202fsudo vilicus bootstrap finish\u202f» sur le serveur.",
+  "alert.adults.wrong_passphrases_at_host": "Quelqu’un a échoué plusieurs fois de suite, sur le serveur, à agir au nom d’un membre",
+  "alert.adults.wrong_passphrases_at_host.do":
+    "Si ce n’était pas ce membre, quelqu’un qui contrôle le serveur essaie de deviner ce qui déverrouille ses données. Cherche qui c’est.",
+  "alert.adults.adult_added": "Un autre adulte a été ajouté au foyer",
+  "alert.adults.adult_added.do":
+    "Cette personne n’a encore aucune donnée du foyer. Chaque adulte peut la refuser, pendant un jour au moins\u202f: sous «\u202fAdultes ajoutés\u202f», ou sur le serveur avec «\u202fsudo vilicus member veto\u202f». Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait. Si ce n’est pas lui, quelqu’un peut agir à sa place sur le serveur\u202f: refuse la nouvelle personne, coupe le serveur du réseau et cherche qui.",
+  "alert.adults.addition_ended": "Finalement, quelqu’un n’a pas été ajouté au foyer",
+  "alert.adults.addition_ended.do":
+    "Le délai était passé, les données du membre qui faisait l’ajout ont été verrouillées, ou Vilicus s’est arrêté. Pour faire cet ajout quand même, il faut recommencer sur le serveur.",
+  "alert.adults.adult_admitted": "Un adulte ajouté est admis dans le foyer",
+  "alert.adults.adult_admitted.do":
+    "Personne ne l’a refusé à temps. Cet adulte a ce que le foyer partage dès qu’il déverrouille à nouveau. S’il ne doit pas l’avoir, fais-le suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "alert.adults.addition_taken_over": "Un adulte a repris un ajout à son compte",
+  "alert.adults.addition_taken_over.do":
+    "Depuis une suspension, aucun adulte ne répondait de cette personne. Le délai pour la refuser a recommencé\u202f: «\u202fAdultes ajoutés\u202f» dit jusqu’à quand.",
+  "alert.adults.adult_refused": "Une personne ajoutée au foyer a été refusée",
+  "alert.adults.adult_refused.do":
+    "Elle ne peut plus se connecter et n’a rien reçu de ce que le foyer partage. Ce qu’elle a enregistré est perdu. Pour l’ajouter quand même, il faut recommencer sur le serveur. Si personne ne t’en a parlé, demande à l’adulte nommé ici si c’était bien lui.",
+  "alert.adults.member_suspended": "Un membre est suspendu",
+  "alert.adults.member_suspended.do":
+    "Ses sessions sont terminées partout, et ce membre ne peut plus entrer avant la fin de la suspension, que cette version ne sait pas encore lever. Aucune de ses données n’est perdue. Une personne que ce membre a ajoutée attend qu’un autre adulte reprenne l’ajout à son compte, sous «\u202fAdultes ajoutés\u202f». Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait\u202f: quelqu’un d’autre l’a peut-être fait sur le serveur.",
+  "alert.adults.exposure_changing": "L’endroit d’où on peut joindre Vilicus va changer",
+  "alert.adults.exposure_changing.do":
+    "Une autre alerte dit ensuite d’où on peut le joindre. Si elle ne vient pas, ou si personne ne t’a parlé de ce changement, demande qui a accès au serveur.",
+  "alert.adults.exposure_changed": "L’endroit d’où on peut joindre Vilicus a changé",
+  "alert.adults.exposure_changed.do": "Si personne ne t’en a parlé, demande qui a accès au serveur.",
+  "alert.adults.exposure_unknown": "Vilicus ne sait pas d’où on peut le joindre",
+  "alert.adults.exposure_unknown.do":
+    "Quelqu’un a changé ce réglage sur le serveur. La page de connexion est peut-être visible depuis internet. «\u202fsudo vilicus status\u202f» sur le serveur regarde à nouveau. Si personne ne t’en a parlé, demande qui a accès au serveur.",
+  "alert.adults.device_paired": "Un navigateur a été associé à un membre sur le serveur",
+  "alert.adults.device_paired.do":
+    "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
+  "alert.adults.account_changed": "Un compte a été changé",
+  "alert.adults.account_changed.do":
+    "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place\u202f: regarde «\u202fTon compte\u202f» et retire la clé d’accès qui n’est pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
+  "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
+  "alert.adults.kill_switch_triggered.do":
+    "Ce que chacun avait déverrouillé a été verrouillé en même temps\u202f: déverrouille-le comme d’habitude. Ils restent arrêtés jusqu’à ce qu’un adulte les laisse agir à nouveau, depuis l’avis sur chaque page. Demande d’abord pourquoi ils ont été arrêtés.",
+  "alert.adults.kill_switch_lifted": "Un adulte a laissé les assistants et les plugins agir à nouveau",
+  "alert.adults.kill_switch_lifted.do":
+    "Il faut pour cela la clé d’accès de cet adulte. Si ce n’était pas lui, arrête tout encore une fois, et regarde avec lui qui peut utiliser ses appareils.",
+  "alert.administrator.migration_failed": "Un fichier n’a pas pu passer à la nouvelle version",
+  "alert.administrator.migration_failed.do":
+    "Le fichier est gardé tel quel, et cette partie de Vilicus ne tourne pas pour ces données. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.newer_than_code": "Un fichier est plus récent que cette version de Vilicus",
+  "alert.administrator.newer_than_code.do":
+    "Cette partie de Vilicus ne tourne pas pour ces données. Une version plus ancienne a-t-elle été installée\u202f? Remets la plus récente.",
+  "alert.administrator.dead_letter": "Une partie de Vilicus n’a pas réussi à traiter un événement",
+  "alert.administrator.dead_letter.do":
+    "Vilicus garde l’événement à part, et les suivants passent. Cette version ne sait pas encore le renvoyer. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.module_faulted": "Une partie de Vilicus a échoué et est arrêtée",
+  "alert.administrator.module_faulted.do":
+    "Ce qu’elle était en train de faire a été annulé, et elle ne fait plus rien pour ces données. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.event_expired": "Un événement a attendu trop longtemps",
+  "alert.administrator.event_expired.do":
+    "La partie de Vilicus qui devait le recevoir n’était pas là à temps. L’événement est gardé à part, et cette version ne sait pas encore le renvoyer. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.no_space_to_migrate": "Le disque du serveur est trop plein",
+  "alert.administrator.no_space_to_migrate.do":
+    "Un fichier n’a pas pu passer à la nouvelle version, et il est gardé tel quel. Libère de la place sur le disque\u202f: Vilicus réessaie au prochain déverrouillage.",
+  "alert.administrator.file_not_served": "Un fichier n’a pas pu être ouvert",
+  "alert.administrator.file_not_served.do":
+    "Rien de ce qu’il contient n’est montré avant le prochain déverrouillage, où Vilicus réessaie. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.malformed_outbox_row": "Un événement dans un fichier n’a pas pu être lu",
+  "alert.administrator.malformed_outbox_row.do":
+    "Vilicus l’a laissé de côté, et les suivants passent. Le fichier est peut-être abîmé. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.link_refused": "Un lien entre deux parties de Vilicus a été refusé",
+  "alert.administrator.link_refused.do":
+    "Il ne menait à rien qui existe, et n’a pas été gardé. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.consumer_stuck": "Une partie de Vilicus ne se termine pas",
+  "alert.administrator.consumer_stuck.do":
+    "Elle ne sert plus ces données avant un redémarrage de Vilicus\u202f: «\u202fsudo systemctl restart vilicus.target\u202f».",
+  "alert.administrator.clocks_moved": "L’horloge du serveur a bougé",
+  "alert.administrator.clocks_moved.do":
+    "Aucun délai n’était en cours, donc rien n’est arrêté. Vérifie que le serveur règle son horloge tout seul.",
+  "alert.administrator.core_db_opened_late":
+    "Vilicus n’a pu ouvrir son propre fichier qu’un moment après son démarrage",
+  "alert.administrator.core_db_opened_late.do":
+    "Jusque-là, aucun délai n’a avancé et aucune alerte n’est partie. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.intruder_refused": "Un programme a essayé de parler à Vilicus à la place d’un autre",
+  "alert.administrator.intruder_refused.do":
+    "Vilicus l’a refusé. Aucun programme du serveur ne devrait faire ça. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.socket_stuck": "Un programme du serveur empêche Vilicus de répondre aux autres",
+  "alert.administrator.socket_stuck.do":
+    "Arrête ce programme. Si ça ne suffit pas, redémarre Vilicus\u202f: «\u202fsudo systemctl restart vilicus.target\u202f». Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.egress_proxy_away": "Vilicus ne peut pas joindre le réseau",
+  "alert.administrator.egress_proxy_away.do":
+    "Tant que ça dure, il n’envoie pas de notification, entre autres. Son journal dit pourquoi\u202f: «\u202fsudo journalctl -u vilicus-egress\u202f».",
+  "alert.administrator.audit_writer_away": "Le journal d’audit ne prend plus d’entrée",
+  "alert.administrator.audit_writer_away.do":
+    "Tant que ça dure, Vilicus refuse ce qui ne peut pas être annulé, et garde les entrées du reste de côté. Son journal dit pourquoi\u202f: «\u202fsudo journalctl -u vilicus-audit\u202f».",
+  "alert.administrator.audit_spool_full": "Il n’y a presque plus de place pour les entrées du journal d’audit",
+  "alert.administrator.audit_spool_full.do":
+    "Le journal n’en prend plus, et celles qui attendent remplissent la place. Vilicus refuse de plus en plus de choses tant que ce n’est pas réglé. Son journal dit pourquoi\u202f: «\u202fsudo journalctl -u vilicus-audit\u202f».",
+  "alert.administrator.audit_spool_altered": "Quelqu’un a modifié une entrée qui attendait le journal d’audit",
+  "alert.administrator.audit_spool_altered.do":
+    "Elle manque maintenant dans le journal. Seul quelqu’un qui a la main sur le serveur peut faire ça. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.audit_entry_lost": "Il manque peut-être une entrée dans le journal d’audit",
+  "alert.administrator.audit_entry_lost.do":
+    "Quelque chose a été fait ou refusé, et le journal ne l’a peut-être pas. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.audit_entry_refused": "Une entrée ne sera pas dans le journal d’audit",
+  "alert.administrator.audit_entry_refused.do":
+    "Le journal en a une autre à sa place, ou elle n’est plus lisible. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.audit_log_replaced": "Un autre journal d’audit a pris la place du dernier",
+  "alert.administrator.audit_log_replaced.do":
+    "Si tu as commencé un nouveau journal, c’est normal. Sinon, cherche l’ancien dans tes sauvegardes. L’alerte revient chaque jour tant que tu n’as pas lancé «\u202fsudo vilicus audit acknowledge\u202f» sur le serveur. La marquer comme vue ne le fait pas.",
+  "alert.administrator.audit_end_lost": "Le journal d’audit a perdu ses dernières entrées",
+  "alert.administrator.audit_end_lost.do":
+    "Sa fin a été coupée, une ancienne copie a été remise, ou le fichier est abîmé. Si tu ne l’as pas voulu, garde une copie du journal, et cherche le dernier entier dans tes sauvegardes. L’alerte revient chaque jour tant que tu n’as pas lancé «\u202fsudo vilicus audit acknowledge\u202f» sur le serveur. La marquer comme vue ne le fait pas.",
+  "alert.administrator.audit_end_unchecked": "Vilicus ne sait pas si le journal d’audit a encore sa fin",
+  "alert.administrator.audit_end_unchecked.do":
+    "Si elle a été coupée, ça ne se voit pas pour l’instant. Sur le serveur, lance «\u202fsudo vilicus audit verify\u202f».",
+  "alert.administrator.audit_chain_broken": "Le journal d’audit a été modifié ou abîmé",
+  "alert.administrator.audit_chain_broken.do":
+    "Garde une copie du journal tel qu’il est, et cherche ce qui l’a changé. Sur le serveur, «\u202fsudo vilicus status\u202f» dit à quel endroit, et «\u202fsudo vilicus audit verify\u202f» le vérifie de nouveau. Les adultes ont aussi cette alerte.",
+  "alert.administrator.audit_chain_unchecked": "Le journal d’audit n’a pas été vérifié depuis deux semaines",
+  "alert.administrator.audit_chain_unchecked.do":
+    "Chaque vérification échoue, donc un changement ne se verrait pas. Sur le serveur, lance «\u202fsudo vilicus audit verify\u202f».",
+  "alert.administrator.member_enrolled": "Le foyer a son premier membre",
+  "alert.administrator.member_enrolled.do":
+    "Si ce n’est ni toi ni quelqu’un que tu as laissé faire, quelqu’un d’autre a l’administration ou la main sur le serveur, et rien dans ce foyer n’est à toi seulement. Arrête Vilicus avec «\u202fsudo systemctl stop vilicus.target\u202f», et cherche qui c’est avant de tout refaire.",
+  "alert.administrator.household_unknown": "Les fichiers de Vilicus ne vont pas ensemble",
+  "alert.administrator.household_unknown.do":
+    "L’un est plus ancien que les autres, ou ils viennent de deux installations. Aucun membre ne peut se connecter. Rien n’est perdu\u202f: remets ensemble tous les fichiers d’une même sauvegarde, puis lance «\u202fsudo systemctl restart vilicus.target\u202f».",
+  "alert.administrator.gateway_socket_missing": "Vilicus n’a pu répondre à personne sur le réseau",
+  "alert.administrator.gateway_socket_missing.do":
+    "Si ça recommence, lance «\u202fsudo systemctl restart vilicus.target\u202f» sur le serveur. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
+  "alert.administrator.certificate_expiring": "Le certificat de Vilicus arrive à sa fin",
+  "alert.administrator.certificate_expiring.do":
+    "Après ce jour, les navigateurs refuseront d’ouvrir Vilicus. Mets-en un renouvelé à sa place sur le serveur.",
+  "alert.administrator.notifications_held": "Il y a eu trop de notifications en une heure",
+  "alert.administrator.notifications_held.do":
+    "Vilicus en a retenu. La prochaine parlera de tout ce qui attend, et aucune alerte n’est perdue\u202f: chacune est sur cette page, dans le compte concerné.",
+  "alert.administrator.administrator_unchecked":
+    "Personne n’a vérifié que la clé d’accès de l’administration est la tienne",
+  "alert.administrator.administrator_unchecked.do":
+    "Cette étape a été sautée sur le serveur\u202f: la clé est peut-être à quelqu’un d’autre. Demande un autre papier de secours depuis l’accueil, puis lance «\u202fsudo vilicus bootstrap finish\u202f» sur le serveur, avec une fenêtre privée ouverte.",
+  "alert.administrator.account_changed": "Ton compte a été changé",
+  "alert.administrator.account_changed.do":
+    "Si c’était toi, il n’y a rien à faire. Sinon, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place. Regarde «\u202fTon compte\u202f», retire la clé d’accès qui n’est pas à toi, et préviens tout de suite la personne qui s’occupe du serveur.",
+  "alert.administrator.alerts_dropped": "Il y avait trop d’alertes pour toutes les garder",
+  "alert.administrator.alerts_dropped.do":
+    "Certaines, qui ne concernaient pas la sécurité, ont disparu et ne sont pas montrées ici. Le journal du serveur en dit plus\u202f: «\u202fsudo journalctl -u vilicus-core\u202f».",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
@@ -1053,6 +1578,10 @@ export const fr = {
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.member_addition.over":
+    "Cette personne n’attend plus\u202f: quelqu’un l’a refusée, ou a repris son ajout à son compte.",
+  "error.member_addition.admitted":
+    "Cette personne a été admise entre-temps et a ce que le foyer partage. Si elle ne doit pas l’avoir, fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
   "error.kill_switch.not_kept": "Tout est arrêté, mais le serveur n’a pas pu l’enregistrer\u202f: cela tient jusqu’au prochain redémarrage de Vilicus, et personne n’a été prévenu. Essaie encore une fois.",
   "error.kill_switch.changed": "Cela a changé entre-temps. Regarde à nouveau.",
   "error.kill_switch.not_theirs": "Seul un adulte peut laisser les assistants agir à nouveau. Demande à l’un d’eux.",
@@ -1063,6 +1592,16 @@ export const fr = {
   "error.audit_sink.url":
     "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
+  "error.passphrase.unchanged": "C’est la phrase secrète que tu as déjà. Choisis-en une autre.",
+  "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
+  "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
+  "error.passkey.confirms_itself":
+    "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre\u202f: c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.not_admitted":
+    "Tu ne peux changer ta phrase secrète que quand tu as ce que le foyer partage. «\u202fAdultes ajoutés\u202f» dit où ça en est. Rien n’a changé.",
+  "error.passphrase.no_room":
+    "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
+  "error.account.being_checked": "Ta clé d’accès, ou ce navigateur, doit encore être vérifiée sur le serveur. Termine d’abord cela là-bas, puis reviens.",
   "error.audit_log.unread": "Vilicus n’a pas pu lire son journal d’audit à l’instant. Cela ne veut pas dire qu’il est vide. Réessaie dans un moment.",
   "error.audit_log.in_flight": "Le journal d’audit est déjà en train d’être lu pour toi, dans un autre onglet ou navigateur. Réessaie dans un instant.",
   "error.audit_log.locked": "Tes données sont verrouillées, et ce que le journal d’audit dit de toi aussi. Déverrouille-les sur la page d’accueil.",

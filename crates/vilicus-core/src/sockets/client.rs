@@ -457,13 +457,13 @@ pub fn explain(code: &ErrorCode) -> &'static str {
             "an adult is being added already. Nobody else is added before that is over. Nothing was changed."
         }
         "admin.no_addition" => {
-            "no adult is being added now, and none waits to be checked. Nothing was changed."
+            "no adult is being added now, and none waits to be checked or admitted. Nothing was changed."
         }
         "admin.not_a_member" => {
-            "whoever was to add the new adult is no member of this household. Nothing was changed."
+            "whoever was to add or refuse the new adult is no adult of this household. Nothing was changed."
         }
         "admin.not_admitted" => {
-            "whoever was to add the new adult was added themselves, and has no data of the household yet. Another adult \
+            "whoever was to do this was added themselves, and has no data of the household yet. Another adult \
              has to do it. Nothing was changed."
         }
         "admin.name_taken" => {

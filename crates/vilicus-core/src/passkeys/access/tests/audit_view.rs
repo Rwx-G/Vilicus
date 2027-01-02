@@ -625,6 +625,7 @@ fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
         "member.unlock_from_host",
         "member.extend_unlock_from_host",
         "member.authorize_addition",
+        "member.authorize_refusal",
         "member.open_pairing",
         "member.add_device_from_host",
     ];
@@ -635,15 +636,28 @@ fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
             ..entry(action, Some(ella()))
         });
     }
-    log.plant("member.unlock", Some(ella()));
+    // What only a session of theirs does (Story 9.9).
+    let here = [
+        "member.unlock",
+        "member.add_passkey",
+        "member.remove_passkey",
+        "member.change_passphrase",
+        "member.change_destination",
+        "member.destination",
+    ];
+    for action in here {
+        log.plant(action, Some(ella()));
+    }
     let view = log.read(None).expect("read");
     for action in at_host {
         let told = view.entries.iter().filter(|one| one.name == action);
         let whose: Vec<_> = told.map(|one| &one.whose).collect();
         assert_eq!(whose, [&AuditedFor::AtHost; 2], "{action}");
     }
-    let here = view.entries.iter().find(|one| one.name == "member.unlock");
-    assert_eq!(here.expect("there").whose, AuditedFor::Own);
+    for action in here {
+        let one = view.entries.iter().find(|one| one.name == action);
+        assert_eq!(one.expect("there").whose, AuditedFor::Own, "{action}");
+    }
 }
 
 /// Story 10.9: every member reads that the kill switch was triggered and that it was lifted, and not by whom, nor anything
@@ -689,7 +703,7 @@ fn everybody_reads_that_everything_was_stopped() {
 #[test]
 fn what_the_core_locked_is_told_as_its_own_doing() {
     let log = Log::new("audit-view-itself");
-    for action in ["member.unlock_ended", "member.lock"] {
+    for action in ["member.unlock_ended", "member.admitted", "member.lock"] {
         log.plant(action, Some(ella()));
     }
     let view = log.read(None).expect("read");
@@ -698,6 +712,7 @@ fn what_the_core_locked_is_told_as_its_own_doing() {
         &told.expect("there").whose
     };
     assert_eq!(whose("member.unlock_ended"), &AuditedFor::Itself);
+    assert_eq!(whose("member.admitted"), &AuditedFor::Itself);
     assert_eq!(whose("member.lock"), &AuditedFor::Own);
 }
 

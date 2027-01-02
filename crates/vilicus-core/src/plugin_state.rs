@@ -17,6 +17,11 @@
 //! moment a file is opened, on the thread that opens it: a request that waited while its owner was locked is refused.
 //! No file stays open between two requests. One that runs as its owner is locked ends, as the writes of a module do.
 //!
+//! # Another key
+//!
+//! A member who gets another DEK has each store copied and re-keyed with their module files, and by the same steps
+//! ([`RekeyedStores`]; D111, D207): a crash leaves every one under the key that `wrappers.db` has.
+//!
 //! # While the kill switch holds
 //!
 //! Nothing is read or stored (Story 10.9), also for a request that waited as it was triggered. The plugin is cut off and
@@ -28,17 +33,18 @@
 //! it back was given those too. Without that, a plugin could read raw mail in one task, store it, and have it back in
 //! the next one as content from nowhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use vilicus_crypto::{PluginStateKey, PluginStateRoot};
+use tokio::sync::OwnedMutexGuard;
+use vilicus_crypto::{MemberDek, PartitionRoot, PluginStateKey, PluginStateRoot};
 use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_storage::{
-    FileKeying, FrozenMigration, Handle, KeyEpoch, Migration, MigrationTrack, ModuleFile, SqlValue,
-    Write,
+    CopiedFile, FileKeying, FrozenMigration, Handle, KeyEpoch, Migration, MigrationTrack,
+    ModuleFile, RekeyedCopies, SqlValue, Write,
 };
 use vilicus_types::{
     ClientFacingError, DataType, EffectiveTaint, ErrorCode, Id, MessageKey, ModuleName,
@@ -102,7 +108,7 @@ pub enum StateRefused {
     /// The store would hold too many values, or too many bytes.
     Full,
     /// The plugin is of the household, and its process called a tool for the own partition of a member: what it stores
-    /// could be theirs, and would be readable while they are locked.
+    /// could be theirs, and would be readable while they are locked. What it deletes could tell of it as well.
     Personal,
     /// The plugin was removed.
     Removed,
@@ -187,27 +193,57 @@ struct OfPlugin {
     is_removed: Arc<tokio::sync::Mutex<bool>>,
 }
 
+/// What the Core holds of each plugin that asked for its state, or was removed. Each clone is the same.
+#[derive(Clone, Default)]
+pub(crate) struct KnownPlugins(Arc<Mutex<HashMap<OwnedPlugin, Arc<OfPlugin>>>>);
+
+/// Keeps every job from the files of some plugins, a removal too, until it is dropped.
+#[derive(Default)]
+pub(crate) struct HeldStores {
+    _jobs: Vec<OwnedMutexGuard<bool>>,
+}
+
+impl KnownPlugins {
+    fn of(&self, plugin: OwnedPlugin) -> Arc<OfPlugin> {
+        let mut plugins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(plugins.entry(plugin).or_default())
+    }
+
+    /// Those of `member`.
+    pub(crate) fn of_member(&self, member: Id) -> Vec<Id> {
+        let plugins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = plugins.keys().filter(|one| one.owner == Some(member));
+        own.map(|one| one.id).collect()
+    }
+
+    /// Waits for the jobs at the files of `plugins` of `member`, whichever window of theirs each began in, and holds off
+    /// any other.
+    pub(crate) async fn hold(&self, member: Id, plugins: HashSet<Id>) -> HeldStores {
+        let mut jobs = Vec::new();
+        for id in plugins {
+            let owner = Some(member);
+            let files = Arc::clone(&self.of(OwnedPlugin { id, owner }).is_removed);
+            jobs.push(files.lock_owned().await);
+        }
+        HeldStores { _jobs: jobs }
+    }
+}
+
 /// The state stores of the plugins of this Core. Each clone is the same.
 #[derive(Clone)]
 pub(crate) struct PluginStates {
     household: Household,
     tokens: Tokens,
-    plugins: Arc<Mutex<HashMap<OwnedPlugin, Arc<OfPlugin>>>>,
 }
 
 impl PluginStates {
     /// Those whose owners are of `household`, for as long as nothing stops what has `tokens`.
     pub(crate) fn new(household: Household, tokens: Tokens) -> Self {
-        Self {
-            household,
-            tokens,
-            plugins: Arc::default(),
-        }
+        Self { household, tokens }
     }
 
     fn of(&self, plugin: OwnedPlugin) -> Arc<OfPlugin> {
-        let mut plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(plugins.entry(plugin).or_default())
+        self.household.plugins().of(plugin)
     }
 
     /// Does what `plugin` asks for, which was given `consumed` until now, and returns what it was given by it: nothing,
@@ -257,8 +293,9 @@ impl PluginStates {
         })
     }
 
-    /// Removes the store of `plugin`, whose owner may be locked, and refuses its requests from now on. To be done again
-    /// when it fails: what is left opens with the key of its owner still.
+    /// Removes the store of `plugin`, whose owner may be locked, with any copy of it, and refuses its requests from now
+    /// on. It waits while the owner gets other keys. To be done again when it fails: what is left opens with the key of its
+    /// owner still.
     pub(crate) async fn remove(&self, plugin: OwnedPlugin) -> io::Result<()> {
         let gone = || io::Error::other("the Core is stopping");
         let execution = self.household.execution().ok_or_else(gone)?;
@@ -309,6 +346,120 @@ fn make_directory(directory: &Path) -> io::Result<()> {
         sync_directory(parent)?;
     }
     Ok(())
+}
+
+/// The copies of the stores of the plugins of one member under their next key, each beside its store
+/// ([`RekeyedCopies`]). Whoever makes them or puts them in place holds the stores ([`KnownPlugins::hold`]): a request of an
+/// earlier window could write a store after its copy was made, and a removal would be undone by the exchange.
+pub(crate) struct RekeyedStores(Vec<(Id, RekeyedCopies)>);
+
+/// The stores that have their copy, by the plugin.
+pub(crate) type CopiedStores = Vec<(Id, Vec<CopiedFile>)>;
+
+impl RekeyedStores {
+    /// Those of every plugin of `member` that has a directory in `data`, running or not.
+    pub(crate) fn of(data: &Path, member: Id) -> vilicus_storage::Result<Self> {
+        let directories = match std::fs::read_dir(data.join(DIRECTORY)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self(Vec::new())),
+            directories => directories?,
+        };
+        let mut stores = Vec::new();
+        for entry in directories {
+            let name = entry?.file_name();
+            let id = name.to_str().and_then(|name| name.split_once('.'));
+            let Some(Ok(id)) = id.map(|(id, _)| Id::parse(id)) else {
+                continue;
+            };
+            let plugin = OwnedPlugin {
+                id,
+                owner: Some(member),
+            };
+            let directory = directory_of(data, plugin);
+            if directory.file_name() == Some(name.as_os_str()) {
+                stores.push((id, RekeyedCopies::of(&directory, member)));
+            }
+        }
+        stores.sort_by_key(|(id, _)| id.to_bytes());
+        Ok(Self(stores))
+    }
+
+    /// The plugins these are of.
+    pub(crate) fn plugins(&self) -> HashSet<Id> {
+        self.0.iter().map(|(plugin, _)| *plugin).collect()
+    }
+
+    /// The same, of those alone that have copies waiting.
+    pub(crate) fn with_copies_left(&self) -> vilicus_storage::Result<HashSet<Id>> {
+        let mut plugins = HashSet::new();
+        for (plugin, copies) in &self.0 {
+            if copies.is_begun()? {
+                plugins.insert(*plugin);
+            }
+        }
+        Ok(plugins)
+    }
+
+    /// How many bytes the copies may need while they are made.
+    pub(crate) fn room(&self) -> vilicus_storage::Result<u64> {
+        let rooms = self.0.iter().map(|(_, copies)| copies.room());
+        rooms.sum()
+    }
+
+    /// Copies every store, which `from` opens, under the key that `to` gives it. What an unlock could not put in place
+    /// goes there first, and where it cannot, nothing is copied: it may be all there is of a store under a key somebody has.
+    pub(crate) fn copy(&self, from: &MemberDek, to: &MemberDek) -> Result<CopiedStores, KeyError> {
+        for (_, copies) in &self.0 {
+            copies.settle(from.version())?;
+        }
+        let (from, to) = (from.plugin_state_root()?, to.plugin_state_root()?);
+        let mut copied = Vec::new();
+        for (plugin, copies) in &self.0 {
+            copies.begin()?;
+            let mut files = Vec::new();
+            for file in copies.files()? {
+                let epoch = vilicus_storage::read_epoch(&file)?;
+                let old = StateKeying(from.store_key(*plugin, epoch.generation)?);
+                if old.epoch() != epoch {
+                    return Err(KeyError::OtherEpoch {
+                        key: old.epoch(),
+                        file: epoch,
+                    });
+                }
+                let new = StateKeying(to.store_key(*plugin, FIRST_GENERATION)?);
+                files.push(copies.add(&file, &old, &new, new.epoch())?);
+            }
+            copied.push((*plugin, files));
+        }
+        Ok(copied)
+    }
+
+    /// Whether `copied` is every store, each as it was when it was copied, with its copy there.
+    pub(crate) fn are_whole(&self, copied: &CopiedStores) -> vilicus_storage::Result<bool> {
+        let plugins = self.0.iter().map(|(plugin, _)| plugin);
+        if !plugins.eq(copied.iter().map(|(plugin, _)| plugin)) {
+            return Ok(false);
+        }
+        for ((_, copies), (_, files)) in self.0.iter().zip(copied) {
+            if !copies.are_whole(files)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Puts the copies of `version` in place and removes any other. Gives how many took their place. One that fails keeps
+    /// its own plugin from its state and nobody from an unlock, and the next unlock does it.
+    pub(crate) fn settle(&self, version: u32) -> usize {
+        let settled = self.0.iter().map(|(plugin, copies)| {
+            copies.settle(version).unwrap_or_else(|error| {
+                log::line(format_args!(
+                    "the state of plugin {plugin} under a new key: {error}"
+                ));
+                0
+            })
+        });
+        settled.sum()
+    }
 }
 
 /// The key of a store, lent to the storage layer for the call that keys a connection.

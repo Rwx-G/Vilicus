@@ -63,11 +63,14 @@ impl Admitted {
 /// alone, so whoever sits there may ask for it, as for the end of the session. The kill switch does too.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        // The page looks at the clock and at the kill switch by itself, on every page.
+        // The page looks at the clock, at the kill switch, at how many alerts there are and at who waits by itself, on every
+        // page.
         SessionRequest::State
         | SessionRequest::Changes
         | SessionRequest::Clock
-        | SessionRequest::KillSwitch => (Need::Proof, false),
+        | SessionRequest::KillSwitch
+        | SessionRequest::UnseenAlerts
+        | SessionRequest::PendingAdditions => (Need::Proof, false),
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
@@ -89,17 +92,28 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::TestMemberDestination(_)
         | SessionRequest::FinishEnrollment(_)
         | SessionRequest::Unlock(_)
+        | SessionRequest::Profile
+        | SessionRequest::SetLanguage(_)
+        | SessionRequest::BeginPasskey
+        | SessionRequest::AddPasskey(_)
+        | SessionRequest::RemovePasskey(_)
+        | SessionRequest::ChangePassphrase(_)
+        | SessionRequest::ConfirmNewRecoverySecret(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
         | SessionRequest::Members
         | SessionRequest::NameDestination(_)
         | SessionRequest::RemoveDestination(_)
+        | SessionRequest::RefuseAddition(_)
+        | SessionRequest::TakeOverAddition(_)
         | SessionRequest::AuditSink
         | SessionRequest::SetAuditSink(_)
         | SessionRequest::RemoveAuditSink(_)
         | SessionRequest::AuditLog(_)
         | SessionRequest::AcknowledgeClock(_)
+        | SessionRequest::Alerts
+        | SessionRequest::MarkAlertsSeen(_)
         | SessionRequest::Resume(_) => (Need::Proof, true),
     }
 }
@@ -129,6 +143,9 @@ impl Of {
             SessionRequest::Changes
             | SessionRequest::Clock
             | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::Alerts
+            | SessionRequest::UnseenAlerts
+            | SessionRequest::MarkAlertsSeen(_)
             | SessionRequest::KillSwitch
             | SessionRequest::TriggerKillSwitch(_)
             | SessionRequest::Resume(_)
@@ -146,11 +163,21 @@ impl Of {
             | SessionRequest::OpenEnrollment(_)
             | SessionRequest::Unlock(_)
             | SessionRequest::Lock(_)
+            | SessionRequest::Profile
+            | SessionRequest::SetLanguage(_)
+            | SessionRequest::BeginPasskey
+            | SessionRequest::AddPasskey(_)
+            | SessionRequest::RemovePasskey(_)
+            | SessionRequest::ChangePassphrase(_)
+            | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::ExternalContent(_)
             | SessionRequest::PrivateDestinations
             | SessionRequest::Members
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
+            | SessionRequest::PendingAdditions
+            | SessionRequest::RefuseAddition(_)
+            | SessionRequest::TakeOverAddition(_)
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
             | SessionRequest::RemoveAuditSink(_)
@@ -373,6 +400,12 @@ impl Access {
         made.await
             .map(drop)
             .map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Something that `alert` tells of happened.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn raise_for_tests(&self, alert: impl Into<Alert>) {
+        self.0.alerts.raise(alert);
     }
 
     /// The clock of the server moves by `millis`, while the change `change` that the adult `by` asked for waits.

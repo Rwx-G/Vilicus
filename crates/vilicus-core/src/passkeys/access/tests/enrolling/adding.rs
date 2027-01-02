@@ -2,7 +2,9 @@
 
 use vilicus_crypto::admit_derivation;
 use vilicus_proto::admin::{AdminToken, Adult, HostEnrollment, MemberToSuspend};
-use vilicus_proto::client::{LockScope, NamedMember, UnlockRequest};
+use vilicus_proto::client::{
+    LockScope, NamedMember, PasskeyToRemove, PassphraseChange, RetypedGroups, UnlockRequest,
+};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_storage::{AdditionRow, HouseholdAccess};
 use vilicus_types::{ARGON2ID_CONCURRENCY_LIMIT, ONE_TIME_TOKEN_LIFETIME, PASSPHRASE_BACKOFF_MAX};
@@ -17,6 +19,8 @@ use crate::passkeys::access::tests::streams;
 use crate::passkeys::access::unchecked::{UNCHECKED_SESSION, Unchecked};
 use crate::sockets::admin::AdminRefused;
 use crate::unlock::FirstFactor;
+
+mod admitting;
 
 const WRONG: &str = "quartz umbrella ninety candle";
 
@@ -281,7 +285,9 @@ impl Home {
         };
         assert_eq!((addition.member, addition.added_by), (member, by));
         assert!(addition.enrolled.is_some() && !addition.is_checked);
-        assert_eq!(addition.waits_since, addition.enrolled);
+        let [waits, enrolled] =
+            [addition.waits_since, addition.enrolled].map(|at| at.map(|at| at.wall));
+        assert_eq!(waits, enrolled);
         let access = self.access_of(member);
         assert!(matches!(
             access,
@@ -658,6 +664,67 @@ fn a_lock_ends_the_addition() {
         home.unlock(&session, PASSPHRASE).expect("unlocked");
         home.has_nothing_of(noah.member, false);
     }
+}
+
+/// Story 9.9: `wrappers.db` is sealed under a key that comes of the one of the household, so whoever waits for that
+/// changes neither their passphrase nor their keys. They are told so before a try is spent, and nothing is stored.
+#[test]
+fn an_adult_who_waits_changes_no_keys() {
+    let _alone = alone();
+    let home = Home::new("adding-changes");
+    let core = home.core();
+    let noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    let by = core.admitted(&noah.session).expect("let in");
+    let counter = home.wizard.counter();
+    for with_keys in [false, true].into_iter().cycle().take(6) {
+        let asked = PassphraseChange {
+            current: WRONG.to_owned(),
+            chosen: "walnut harbor eleven feather".to_owned(),
+            with_keys,
+        };
+        let refused = core.wait(core.access.begin_to_change_passphrase(&by, asked));
+        assert_eq!(refused.map(drop), Err(ApiError::NotAdmitted));
+    }
+    let typed = RetypedGroups { groups: Vec::new() };
+    let refused = core.wait(core.access.keep_new_recovery_secret(&by, &typed));
+    assert_eq!(refused.map(drop), Err(ApiError::NotAdmitted));
+    assert_eq!(home.wizard.counter(), counter);
+    let intents = home.wizard.read(|tables| tables.passphrase_intents());
+    assert_eq!(intents.len(), 0);
+    // No try was spent, and no wait is due.
+    home.lock(&noah.session);
+    home.unlock(&noah.session, THEIRS).expect("unlocked");
+}
+
+/// D207, point 9: root checks the passkey that is there, so it stays as it is until they did. Ella, whom nobody checks,
+/// is not held up by it.
+#[test]
+fn an_adult_whom_nobody_checked_keeps_their_passkey() {
+    let _alone = alone();
+    let home = Home::new("adding-passkeys");
+    let core = home.core();
+    let noah = home.nearly(3);
+    home.ends(&noah).expect("enrolled");
+    let by = core.admitted(&noah.session).expect("let in");
+    let begun = || core.wait(core.access.begin_passkey(&by)).map(drop);
+    let being_checked = Err(ApiError::AccountBeingChecked);
+    assert_eq!(begun(), being_checked);
+    let removed = core.asks_to_remove(&noah.session, &noah.soft);
+    assert_eq!(removed.map(drop), being_checked);
+    let asked = PasskeyToRemove {
+        credential: ByteString(noah.soft.credential_id.clone()),
+    };
+    let removed = core.access.remove_passkey(by.handle, noah.member, asked);
+    assert_eq!(core.wait(removed), being_checked);
+    let of_ella = core.admitted(&home.ella.session).expect("let in");
+    core.wait(core.access.begin_passkey(&of_ella))
+        .expect("begun");
+
+    home.checks(noah.member).expect("checked");
+    assert_eq!(begun(), Ok(()));
+    let removed = core.asks_to_remove(&noah.session, &noah.soft);
+    assert_eq!(removed.map(drop), Err(ApiError::PasskeyLast));
 }
 
 /// An unlock read `wrappers.db` while somebody was being added, and goes on once they have enrolled: they are held no more,

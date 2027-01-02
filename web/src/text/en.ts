@@ -124,6 +124,8 @@ export const en = {
     "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
   "alerts.nothing.back": "Go back and send another",
   "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.changed_in_doubt":
+    "Vilicus did not answer. Go back to your account: it says since when alerts go where they go.",
   "alerts.back": "Go back",
   "alerts.confirm":
     "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
@@ -164,7 +166,7 @@ export const en = {
   "setup.finished.explanation":
     "The administrator, the alerts and the backup secret are ready. Next comes the first member of the household.",
   "setup.second_passkey":
-    "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
+    "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. You can add it under “Your account”.",
   "recovery.title": "Come back as the administrator",
   "recovery.explanation":
     "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
@@ -336,9 +338,110 @@ export const en = {
   "passkey.of_member": "The passkey you chose is yours as a member. The one for the administration begins with “Administration”. Try again with that one.",
   "sign_in.two": "You have two passkeys here. The one that begins with “Member” and your name is yours in the household. The one that begins with “Administration” only administers Vilicus.",
   "action.administer": "Administer Vilicus",
+  "notice.one_passkey": "You have only one passkey",
+  "notice.one_passkey.why":
+    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more, and this version of Vilicus cannot let you in again yet. With a second one on another device you go on.",
+  "notice.one_passkey.why.administrator":
+    "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more without the server and the code on your paper. With a second one on another device you go on.",
+  "notice.one_passkey.go": "Add a second passkey",
+  "notice.no_destination": "Alerts do not reach you",
+  "notice.no_destination.why":
+    "For more than a day, Vilicus has had no place where it can alert you when no page is open. If somebody else used your account, you would not learn of it.",
+  "notice.no_destination.go": "Choose where Vilicus alerts you",
+  "profile.title": "Your account",
+  "profile.trying": "One moment.",
+  "profile.back": "Back to your account",
+  "profile.passkeys": "Your passkeys",
+  "profile.passkey.since": "Passkey added on {when:instant}",
+  "profile.passkey.synced": "The service that keeps it for you may copy it to your other devices.",
+  "profile.passkey.bound": "It stays on the device or the security key it was made on.",
+  "profile.passkey.used": "Last used to sign in on {when:instant}",
+  "profile.passkey.unused": "Not used to sign in yet",
+  "profile.passkey.remove": "Remove this passkey",
+  "profile.add": "Add a passkey",
+  "profile.add.how":
+    "Your browser asks where the new one is to be kept: choose another device or a security key. Then you confirm it with a passkey that you have already.",
+  "profile.add.held": "The device you chose has a passkey of yours already. Choose another one.",
+  "profile.add.confirm": "If you confirm, whoever has the new passkey signs in as you.",
+  "profile.add.confirm.with":
+    "Use a passkey that you had before, not the new one. If you do not confirm, the new one opens nothing, and you can delete it from your device.",
+  "profile.add.done": "You can sign in with the new passkey now.",
+  "profile.add.not_done": "The new passkey opens nothing: delete it from the device it is on.",
+  "profile.add.in_doubt":
+    "Go back to your account: if the new passkey is in the list, it is good. If not, it opens nothing: delete it from the device it is on.",
+  "profile.remove.confirm": "If you confirm, this passkey no longer signs you in:",
+  "profile.remove.confirm.sessions":
+    "You are then signed out everywhere else. What is unlocked stays unlocked until its time is over.",
+  "profile.remove.confirm.with":
+    "Confirm with a passkey that you keep, not with this one: it shows that you still have it.",
+  "profile.remove.done": "It opens nothing any more: delete it from your device too.",
+  "profile.remove.not_done": "This passkey is still good. Do not delete it from your device.",
+  "profile.remove.in_doubt":
+    "Do not delete it from your device yet. Go back to your account: as long as it is in the list, it is good.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number} browser is paired with your account.",
+      other: "{devices:number} browsers are paired with your account.",
+    },
+  },
+  "profile.passphrase": "It unlocks your data. If somebody may know it, change it now.",
+  "profile.passphrase.locked": "To change it, unlock your data first, on the home page.",
+  "profile.passphrase.not_admitted":
+    "You cannot change it yet. It will be possible once you have what the household shares: “Adults who were added” says how far that is.",
+  "profile.passphrase.not_admitted.meanwhile":
+    "If you fear that somebody knows it, have another adult suspend your account on the server. Then nobody can sign in as you, and neither can you. Your data stays. This version of Vilicus cannot end a suspension yet.",
+  "profile.destination": "Your alerts",
+  "profile.destination.none": "There is no place where Vilicus can alert you.",
+  "profile.destination.server": "Vilicus alerts you through this server:",
+  "profile.destination.failing": "The last alert did not arrive there.",
+  "profile.destination.since": "Since {when:instant}",
+  "profile.destination.changed":
+    "Alerts go where the test arrived from now on. If that is another place than before, one last alert goes to the one before.",
+  "profile.language.everywhere": "It changes on all your devices, and for the alerts too.",
+  "passphrase.title": "Change your passphrase",
+  "passphrase.known": "Could somebody else know the one you have now?",
+  "passphrase.known.no": "No, I just want another one",
+  "passphrase.known.yes": "Yes, or I am not sure",
+  "passphrase.known.choose": "Say first whether somebody else could know it.",
+  "passphrase.keys.why": "Another passphrase alone is not enough then: Vilicus changes your key too.",
+  "passphrase.keys.paper": "You get a new recovery secret. Have pen and paper ready.",
+  "passphrase.keys.locks":
+    "Your data is locked, and you are signed out everywhere else. You unlock it with the new passphrase.",
+  "passphrase.keys.copies":
+    "Whoever has a copy of the server from before still opens what was in it, with the passphrase of that time.",
+  "passphrase.current": "The passphrase you have now",
+  "passphrase.next": "The new one",
+  "passphrase.chosen": "New passphrase",
+  "passphrase.paper": "Write down your new recovery secret",
+  "passphrase.paper.why": "It takes the place of the one on your paper. Nothing has changed yet.",
+  "passphrase.paper.former":
+    "Keep the paper from before until this page says that the change is done. Then it opens nothing any more, and you destroy it.",
+  "passphrase.paper.once":
+    "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, nothing changes, and this secret is good for nothing.",
+  "passphrase.confirm":
+    "If you confirm, the new passphrase unlocks your data, and the one from before no longer does.",
+  "passphrase.confirm.keys":
+    "Your key changes too: then the paper you just wrote is the good one, and the one from before opens nothing. Keep both until this page says that it is done.",
+  "passphrase.confirm.locks": "Your data is then locked, and you are signed out everywhere else.",
+  "passphrase.done": "Use the new passphrase from now on.",
+  "passphrase.done.keys":
+    "The new paper is the good one. Destroy the one from before: it opens nothing any more. Your data is locked: unlock it on the home page, with the new passphrase.",
+  "passphrase.not_done": "Your passphrase is still the one from before.",
+  "passphrase.not_done.keys":
+    "This change was not made. Cross out the paper you wrote for it: it opens nothing. Keep the one you had. If your data is locked now, unlock it with the passphrase you had. Files that are damaged, or a server without room for a copy of them, can be the reason: another passphrase alone needs no copy.",
+  "passphrase.in_doubt": "Lock your data and unlock it: the passphrase that works is the one that counts.",
+  "passphrase.in_doubt.keys":
+    "Keep both papers. Lock your data and unlock it: if the new passphrase works, the new paper is the good one. If the one from before works, so does the paper from before.",
+  "passphrase.over":
+    "Your data was locked, so the change you began here was not made. If you wrote a new secret down for it, cross that one out. If you changed your passphrase in another window, what that window says counts.",
+  "passphrase.paper.over":
+    "The secret you were shown here is good for nothing any more: this took too long, Vilicus was restarted, or you began again in another window. Cross it out. Nothing was changed here. Start again.",
+  "passphrase.known.no.keys":
+    "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
-  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: the adults have at least a day to refuse you first. “Adults who were added” says how far it is.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -448,7 +551,7 @@ export const en = {
     "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
   "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
   "pair.passkey.elsewhere":
-    "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+    "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now. Open Vilicus on that computer first, and add another passkey under “Your account”, on your phone or on a security key.",
   "pair.steps": "Then at the server",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
@@ -688,6 +791,55 @@ export const en = {
     "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.title": "Adults who were added",
+  "additions.explanation":
+    "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
+  "additions.none": "Nobody waits.",
+  "additions.notice": "Somebody was added as an adult and waits",
+  "additions.notice.look": "Look at it, and refuse this person if needed",
+  "additions.yours": "You were added to this household, and do not have what it shares yet",
+  "additions.by": "Answers for them",
+  "additions.by_you":
+    "You answer for them: they were added at the server with your passphrase, or you took them over. If that was not you, take it back now and change your passphrase.",
+  "additions.since": "Enrolled on {when:instant}.",
+  "additions.delay": "They can be refused at least until {until:instant}.",
+  "additions.unreached":
+    "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and as a rule no longer than {until:instant}.",
+  "additions.adult_suspended":
+    "An adult is suspended and cannot refuse them, so there is more time: as a rule until {until:instant}, or until that suspension ends.",
+  "additions.delay.yours":
+    "An adult can refuse you for a while, as a rule until {until:instant} at the latest. After that you get it once another adult unlocks.",
+  "additions.suspended": "They are suspended, and get nothing. If they are not to come back, refuse them: that ends it for good.",
+  "additions.orphaned": "Since a suspension no adult answers for them. They get nothing until one takes this over.",
+  "additions.orphaned.yours": "No adult answers for you at the moment. Ask one to take your addition over in Vilicus.",
+  "additions.unchecked":
+    "The time is over, but nobody confirmed at the server that this is the person who was named. They get nothing before that.",
+  "additions.unchecked.yours":
+    "The time is over, but nobody confirmed at the server that it is you. Ask the person who added you.",
+  "additions.not_checked": "Nobody confirmed at the server yet that this is the person who was named.",
+  "additions.due": "The time is over: they get what the household shares as soon as an adult unlocks, but not while everything is stopped. Until then they can still be refused.",
+  "additions.due.yours":
+    "The time is over: you get what the household shares once another adult unlocks, but not while everything is stopped. If your data is unlocked then, lock it and unlock it again.",
+  "additions.refuse": "Refuse this person",
+  "additions.take_back": "Take back this addition",
+  "additions.confirm": "You refuse this person, who was added to the household:",
+  "additions.confirm.own": "You take back the addition of this person:",
+  "additions.take_over": "Take this over",
+  "additions.confirm.over": "You answer for this person from now on:",
+  "additions.confirm.over.next":
+    "Every adult has another 24 hours at least to refuse them. After that they get what the household shares, once somebody confirmed at the server who they are and an adult unlocks. Only confirm if you know who they are.",
+  "additions.confirm.lost":
+    "They are signed out at once and cannot sign in any more. What they stored since they enrolled is lost for good. They never had anything of the household.",
+  "additions.confirm.keys": "Their keys are deleted from the server the next time an adult unlocks.",
+  "additions.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.refused.done": "They are signed out and cannot sign in any more. They get nothing of the household.",
+  "additions.refused.not_done":
+    "They were not refused. Go back and look whether they still wait. If they do not and nobody else refused them, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.refused.in_doubt":
+    "Nobody can say yet whether they were refused. Go back and look whether they still wait. If they do not, and no alert says that they were refused, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.taken_over.done": "You answer for them now, and the time to refuse them has begun again.",
+  "additions.taken_over.not_done": "You did not take them over. Go back and look how it stands now.",
+  "additions.taken_over.in_doubt": "Nobody can say yet whether it was done. Go back and look whether they still wait, and how.",
   "audit.title": "What the audit log says about you",
   "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
@@ -743,6 +895,12 @@ export const en = {
   "audit.did.member.add_adult": "Begin to add an adult",
   "audit.did.member.authorize_addition": "Allow an adult to be added",
   "audit.did.member.cancel_addition": "Stop adding an adult",
+  "audit.did.member.refuse_addition": "Refuse an adult who was added",
+  "audit.did.member.take_over_addition": "Take over the addition of an adult",
+  "audit.did.member.admitted": "Get what the household shares",
+  "audit.did.member.may_refuse_adult": "Ask who can be refused",
+  "audit.did.member.refuse_adult": "Begin to refuse an adult",
+  "audit.did.member.authorize_refusal": "Allow an adult to be refused",
   "audit.did.member.sign_added_out": "Sign out the adult who was added",
   "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
@@ -753,6 +911,10 @@ export const en = {
   "audit.did.member.logout": "Sign out",
   "audit.did.member.step_up": "Confirm an action with a passkey",
   "audit.did.member.add_passkey": "Add a passkey",
+  "audit.did.member.remove_passkey": "Remove a passkey",
+  "audit.did.member.change_passphrase": "Change the passphrase",
+  "audit.did.member.destination": "Set where a member is alerted",
+  "audit.did.member.change_destination": "Ask to change where a member is alerted",
   "audit.did.member.use_session": "Use a session",
   "audit.did.member.prove_session": "Show with a passkey who is there",
   "audit.did.member.enroll": "Add a member",
@@ -844,6 +1006,349 @@ export const en = {
   "sink.confirm.replaces": "If there is a sink already, it gets nothing more. Keep the copy it has.",
   "sink.confirm.remove":
     "Nothing is sent to this server any more. A change of the audit log by whoever controls the server of Vilicus can then not be found. Keep the copy it has:",
+  "alerts.list.title": "Alerts",
+  "alerts.list.explanation":
+    "What Vilicus has to tell you, the latest first. You see it here whether your data is locked or not.",
+  "alerts.list.seen_means":
+    "Marking an alert as seen is for you alone. It changes nothing of what the alert is about, and settles nothing.",
+  "alerts.list.none": "There is no alert for you.",
+  "alerts.list.asking": "Waiting for your alerts.",
+  "alerts.list.failed": "Your alerts could not be read. There may be some that you do not see here.",
+  "alerts.list.old": "What is below may be out of date.",
+  "alerts.mark": "Mark as seen",
+  "alerts.mark_all": "Mark all shown here as seen",
+  "alerts.seen": "Seen",
+  "alerts.new": "New",
+  "alerts.security": "About security",
+  "alerts.raised": "On {when:instant}",
+  "alerts.raised.first": "For the first time on {when:instant}",
+  "alerts.over": "Over since {when:instant}",
+  "alerts.times": {
+    by: "times",
+    cases: {
+      one: "It happened {times:number} time.",
+      other: "It happened {times:number} times.",
+    },
+  },
+  "alerts.left_out": {
+    by: "all",
+    cases: {
+      one: "{all:number} other alert that you have not seen does not fit here. Mark those you have read as seen, and it comes.",
+      other: "{all:number} other alerts that you have not seen do not fit here. Mark those you have read as seen, and they come.",
+    },
+  },
+  "alerts.left_out.security": {
+    by: "security",
+    cases: {
+      one: "{security:number} of them is about security.",
+      other: "{security:number} of them are about security.",
+    },
+  },
+  "alerts.left_out.seen": {
+    by: "seen",
+    cases: {
+      one: "{seen:number} older alert that you have seen is not shown.",
+      other: "{seen:number} older alerts that you have seen are not shown.",
+    },
+  },
+  "alerts.unseen": {
+    by: "all",
+    cases: {
+      one: "{all:number} new alert",
+      other: "{all:number} new alerts",
+    },
+  },
+  "alerts.unseen.security": {
+    by: "all",
+    cases: {
+      one: "{all:number} new alert, about security",
+      other: "{all:number} new alerts, at least one about security",
+    },
+  },
+  "alerts.unread": "Alerts, not read yet",
+  "alerts.show_new": {
+    by: "all",
+    cases: {
+      one: "Show {all:number} alert that came meanwhile",
+      other: "Show {all:number} alerts that came meanwhile",
+    },
+  },
+  "alerts.waiting":
+    "You are not admitted to the household yet, so this page shows only what is about you. A notification can come for something else, which is not for you to see.",
+  "alerts.own": "Your account now",
+  "alerts.own.explanation": "If there is more here than you know of, somebody else may have a way into your account.",
+  "alerts.passkeys": {
+    by: "count",
+    cases: {
+      one: "{count:number} passkey",
+      other: "{count:number} passkeys",
+    },
+  },
+  "alerts.devices": {
+    by: "count",
+    cases: {
+      one: "{count:number} paired browser",
+      other: "{count:number} paired browsers",
+    },
+  },
+  "alerts.unknown": "Vilicus has an alert that this page does not know",
+  "alerts.unknown.do": "The page is older than the server. Load it again to read the alert.",
+  "alert.field.member": "Member",
+  "alert.field.by": "Who did it",
+  "alert.field.in_name_of": "By somebody at the server, with a passphrase typed as that of",
+  "alert.field.kept_passkeys": "Passkeys they keep, which open nothing now: {count:number}",
+  "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
+  "alert.field.passkeys_then": "Passkeys they had then: {count:number}",
+  "alert.field.devices_then": "Paired browsers then, with the new one: {count:number}",
+  "alert.field.paired_then": "Paired browsers then: {count:number}",
+  "alert.field.account": "Whose account",
+  "alert.field.not_as_asked": "It is not as it was asked for.",
+  "alert.field.public": "With an address that the internet may reach.",
+  "alert.field.not_public": "Without an address that the internet can reach.",
+  "alert.field.overlay": "Through an overlay network too, such as Tailscale.",
+  "alert.field.not_added": "Who was to be added",
+  "alert.field.added": "Who was added",
+  "alert.field.refused": "Who was refused",
+  "alert.field.answered_by": "Who answered for them",
+  "alert.field.answered": "That is the adult who answered for them.",
+  "alert.field.stuck_consumer": "What does not end",
+  "alert.field.recipient": "Whose notifications",
+  "alert.field.server": "Server, by the name that the administration typed",
+  "alert.field.range": "Addresses it may have",
+  "alert.field.replaced": "Until then",
+  "alert.field.module": "Part of Vilicus",
+  "alert.field.partition": "Whose data",
+  "alert.field.consumer": "What did not get it",
+  "alert.field.dead_letter": "Number of the event",
+  "alert.field.socket": "Entrance of the server",
+  "alert.field.asked_at": "Asked on {when:instant}",
+  "alert.field.at": "Done on {when:instant}",
+  "alert.field.ends_at": "It ends on {when:instant}",
+  "alert.field.available": "Free: {size:number} MB",
+  "alert.field.required": "Needed: {size:number} MB",
+  "alert.field.entries_before": "Entries before: {count:number}",
+  "alert.field.entries_now": "Entries now: {count:number}",
+  "alert.field.logs": "Logs that were replaced: {count:number}",
+  "alert.field.passkeys": "Passkeys when they were added: {count:number}",
+  "alert.field.devices": "Paired browsers when they were added: {count:number}",
+  "alert.field.from_host": "It was begun at the server.",
+  "alert.field.not_from_host": "It was begun by the administration, in a browser.",
+  "alert.field.is_own": "One of the delays is for something that they asked for themselves.",
+  "alert.field.has_sink": "The remote audit sink is on that server, and gets nothing any more either.",
+  "alert.who.named": "By the name they chose:",
+  "alert.who.gone": "Somebody who is not a member now",
+  "alert.who.administrator": "The administration",
+  "alert.whose.household": "The whole household",
+  "alert.whose.home": "The home",
+  "alert.cause.clock_jump": "The clock of the server jumped.",
+  "alert.cause.clock_behind": "The clock of the server was behind.",
+  "alert.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "alert.change.passkey_added": "A passkey was added.",
+  "alert.change.passkey_removed": "A passkey was removed.",
+  "alert.change.passphrase": "The words that open the data were changed.",
+  "alert.change.passphrase_and_keys":
+    "The words that open the data, the keys and the recovery paper were changed, because somebody else may have known them.",
+  "alert.change.destination": "The alerts go to another place.",
+  "alert.adults.member_key_refused": "The keys of a member did not pass a check",
+  "alert.adults.member_key_refused.do":
+    "Vilicus gave them no access to the data of the household. What is stored of their keys was changed or damaged. Ask the person who looks after the server what its log says.",
+  "alert.adults.wrappers_refused": "The file with the keys of the household was changed",
+  "alert.adults.wrappers_refused.do":
+    "Vilicus did not write what is in it, and refused it. Ask the person who looks after the server who touched the files, and whether a backup can be put back.",
+  "alert.adults.security_delays_suspended": "The clock of the server cannot be trusted",
+  "alert.adults.security_delays_suspended.do":
+    "The delays that protect the household are stopped until somebody has checked the clock. While that is so, a box at the top of each page lets an adult do it. Marking this alert as seen does not.",
+  "alert.adults.suspension_acknowledged": "Somebody confirmed the clock of the server",
+  "alert.adults.suspension_acknowledged.do":
+    "The delays that protect the household go on, each for the time it still lacks. If the clock was wrong then, tell the others and have it set.",
+  "alert.adults.wrappers_missing": "The file with the keys of the household is missing",
+  "alert.adults.wrappers_missing.do":
+    "Nobody can unlock their data until it is put back. Ask the person who looks after the server to put it back from a backup.",
+  "alert.adults.passkey_counter": "A passkey may have been copied",
+  "alert.adults.passkey_counter.do":
+    "Vilicus refused it, because its counter did not go up. If it is yours, do not use it any more: add another one under “Your account”, remove this one there, and tell the person who looks after the server.",
+  "alert.adults.wrappers_unchecked": "Vilicus could not tell whether the keys of the household were up to date",
+  "alert.adults.wrappers_unchecked.do":
+    "It had just got a new file of its own, so an older file of keys would not have been noticed until now. Ask the person who looks after the server whether they put something back.",
+  "alert.adults.wrapper_write_missing": "The last change of the keys of the household is missing",
+  "alert.adults.wrapper_write_missing.do":
+    "Vilicus stopped just before it was written, or somebody put an older file back. Ask the person who looks after the server which of the two it is.",
+  "alert.adults.core_db_behind": "Vilicus runs on an older copy of its own file",
+  "alert.adults.core_db_behind.do":
+    "The delays and the alerts in it are those of that day, and newer ones may be missing. Ask the person who looks after the server whether they put a backup back. If not, somebody else did.",
+  "alert.adults.certificate_expiring": "The certificate of Vilicus ends soon",
+  "alert.adults.certificate_expiring.do":
+    "After that day, browsers refuse to open Vilicus. Remind the person who looks after the server to renew it.",
+  "alert.adults.audit_chain_broken": "The audit log was changed or damaged",
+  "alert.adults.audit_chain_broken.do":
+    "It says who did what in Vilicus, and what it says of the time before may be false. Your data is not touched by this. The administration has the same alert: ask what happened, and ask somebody else as well if the answer does not convince you.",
+  "alert.adults.private_destination_named": "Vilicus may now reach a server on the household network",
+  "alert.adults.private_destination_named.do":
+    "The administration named it. If nobody at home knows this server, ask why it was done.",
+  "alert.adults.member_enrolled": "Somebody is a member of the household now",
+  "alert.adults.member_enrolled.do":
+    "If you do not know them, or nobody told you, ask the person who looks after the server at once. This version cannot remove a member yet.",
+  "alert.adults.private_destination_removed": "Vilicus may not reach a server on the household network any more",
+  "alert.adults.private_destination_removed.do":
+    "The administration took it back. If your alerts went through that server, no notification reaches you any more, and you find them only here.",
+  "alert.adults.audit_sink_set": "The end of the audit log is now copied to another server",
+  "alert.adults.audit_sink_set.do":
+    "The administration set it. A server that was set before gets nothing any more. If you do not know this server, ask whose it is.",
+  "alert.adults.audit_sink_removed": "The audit log is not copied to another server any more",
+  "alert.adults.audit_sink_removed.do":
+    "The administration removed that server. Whoever controls the server of Vilicus could now change the log without anybody noticing. Ask why it was done.",
+  "alert.adults.audit_sink_unreached": "The server with the copy of the audit log takes nothing",
+  "alert.adults.audit_sink_unreached.do":
+    "Until it does again, a change of the log would not be seen from there. Ask the person who looks after the server to see whether that server runs.",
+  "alert.adults.administrator_recovered": "The administration of Vilicus has a new passkey",
+  "alert.adults.administrator_recovered.do":
+    "Somebody used the recovery paper of the administration, and what it had before is over. This opens nothing of yours. If none of you did it, somebody has that paper and controls the server: take the server off the network before it is used again.",
+  "alert.adults.admin_code_replacing": "The administration asked for a new recovery paper",
+  "alert.adults.admin_code_replacing.do":
+    "The one there is may be lost, or somebody else may have read it. It stays good until the server has made the next one. If none of you asked, somebody else has the browser and the passkey of the administration: tell the person who looks after the server at once.",
+  "alert.adults.administrator_unchecked": "Whose passkey the administration has was not checked",
+  "alert.adults.administrator_unchecked.do":
+    "That step was passed over at the server, so the passkey may be somebody else’s. Ask the person who looks after the server to have it checked: they ask for another recovery paper in the administration, then run “sudo vilicus bootstrap finish” at the server.",
+  "alert.adults.wrong_passphrases_at_host": "Somebody failed several times in a row, at the server, to act as a member",
+  "alert.adults.wrong_passphrases_at_host.do":
+    "If it was not that member, somebody who controls the server tries to guess what unlocks their data. Find out who it is.",
+  "alert.adults.adult_added": "Another adult was added to the household",
+  "alert.adults.adult_added.do":
+    "They have no data of the household yet. Any adult can refuse them, for a day at least: under “Adults who were added”, or at the server with “sudo vilicus member veto”. If nobody told you, ask the member in whose name it was done. If it was not them, somebody else can act in their name at the server: refuse the new member, take the server off the network, and find out who.",
+  "alert.adults.addition_ended": "Somebody was not added to the household after all",
+  "alert.adults.addition_ended.do":
+    "The time was over, the data of the member who added them was locked, or Vilicus stopped. To add them still, it has to be begun again at the server.",
+  "alert.adults.adult_admitted": "An adult who was added is admitted to the household",
+  "alert.adults.adult_admitted.do":
+    "Nobody refused them in time. They have what the household shares from their next unlock on. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
+  "alert.adults.addition_taken_over": "An adult took over the addition of somebody",
+  "alert.adults.addition_taken_over.do":
+    "No adult answered for them since a suspension. The time to refuse them has begun again: “Adults who were added” says until when.",
+  "alert.adults.adult_refused": "Somebody who was added to the household was refused",
+  "alert.adults.adult_refused.do":
+    "They cannot sign in any more, and got nothing of what the household shares. What they stored is lost. To add them still, it has to be begun again at the server. If nobody told you, ask the adult named here whether it was them.",
+  "alert.adults.member_suspended": "A member is suspended",
+  "alert.adults.member_suspended.do":
+    "They are signed out everywhere and cannot come in until the suspension is lifted, which this version cannot do yet. None of their data is lost. Somebody they added waits until another adult takes that over, under “Adults who were added”. If nobody told you, ask the member in whose name it was done: somebody else may have done it at the server.",
+  "alert.adults.exposure_changing": "Where Vilicus can be reached is about to change",
+  "alert.adults.exposure_changing.do":
+    "Another alert says where it can be reached since. If none comes, or if nobody told you of the change, ask who has access to the server.",
+  "alert.adults.exposure_changed": "Where Vilicus can be reached has changed",
+  "alert.adults.exposure_changed.do": "If nobody told you, ask who has access to the server.",
+  "alert.adults.exposure_unknown": "Vilicus does not know from where it can be reached",
+  "alert.adults.exposure_unknown.do":
+    "Somebody changed it at the server. The internet may reach the page where one signs in. “sudo vilicus status” at the server looks again. If nobody told you, ask who has access to the server.",
+  "alert.adults.device_paired": "A browser was paired with a member at the server",
+  "alert.adults.device_paired.do":
+    "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
+  "alert.adults.account_changed": "An account was changed",
+  "alert.adults.account_changed.do":
+    "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey that is not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
+  "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
+  "alert.adults.kill_switch_triggered.do":
+    "What each of you had unlocked was locked with it: unlock it again as usual. They stay stopped until an adult lets them act again, from the notice on each page. Ask first why they were stopped.",
+  "alert.adults.kill_switch_lifted": "An adult let the assistants and the plugins act again",
+  "alert.adults.kill_switch_lifted.do":
+    "It takes the passkey of that adult. If it was not them, stop everything once more, and look with them at who can use their devices.",
+  "alert.administrator.migration_failed": "A file could not be brought to the new version",
+  "alert.administrator.migration_failed.do":
+    "The file is kept as it was, and that part of Vilicus does not run for this data. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.newer_than_code": "A file is newer than this version of Vilicus",
+  "alert.administrator.newer_than_code.do":
+    "That part of Vilicus does not run for this data. Was an older version installed? Put the newer one back.",
+  "alert.administrator.dead_letter": "A part of Vilicus did not manage to handle an event",
+  "alert.administrator.dead_letter.do":
+    "Vilicus keeps the event aside, and the next ones go on. This version cannot send it again yet. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.module_faulted": "A part of Vilicus failed and is stopped",
+  "alert.administrator.module_faulted.do":
+    "What it was doing was undone, and it does nothing more for this data. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.event_expired": "An event waited too long",
+  "alert.administrator.event_expired.do":
+    "The part of Vilicus that should have got it was not there in time. The event is kept aside, and this version cannot send it again yet. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.no_space_to_migrate": "The disk of the server is too full",
+  "alert.administrator.no_space_to_migrate.do":
+    "A file could not be brought to the new version, and is kept as it was. Make room on the disk: Vilicus tries again at the next unlock.",
+  "alert.administrator.file_not_served": "A file could not be opened",
+  "alert.administrator.file_not_served.do":
+    "Nothing of it is shown until the next unlock, when Vilicus tries again. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.malformed_outbox_row": "An event in a file could not be read",
+  "alert.administrator.malformed_outbox_row.do":
+    "Vilicus passed it over, and the next ones go on. The file may be damaged. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.link_refused": "A link between two parts of Vilicus was refused",
+  "alert.administrator.link_refused.do":
+    "It led to nothing that exists, and was not kept. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.consumer_stuck": "A part of Vilicus does not come to an end",
+  "alert.administrator.consumer_stuck.do":
+    "It serves that data again once Vilicus was restarted: “sudo systemctl restart vilicus.target”.",
+  "alert.administrator.clocks_moved": "The clock of the server moved",
+  "alert.administrator.clocks_moved.do":
+    "No delay was running, so nothing is stopped. See that the server sets its clock by itself.",
+  "alert.administrator.core_db_opened_late": "Vilicus could open its own file only some time after it started",
+  "alert.administrator.core_db_opened_late.do":
+    "Until then no delay went on and no alert was sent. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.intruder_refused": "A program tried to talk to Vilicus in the place of another",
+  "alert.administrator.intruder_refused.do":
+    "Vilicus refused it. No program of the server should do that. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.socket_stuck": "A program of the server keeps Vilicus from answering the others",
+  "alert.administrator.socket_stuck.do":
+    "Stop that program. If that does not help, restart Vilicus: “sudo systemctl restart vilicus.target”. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.egress_proxy_away": "Vilicus cannot reach the network",
+  "alert.administrator.egress_proxy_away.do":
+    "Until it can, it sends no notification, among other things. Its log says why: “sudo journalctl -u vilicus-egress”.",
+  "alert.administrator.audit_writer_away": "The audit log takes no entry",
+  "alert.administrator.audit_writer_away.do":
+    "Until it does, Vilicus refuses what cannot be undone, and keeps the entries of the rest aside. Its log says why: “sudo journalctl -u vilicus-audit”.",
+  "alert.administrator.audit_spool_full": "There is hardly any room left for the entries of the audit log",
+  "alert.administrator.audit_spool_full.do":
+    "The log takes none, and those that wait fill the space there is. Vilicus refuses more and more until it is solved. Its log says why: “sudo journalctl -u vilicus-audit”.",
+  "alert.administrator.audit_spool_altered": "Somebody changed an entry that waited for the audit log",
+  "alert.administrator.audit_spool_altered.do":
+    "It is missing in the log now. Only somebody who controls the server can do that. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.audit_entry_lost": "An entry may be missing in the audit log",
+  "alert.administrator.audit_entry_lost.do":
+    "Something was done or refused, and the log may not have it. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.audit_entry_refused": "An entry will not be in the audit log",
+  "alert.administrator.audit_entry_refused.do":
+    "The log has another one in its place, or it cannot be read any more. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.audit_log_replaced": "Another audit log took the place of the last one",
+  "alert.administrator.audit_log_replaced.do":
+    "If you began a new log yourself, this is what to expect. If not, look for the old one in your backups. You are told again each day until you run “sudo vilicus audit acknowledge” at the server. Marking this alert as seen does not do that.",
+  "alert.administrator.audit_end_lost": "The audit log lost its last entries",
+  "alert.administrator.audit_end_lost.do":
+    "Its end was cut, an older copy was put back, or the file is damaged. If you did not mean it, keep a copy of the log, and look for the last whole one in your backups. You are told again each day until you run “sudo vilicus audit acknowledge” at the server. Marking this alert as seen does not do that.",
+  "alert.administrator.audit_end_unchecked": "Vilicus does not know whether the audit log still has its end",
+  "alert.administrator.audit_end_unchecked.do":
+    "If it was cut, that is not noticed for now. At the server, run “sudo vilicus audit verify”.",
+  "alert.administrator.audit_chain_broken": "The audit log was changed or damaged",
+  "alert.administrator.audit_chain_broken.do":
+    "Keep a copy of it as it is, and find out what changed it. At the server, “sudo vilicus status” says where, and “sudo vilicus audit verify” checks it again. The adults have this alert too.",
+  "alert.administrator.audit_chain_unchecked": "The audit log has not been checked for two weeks",
+  "alert.administrator.audit_chain_unchecked.do":
+    "Each check fails, so a change would not be noticed. At the server, run “sudo vilicus audit verify”.",
+  "alert.administrator.member_enrolled": "The household has its first member",
+  "alert.administrator.member_enrolled.do":
+    "If it was neither you nor somebody you let do it, somebody else has the administration or controls the server, and nothing in this household is yours alone. Stop Vilicus with “sudo systemctl stop vilicus.target”, and find out who it is before you set it up again.",
+  "alert.administrator.household_unknown": "The files of Vilicus do not belong together",
+  "alert.administrator.household_unknown.do":
+    "One of them is older than the others, or they are of two installations. No member can sign in. Nothing is lost: put all files of one backup back together, then run “sudo systemctl restart vilicus.target”.",
+  "alert.administrator.gateway_socket_missing": "Vilicus could serve nobody over the network",
+  "alert.administrator.gateway_socket_missing.do":
+    "If that is so again, run “sudo systemctl restart vilicus.target” at the server. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.certificate_expiring": "The certificate of Vilicus ends soon",
+  "alert.administrator.certificate_expiring.do":
+    "After that day, browsers refuse to open Vilicus. Put a renewed one in its place at the server.",
+  "alert.administrator.notifications_held": "There were too many notifications in an hour",
+  "alert.administrator.notifications_held.do":
+    "Vilicus held some back. The next one tells of all that waits, and no alert is lost: each is on this page of the account it is for.",
+  "alert.administrator.administrator_unchecked": "It was not checked that the passkey of the administration is yours",
+  "alert.administrator.administrator_unchecked.do":
+    "That step was passed over at the server, so the passkey may be somebody else’s. Ask for another recovery paper on the home page, then run “sudo vilicus bootstrap finish” at the server, with a private window open.",
+  "alert.administrator.account_changed": "Your account was changed",
+  "alert.administrator.account_changed.do":
+    "If it was you, there is nothing to do. If not, or if there is a passkey or a browser more than you know of, somebody else came in as you. Look at “Your account”, remove the passkey that is not yours, and tell the person who looks after the server at once.",
+  "alert.administrator.alerts_dropped": "There were too many alerts to keep them all",
+  "alert.administrator.alerts_dropped.do":
+    "Some that were not about security are gone, and are not shown here. The log of the server says more: “sudo journalctl -u vilicus-core”.",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -1010,6 +1515,9 @@ export const en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.member_addition.over": "This person does not wait any more: somebody refused them, or took them over.",
+  "error.member_addition.admitted":
+    "This person was admitted meanwhile and has what the household shares. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
   "error.kill_switch.not_kept": "Everything is stopped, but the server could not store it: it lasts until Vilicus is started again, and nobody was told. Try once more.",
   "error.kill_switch.changed": "This changed in the meantime. Look at it once more.",
   "error.kill_switch.not_theirs": "Only an adult can have the assistants act again. Ask one of them.",
@@ -1020,6 +1528,17 @@ export const en = {
   "error.audit_sink.url":
     "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
+  "error.passphrase.unchanged": "This is the passphrase you have already. Choose another one.",
+  "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
+  "error.passkey.last": "This is your only passkey. Add another one first.",
+  "error.passkey.confirms_itself":
+    "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.not_admitted":
+    "You can only change your passphrase once you have what the household shares. “Adults who were added” says how far that is. Nothing has changed.",
+  "error.passphrase.no_room":
+    "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
+  "error.account.being_checked":
+    "Your passkey, or this browser, is still to be checked at the server. Finish that there first, then come back.",
   "error.audit_log.unread": "Vilicus could not read its audit log just now. This does not mean that it is empty. Try again in a moment.",
   "error.audit_log.in_flight": "The audit log is being read for you already, in another tab or browser. Try again in a moment.",
   "error.audit_log.locked": "Your data is locked, and what the audit log says about you with it. Unlock it on the home page.",

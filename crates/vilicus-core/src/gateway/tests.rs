@@ -443,8 +443,10 @@ fn no_get_of_the_client_api_changes_anything() {
         else {
             panic!("no response to {}", route.path);
         };
-        // There is no record with external content yet, and no name was chosen.
-        let is_not_there = (route.takes_id && route.needs_session) || route.at_chosen_name;
+        // There is no record with external content yet, no name was chosen, and nobody is a member.
+        let is_not_there = (route.takes_id && route.needs_session)
+            || route.at_chosen_name
+            || route.path.ends_with("/additions");
         match result {
             Err(refused) if is_not_there => {
                 // Nor was a page of the audit log given.
@@ -508,6 +510,13 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::BeginEnrollment(sample::new_member()),
         SessionRequest::OpenEnrollment(sample::made_passkey()),
         SessionRequest::SetPassphrase(sample::new_passphrase()),
+        SessionRequest::Profile,
+        SessionRequest::SetLanguage(sample::chosen_language()),
+        SessionRequest::BeginPasskey,
+        SessionRequest::AddPasskey(sample::passkey_to_add()),
+        SessionRequest::RemovePasskey(sample::passkey_to_remove()),
+        SessionRequest::ChangePassphrase(sample::passphrase_change()),
+        SessionRequest::ConfirmNewRecoverySecret(sample::retyped_groups()),
         SessionRequest::BeginRecoverySecret,
         SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
         SessionRequest::TestMemberDestination(sample::push_destination()),

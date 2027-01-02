@@ -60,6 +60,7 @@ use crate::unlock::current_cost;
 
 /// The steps in the audit log.
 const DESTINATION: ActionName = ActionName::from_static("administrator.destination");
+const MEMBER_DESTINATION: ActionName = ActionName::from_static("member.destination");
 const BACKUP_SECRET: ActionName = ActionName::from_static("backup.secret");
 
 /// The number of a session has as many digits.
@@ -93,10 +94,11 @@ impl From<ApiError> for CannotFinish {
     }
 }
 
-/// The change of where the administrator is alerted. It has the test sent there, and nothing changes before that arrived.
-struct ChangeDestination(PushDestination);
+/// The change of where somebody is alerted, the administrator or a member. It has the test sent there, and nothing changes
+/// before that arrived.
+struct ChangeDestination<const OF_ADMIN: bool>(PushDestination);
 
-impl Wire for ChangeDestination {
+impl<const OF_ADMIN: bool> Wire for ChangeDestination<OF_ADMIN> {
     fn to_cbor(&self) -> Cbor {
         self.0.to_cbor()
     }
@@ -106,13 +108,22 @@ impl Wire for ChangeDestination {
     }
 }
 
-impl StepUpAction for ChangeDestination {
-    const NAME: ActionName = ActionName::from_static("administrator.change_destination");
+impl<const OF_ADMIN: bool> StepUpAction for ChangeDestination<OF_ADMIN> {
+    const NAME: ActionName = if OF_ADMIN {
+        ActionName::from_static("administrator.change_destination")
+    } else {
+        ActionName::from_static("member.change_destination")
+    };
     type Context = Destinations;
 
-    fn run(self, _: Id, destinations: Destinations) -> Done<'static> {
+    fn run(self, member: Id, destinations: Destinations) -> Done<'static> {
         Box::pin(async move {
-            let sent = destinations.test(destination_of(AlertRecipient::InstanceAdmin, &self.0));
+            let recipient = if OF_ADMIN {
+                AlertRecipient::InstanceAdmin
+            } else {
+                AlertRecipient::Member(member)
+            };
+            let sent = destinations.test(destination_of(recipient, &self.0));
             sent.await.map_err(|_| NotDone)
         })
     }
@@ -368,6 +379,12 @@ impl Access {
             Some((Some(OpenStep::DestinationAgain), ..)) => Some(SetupStep::DestinationAgain),
             Some((None, _, first)) => first,
         };
+        // One thing after the other: what the setup waits for comes first.
+        let notices = if setup.is_none() {
+            self.notices(member).await?
+        } else {
+            Vec::new()
+        };
         Ok(SessionState {
             member,
             account: account.unwrap_or(Account::Administrator),
@@ -375,6 +392,7 @@ impl Access {
             setup,
             enrollment: None,
             enrollment_seconds_left: None,
+            notices,
         })
     }
 
@@ -679,16 +697,17 @@ impl Access {
         self.0.trail.made(step).map_err(|_| ApiError::NotRecorded)
     }
 
-    /// Has a test sent to `given`, for the administrator in the session `by` was let into. Where they have a
-    /// destination already, they confirm the change first, and the test goes as they do (AC7).
+    /// Has a test sent to `given`, for whoever is in the session `by` was let into. Where they have a destination
+    /// already, they confirm the change first, and the test goes as they do.
     pub(crate) async fn test_destination(
         &self,
         by: &Admitted,
         given: PushDestination,
     ) -> Result<DestinationNext, ApiError> {
-        let is_first = self.has_no_destination(by.member).await?;
+        self.may_begin_to_change_account(by).await?;
+        let (recipient, is_first) = self.place_of(by.member).await?;
         let destinations = self.destinations();
-        let new = destination_of(AlertRecipient::InstanceAdmin, &given);
+        let new = destination_of(recipient, &given);
         if is_first {
             destinations.test(new).await.map_err(told_of)?;
             return Ok(DestinationNext::Typed);
@@ -699,8 +718,37 @@ impl Access {
             .passkeys(|tables| tables.private_destinations());
         let named = named.await.map_err(|_| ApiError::StorageUnavailable)?;
         push::check(&new.into(), &named).map_err(told_of_destination)?;
-        let prompt = self.begin_step_up(by, ChangeDestination(given), destinations.clone());
-        prompt.await.map(DestinationNext::Confirmed)
+        let destinations = destinations.clone();
+        let prompt = match recipient {
+            AlertRecipient::InstanceAdmin => {
+                let action = ChangeDestination::<true>(given);
+                self.begin_step_up(by, action, destinations).await
+            }
+            AlertRecipient::Member(_) => {
+                let action = ChangeDestination::<false>(given);
+                self.begin_step_up(by, action, destinations).await
+            }
+        };
+        prompt.map(DestinationNext::Confirmed)
+    }
+
+    /// Whom `member` is alerted as, and whether that is nowhere yet. An administrator whom root did not check has no such
+    /// thing.
+    async fn place_of(&self, member: Id) -> Result<(AlertRecipient, bool), ApiError> {
+        let is_member = {
+            let known = self.known().await?;
+            known.members.iter().any(|row| row.id == member)
+        };
+        if !is_member {
+            let is_first = self.has_no_destination(member).await?;
+            return Ok((AlertRecipient::InstanceAdmin, is_first));
+        }
+        let own = AlertRecipient::Member(member);
+        let read = self
+            .core_db()?
+            .passkeys(|tables| tables.push_destinations());
+        let rows = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+        Ok((own, !rows.iter().any(|row| row.recipient == own)))
     }
 
     /// Has a test sent to where the administrator in the session `by` was let into is alerted, once they came back. It
@@ -724,27 +772,47 @@ impl Access {
         Ok(DestinationNext::Typed)
     }
 
-    /// Keeps the destination whose test shows what the administrator `typed`, in place of the one they had, with its
-    /// entry and the step of the setup: all of it, or nothing.
+    /// Keeps the destination whose test shows what whoever is in the session `by` was let into `typed`, in place of the
+    /// one they had, with its entry and, for the administrator, the step of the setup: all of it, or nothing. The place
+    /// they had is told, and so is every adult ([`push::former`]).
     pub(crate) async fn keep_destination(
         &self,
         by: &Admitted,
         typed: &TypedReference,
     ) -> Result<SessionState, ApiError> {
         let member = by.member;
-        self.has_no_destination(member).await?;
-        let owed = self.entry_of_step(member, DESTINATION, &member).await?;
+        let (recipient, _) = self.place_of(member).await?;
+        let is_admin = recipient == AlertRecipient::InstanceAdmin;
+        let action = if is_admin {
+            DESTINATION
+        } else {
+            MEMBER_DESTINATION
+        };
+        let owed = self.entry_of_step(member, action, &member).await?;
         let (at, entry) = (self.0.clocks.read().wall, owed.clone());
+        let (access, session) = (self.clone(), by.handle);
         let along = Box::new(move |tables: &CoreTables<'_>| {
-            tables.set_destination_confirmed(at)?;
+            if access.may_change_account(tables, member, session)?.is_err() {
+                let refused = std::io::Error::other("whoever asked may not change it now");
+                return Err(vilicus_storage::Error::Io(refused));
+            }
+            if is_admin {
+                tables.set_destination_confirmed(at)?;
+            }
             keep_entry(tables, &entry)
         });
         let destinations = self.destinations();
-        let admin = AlertRecipient::InstanceAdmin;
-        let kept = destinations.confirm_with(admin, false, &typed.reference, along);
-        kept.await.map_err(told_of)?;
-        // The step is done, and is read again.
-        *self.0.known.lock().await = None;
+        let kept = destinations.confirm_with(recipient, false, &typed.reference, along);
+        if let Err(why) = kept.await {
+            // What the transaction refused for is there still.
+            self.may_begin_to_change_account(by).await?;
+            return Err(told_of(why));
+        }
+        if is_admin {
+            // The step is done, and is read again.
+            *self.0.known.lock().await = None;
+        }
+        self.account_changed(member);
         record_owed(&self.0.trail, self.core_db()?, &owed).await;
         self.state_in(by.handle, member).await
     }

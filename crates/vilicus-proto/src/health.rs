@@ -214,6 +214,28 @@ words! {
 }
 
 words! {
+    /// How far the addition of an adult is who enrolled (D212).
+    AdditionStage {
+        /// The delay in which an adult may refuse them lasts.
+        Delay => "delay",
+        /// It goes on, since the alerts do not reach an adult.
+        Unreached => "unreached",
+        /// It goes on, since an adult is suspended, who cannot refuse them.
+        AdultSuspended => "adult_suspended",
+        /// They are suspended.
+        Suspended => "suspended",
+        /// No adult answers for them since a suspension.
+        Orphaned => "orphaned",
+        /// It is over, and nobody checked who they are.
+        Unchecked => "unchecked",
+        /// They are admitted at the next unlock of an adult.
+        Due => "due",
+        /// An adult refused them, and their keys go at the next unlock of an adult.
+        KeysLeft => "keys_left",
+    }
+}
+
+words! {
     /// Whether the audit log still had its last entry when the Core last connected to its writer.
     LogEnd {
         /// The two were compared.
@@ -367,6 +389,8 @@ pub struct KeptHealth {
     pub unreached: Vec<Unreached>,
     /// The members.
     pub members: Vec<MemberHealth>,
+    /// The adults who were added and are not admitted.
+    pub additions: Vec<AdditionHealth>,
 }
 
 impl Wire for KeptHealth {
@@ -378,6 +402,7 @@ impl Wire for KeptHealth {
             ("counter_findings", self.counter_findings.to_cbor()),
             ("unreached", self.unreached.to_cbor()),
             ("members", self.members.to_cbor()),
+            ("additions", self.additions.to_cbor()),
         ];
         if let Some(since) = &self.kill_switch_since {
             fields.push(("kill_switch_since", since.to_cbor()));
@@ -411,6 +436,7 @@ impl Wire for KeptHealth {
             audit_sink: fields.optional("audit_sink")?,
             unreached: fields.required("unreached")?,
             members: fields.required("members")?,
+            additions: fields.required("additions")?,
         };
         fields.finish()?;
         Ok(read)
@@ -600,6 +626,47 @@ impl Wire for Unreached {
             is_instance_admin: fields.required("is_instance_admin")?,
             name: fields.optional("name")?,
             since: fields.optional("since")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// An adult who was added and is not admitted to the household.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdditionHealth {
+    /// Their name, where names are shown.
+    pub name: Option<String>,
+    /// How far it is.
+    pub stage: AdditionStage,
+    /// When that ends, for a stage that does by itself.
+    pub ends_at: Option<UtcMillis>,
+    /// Whether root said that they are the person who was named.
+    pub is_checked: bool,
+}
+
+impl Wire for AdditionHealth {
+    fn to_cbor(&self) -> Cbor {
+        let mut fields = vec![
+            ("stage", self.stage.to_cbor()),
+            ("is_checked", self.is_checked.to_cbor()),
+        ];
+        if let Some(name) = &self.name {
+            fields.push(("name", name.to_cbor()));
+        }
+        if let Some(ends_at) = &self.ends_at {
+            fields.push(("ends_at", ends_at.to_cbor()));
+        }
+        wire::record(fields)
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdditionHealth")?;
+        let read = Self {
+            name: fields.optional("name")?,
+            stage: fields.required("stage")?,
+            ends_at: fields.optional("ends_at")?,
+            is_checked: fields.required("is_checked")?,
         };
         fields.finish()?;
         Ok(read)
@@ -862,6 +929,15 @@ pub(crate) mod tests {
                 is_suspended: false,
                 has_unchecked_browser: true,
             }],
+            additions: AdditionStage::ALL
+                .iter()
+                .map(|stage| AdditionHealth {
+                    name: Some("No\u{e9}".to_owned()),
+                    stage: *stage,
+                    ends_at: matches!(stage, AdditionStage::Delay).then(|| at(9)),
+                    is_checked: false,
+                })
+                .collect(),
         }
     }
 

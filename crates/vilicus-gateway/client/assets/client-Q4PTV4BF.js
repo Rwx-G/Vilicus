@@ -670,17 +670,17 @@ var routes = {
   /** Proves it, and the session goes on. */
   prove: { method: "POST", path: "/api/v1/session/proof", takesId: false, changesState: true, inSession: true },
   /**
-   * Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-   * takes, and nothing is kept before its reference came back.
+   * Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+   * it takes, and nothing is kept before its reference came back.
    */
-  testDestination: { method: "POST", path: "/api/v1/admin/destination", takesId: false, changesState: true, inSession: true },
+  testDestination: { method: "POST", path: "/api/v1/destination", takesId: false, changesState: true, inSession: true },
   /**
    * Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
    * still theirs. Nothing is confirmed first, since nothing would change.
    */
   testDestinationAgain: { method: "POST", path: "/api/v1/admin/destination/again", takesId: false, changesState: false, inSession: true },
-  /** Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else. */
-  confirmDestination: { method: "POST", path: "/api/v1/admin/destination/confirm", takesId: false, changesState: true, inSession: true },
+  /** Shows that the test notification arrived: from then on they are alerted there, and nowhere else. */
+  confirmDestination: { method: "POST", path: "/api/v1/destination/confirm", takesId: false, changesState: true, inSession: true },
   /**
    * Makes the secret that opens the backups, for the administrator, once the setup waits for it. One that was shown
    * before and not confirmed is over.
@@ -722,6 +722,20 @@ var routes = {
   unlock: { method: "POST", path: "/api/v1/unlock", takesId: false, changesState: true, inSession: true },
   /** Locks it at once, wherever it was unlocked. */
   lock: { method: "POST", path: "/api/v1/lock", takesId: false, changesState: true, inSession: true },
+  /** What somebody sees of their own account: their passkeys, their devices and where they are alerted. */
+  profile: { method: "GET", path: "/api/v1/profile", takesId: false, changesState: false, inSession: true },
+  /** Changes the language of the member, on every device of theirs. Nothing is confirmed for it. */
+  setLanguage: { method: "POST", path: "/api/v1/profile/language", takesId: false, changesState: true, inSession: true },
+  /** Begins another passkey for whoever is logged in. */
+  beginPasskey: { method: "POST", path: "/api/v1/profile/passkeys/begin", takesId: false, changesState: false, inSession: true },
+  /** Brings it. It is theirs once they confirmed it with one that they have. */
+  addPasskey: { method: "POST", path: "/api/v1/profile/passkeys/add", takesId: false, changesState: true, inSession: true },
+  /** Asks to remove a passkey. The last one is not removed. */
+  removePasskey: { method: "POST", path: "/api/v1/profile/passkeys/remove", takesId: false, changesState: true, inSession: true },
+  /** Asks for another passphrase in the place of the one there is, of a member whose data is unlocked. */
+  changePassphrase: { method: "POST", path: "/api/v1/profile/passphrase", takesId: false, changesState: true, inSession: true },
+  /** Shows that the next recovery secret was written down, where the keys of the member change too. */
+  confirmNewRecoverySecret: { method: "POST", path: "/api/v1/profile/passphrase/recovery-secret", takesId: false, changesState: true, inSession: true },
   /** Logs out. */
   logout: { method: "POST", path: "/api/v1/logout", takesId: false, changesState: true, inSession: true },
   /** Confirms a request that waits for it, which the server then executes. */
@@ -735,6 +749,12 @@ var routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The adults who were added and wait, for the adults of the household and for who waits. */
+  pendingAdditions: { method: "GET", path: "/api/v1/additions", takesId: false, changesState: false, inSession: true },
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  refuseAddition: { method: "POST", path: "/api/v1/additions/refuse", takesId: false, changesState: true, inSession: true },
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  takeOverAddition: { method: "POST", path: "/api/v1/additions/take-over", takesId: false, changesState: true, inSession: true },
   /** The members, for the instance admin. */
   members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
   /** The remote audit sink, for the instance admin. */
@@ -754,6 +774,12 @@ var routes = {
   clock: { method: "GET", path: "/api/v1/clock", takesId: false, changesState: false, inSession: true },
   /** Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it. */
   acknowledgeClock: { method: "POST", path: "/api/v1/clock/acknowledge", takesId: false, changesState: true, inSession: true },
+  /** The alerts for the account of the session. */
+  alerts: { method: "GET", path: "/api/v1/alerts", takesId: false, changesState: false, inSession: true },
+  /** How many of them it did not mark as seen. */
+  unseenAlerts: { method: "GET", path: "/api/v1/alerts/unseen", takesId: false, changesState: false, inSession: true },
+  /** Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about. */
+  markAlertsSeen: { method: "POST", path: "/api/v1/alerts/seen", takesId: false, changesState: true, inSession: true },
   /** Whether the kill switch holds. */
   killSwitch: { method: "GET", path: "/api/v1/kill-switch", takesId: false, changesState: false, inSession: true },
   /** Triggers the kill switch, at once and without a confirmation by the server. */
@@ -1291,8 +1317,13 @@ function isLoginChallenge(value) {
   return hasFields(value) && typeof value["token"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["timeout_seconds"] === "number";
 }
 function isSessionState(value) {
-  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && isOptionalNumber(value["enrollment_seconds_left"]);
+  return hasFields(value) && typeof value["member"] === "string" && typeof value["proof_minutes"] === "number" && isAccount(value["account"]) && (value["setup"] === void 0 || isSetupStep(value["setup"])) && (value["enrollment"] === void 0 || isEnrollmentStep(value["enrollment"])) && isOptionalNumber(value["enrollment_seconds_left"]) && Array.isArray(value["notices"]) && value["notices"].every(isAccountNotice);
 }
+var NOTICE_KINDS = {
+  one_passkey: null,
+  no_destination: null
+};
+var isAccountNotice = (value) => hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(NOTICE_KINDS, value["kind"]);
 function isAccount(value) {
   if (!hasFields(value)) {
     return false;
@@ -1369,7 +1400,13 @@ function isNamedMember(value) {
   return hasFields(value) && isNewMember(value["member"]) && isOptionalNumber(value["seconds_left"]);
 }
 function isNewPasskey(value) {
-  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["device"] === "string" && isOptionalText(value["name"]) && isOptionalNumber(value["seconds_left"]) && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
+  return isToMake(value) && typeof value["device"] === "string" && isOptionalText(value["name"]) && isOptionalNumber(value["seconds_left"]);
+}
+function isAnotherPasskey(value) {
+  return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one) => typeof one === "string");
+}
+function isToMake(value) {
+  return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
   );
 }
@@ -1401,9 +1438,33 @@ function isStepUpPrompt(value) {
 function isDestinationNext(value) {
   return hasFields(value) && (value["kind"] === "typed" || value["kind"] === "confirmed" && isStepUpPrompt(value["value"]));
 }
+function isPassphraseNext(value) {
+  return hasFields(value) && (value["kind"] === "recovery_secret" && isShownSecret(value["value"]) || value["kind"] === "confirmed" && isStepUpPrompt(value["value"]));
+}
+function isProfile(value) {
+  const isPasskey = (one) => hasFields(one) && typeof one["credential"] === "string" && typeof one["registered_at"] === "string" && ["string", "undefined"].includes(typeof one["signed_in_at"]) && typeof one["is_synced"] === "boolean";
+  const isDestination = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["language"] === "string" && typeof one["confirmed_at"] === "string" && typeof one["is_failing"] === "boolean";
+  return hasFields(value) && Array.isArray(value["passkeys"]) && value["passkeys"].every(isPasskey) && typeof value["devices"] === "number" && (value["destination"] === void 0 || isDestination(value["destination"]));
+}
 function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
+}
+var ADDITION_ENDS = {
+  delay: true,
+  unreached: true,
+  adult_suspended: true,
+  suspended: false,
+  orphaned: false,
+  unchecked: false,
+  due: false
+};
+function isPendingAdditions(value) {
+  const isState = (state) => hasFields(state) && Object.entries(ADDITION_ENDS).some(
+    ([kind, hasEnd]) => state["kind"] === kind && (!hasEnd || hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string")
+  );
+  const isOne = (one) => hasFields(one) && typeof one["member"] === "string" && typeof one["name"] === "string" && ["undefined", "string"].includes(typeof one["added_by"]) && typeof one["is_own"] === "boolean" && typeof one["may_refuse"] === "boolean" && typeof one["enrolled_at"] === "string" && typeof one["is_checked"] === "boolean" && isState(one["state"]);
+  return hasFields(value) && Array.isArray(value["additions"]) && value["additions"].every(isOne);
 }
 function isMemberList(value) {
   const isOne = (one) => hasFields(one) && typeof one["name"] === "string" && typeof one["is_unlocked"] === "boolean" && typeof one["is_suspended"] === "boolean" && typeof one["is_waiting"] === "boolean";
@@ -1427,6 +1488,15 @@ function isAuditView(value) {
 function isClockStatus(value) {
   const isOne = (suspended) => hasFields(suspended) && typeof suspended["suspension"] === "string" && typeof suspended["last_doubt"] === "string" && typeof suspended["cause"] === "string" && ["undefined", "string"].includes(typeof suspended["before"]) && typeof suspended["after"] === "string" && typeof suspended["is_measured"] === "boolean" && typeof suspended["is_own"] === "boolean" && typeof suspended["may_acknowledge"] === "boolean" && Array.isArray(suspended["delays"]);
   return hasFields(value) && typeof value["now"] === "string" && (value["suspended"] === void 0 || isOne(value["suspended"]));
+}
+var isUint64 = (value) => typeof value === "string" && /^\d{1,20}$/.test(value);
+function isUnseenAlerts(value) {
+  return hasFields(value) && isUint64(value["all"]) && isUint64(value["security"]);
+}
+function isAlertList(value) {
+  const isSubject = (subject) => hasFields(subject) && typeof subject["kind"] === "string" && hasFields(subject["value"]) && typeof subject["value"]["kind"] === "string" && (subject["value"]["value"] === void 0 || hasFields(subject["value"]["value"]));
+  const isOne = (one) => hasFields(one) && isUint64(one["id"]) && isSubject(one["subject"]) && typeof one["is_security"] === "boolean" && typeof one["raised_at"] === "string" && typeof one["last_raised_at"] === "string" && isUint64(one["times"]) && ["undefined", "string"].includes(typeof one["over_at"]) && typeof one["is_seen"] === "boolean";
+  return hasFields(value) && Array.isArray(value["alerts"]) && value["alerts"].every(isOne) && isUnseenAlerts(value["left_out"]) && isUint64(value["left_out_seen"]) && typeof value["is_waiting"] === "boolean" && isUint64(value["passkeys"]) && isUint64(value["devices"]);
 }
 function isLogoutScope(value) {
   return hasFields(value) && value["kind"] === "this_session";
@@ -1917,6 +1987,7 @@ var en = {
   "alerts.nothing.explanation": "Compare the topic in the app with the one of Vilicus, letter by letter. Look whether the phone lets the app show notifications. Then send another test.",
   "alerts.nothing.back": "Go back and send another",
   "alerts.kept_in_doubt": "Vilicus did not answer. Reload this page: it says whether this step is done.",
+  "alerts.changed_in_doubt": "Vilicus did not answer. Go back to your account: it says since when alerts go where they go.",
   "alerts.back": "Go back",
   "alerts.confirm": "Vilicus sends a test there. Once it has arrived, alerts for you go there, and no longer to the place before.",
   "alerts.confirm.token": "With the access token you typed.",
@@ -1950,7 +2021,7 @@ var en = {
   "setup.secret.in_doubt": "Vilicus did not answer. Reload this page. If it offers to show a backup secret again, the one on your paper is good for nothing: start again with a new one.",
   "setup.finished": "Vilicus is set up",
   "setup.finished.explanation": "The administrator, the alerts and the backup secret are ready. Next comes the first member of the household.",
-  "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. This version cannot add one yet.",
+  "setup.second_passkey": "You have one passkey. If you lose it, the admin recovery code is the only way back. A second passkey on another device would be a safer one. You can add it under “Your account”.",
   "recovery.title": "Come back as the administrator",
   "recovery.explanation": "This page is for the administrator of Vilicus who lost their passkey. If that is not you, close it.",
   "recovery.code_never_here": "Never type the admin recovery code on this page. It is typed at the server only.",
@@ -2079,9 +2150,86 @@ var en = {
   "passkey.of_member": "The passkey you chose is yours as a member. The one for the administration begins with “Administration”. Try again with that one.",
   "sign_in.two": "You have two passkeys here. The one that begins with “Member” and your name is yours in the household. The one that begins with “Administration” only administers Vilicus.",
   "action.administer": "Administer Vilicus",
+  "notice.one_passkey": "You have only one passkey",
+  "notice.one_passkey.why": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more, and this version of Vilicus cannot let you in again yet. With a second one on another device you go on.",
+  "notice.one_passkey.why.administrator": "If you lose it, or if Vilicus refuses it because it has changed, you cannot sign in any more without the server and the code on your paper. With a second one on another device you go on.",
+  "notice.one_passkey.go": "Add a second passkey",
+  "notice.no_destination": "Alerts do not reach you",
+  "notice.no_destination.why": "For more than a day, Vilicus has had no place where it can alert you when no page is open. If somebody else used your account, you would not learn of it.",
+  "notice.no_destination.go": "Choose where Vilicus alerts you",
+  "profile.title": "Your account",
+  "profile.trying": "One moment.",
+  "profile.back": "Back to your account",
+  "profile.passkeys": "Your passkeys",
+  "profile.passkey.since": "Passkey added on {when:instant}",
+  "profile.passkey.synced": "The service that keeps it for you may copy it to your other devices.",
+  "profile.passkey.bound": "It stays on the device or the security key it was made on.",
+  "profile.passkey.used": "Last used to sign in on {when:instant}",
+  "profile.passkey.unused": "Not used to sign in yet",
+  "profile.passkey.remove": "Remove this passkey",
+  "profile.add": "Add a passkey",
+  "profile.add.how": "Your browser asks where the new one is to be kept: choose another device or a security key. Then you confirm it with a passkey that you have already.",
+  "profile.add.held": "The device you chose has a passkey of yours already. Choose another one.",
+  "profile.add.confirm": "If you confirm, whoever has the new passkey signs in as you.",
+  "profile.add.confirm.with": "Use a passkey that you had before, not the new one. If you do not confirm, the new one opens nothing, and you can delete it from your device.",
+  "profile.add.done": "You can sign in with the new passkey now.",
+  "profile.add.not_done": "The new passkey opens nothing: delete it from the device it is on.",
+  "profile.add.in_doubt": "Go back to your account: if the new passkey is in the list, it is good. If not, it opens nothing: delete it from the device it is on.",
+  "profile.remove.confirm": "If you confirm, this passkey no longer signs you in:",
+  "profile.remove.confirm.sessions": "You are then signed out everywhere else. What is unlocked stays unlocked until its time is over.",
+  "profile.remove.confirm.with": "Confirm with a passkey that you keep, not with this one: it shows that you still have it.",
+  "profile.remove.done": "It opens nothing any more: delete it from your device too.",
+  "profile.remove.not_done": "This passkey is still good. Do not delete it from your device.",
+  "profile.remove.in_doubt": "Do not delete it from your device yet. Go back to your account: as long as it is in the list, it is good.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number} browser is paired with your account.",
+      other: "{devices:number} browsers are paired with your account."
+    }
+  },
+  "profile.passphrase": "It unlocks your data. If somebody may know it, change it now.",
+  "profile.passphrase.locked": "To change it, unlock your data first, on the home page.",
+  "profile.passphrase.not_admitted": "You cannot change it yet. It will be possible once you have what the household shares: “Adults who were added” says how far that is.",
+  "profile.passphrase.not_admitted.meanwhile": "If you fear that somebody knows it, have another adult suspend your account on the server. Then nobody can sign in as you, and neither can you. Your data stays. This version of Vilicus cannot end a suspension yet.",
+  "profile.destination": "Your alerts",
+  "profile.destination.none": "There is no place where Vilicus can alert you.",
+  "profile.destination.server": "Vilicus alerts you through this server:",
+  "profile.destination.failing": "The last alert did not arrive there.",
+  "profile.destination.since": "Since {when:instant}",
+  "profile.destination.changed": "Alerts go where the test arrived from now on. If that is another place than before, one last alert goes to the one before.",
+  "profile.language.everywhere": "It changes on all your devices, and for the alerts too.",
+  "passphrase.title": "Change your passphrase",
+  "passphrase.known": "Could somebody else know the one you have now?",
+  "passphrase.known.no": "No, I just want another one",
+  "passphrase.known.yes": "Yes, or I am not sure",
+  "passphrase.known.choose": "Say first whether somebody else could know it.",
+  "passphrase.keys.why": "Another passphrase alone is not enough then: Vilicus changes your key too.",
+  "passphrase.keys.paper": "You get a new recovery secret. Have pen and paper ready.",
+  "passphrase.keys.locks": "Your data is locked, and you are signed out everywhere else. You unlock it with the new passphrase.",
+  "passphrase.keys.copies": "Whoever has a copy of the server from before still opens what was in it, with the passphrase of that time.",
+  "passphrase.current": "The passphrase you have now",
+  "passphrase.next": "The new one",
+  "passphrase.chosen": "New passphrase",
+  "passphrase.paper": "Write down your new recovery secret",
+  "passphrase.paper.why": "It takes the place of the one on your paper. Nothing has changed yet.",
+  "passphrase.paper.former": "Keep the paper from before until this page says that the change is done. Then it opens nothing any more, and you destroy it.",
+  "passphrase.paper.once": "Write all of it down by hand. Do not take a photo, do not print it and do not save it on this device. If you leave this page now, nothing changes, and this secret is good for nothing.",
+  "passphrase.confirm": "If you confirm, the new passphrase unlocks your data, and the one from before no longer does.",
+  "passphrase.confirm.keys": "Your key changes too: then the paper you just wrote is the good one, and the one from before opens nothing. Keep both until this page says that it is done.",
+  "passphrase.confirm.locks": "Your data is then locked, and you are signed out everywhere else.",
+  "passphrase.done": "Use the new passphrase from now on.",
+  "passphrase.done.keys": "The new paper is the good one. Destroy the one from before: it opens nothing any more. Your data is locked: unlock it on the home page, with the new passphrase.",
+  "passphrase.not_done": "Your passphrase is still the one from before.",
+  "passphrase.not_done.keys": "This change was not made. Cross out the paper you wrote for it: it opens nothing. Keep the one you had. If your data is locked now, unlock it with the passphrase you had. Files that are damaged, or a server without room for a copy of them, can be the reason: another passphrase alone needs no copy.",
+  "passphrase.in_doubt": "Lock your data and unlock it: the passphrase that works is the one that counts.",
+  "passphrase.in_doubt.keys": "Keep both papers. Lock your data and unlock it: if the new passphrase works, the new paper is the good one. If the one from before works, so does the paper from before.",
+  "passphrase.over": "Your data was locked, so the change you began here was not made. If you wrote a new secret down for it, cross that one out. If you changed your passphrase in another window, what that window says counts.",
+  "passphrase.paper.over": "The secret you were shown here is good for nothing any more: this took too long, Vilicus was restarted, or you began again in another window. Cross it out. Nothing was changed here. Start again.",
+  "passphrase.known.no.keys": "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
-  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: the adults have at least a day to refuse you first. “Adults who were added” says how far it is.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -2173,7 +2321,7 @@ var en = {
   "pair.passkey.synchronised": "If your passkeys follow you through an account or a password manager, sign in to it on this device first. If that is not possible here, use the phone that has your passkey.",
   "pair.passkey.phone": "If your passkey is on a phone, have that phone with you, also when this is a new phone, and turn Bluetooth on for both. When the browser asks for the passkey, choose to use another phone, and scan the code it shows. If this browser does not offer that, use another browser.",
   "pair.passkey.security_key": "If it is on a security key, have the key with you: you plug it in here, or hold it to the phone.",
-  "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now, and pair a browser on a device that has your passkey.",
+  "pair.passkey.elsewhere": "If your only passkey is on another computer and stays there, you cannot sign in here. Stop now. Open Vilicus on that computer first, and add another passkey under “Your account”, on your phone or on a security key.",
   "pair.steps": "Then at the server",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
@@ -2390,6 +2538,43 @@ var en = {
   "clock.confirm.goes_on": "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.title": "Adults who were added",
+  "additions.explanation": "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
+  "additions.none": "Nobody waits.",
+  "additions.notice": "Somebody was added as an adult and waits",
+  "additions.notice.look": "Look at it, and refuse this person if needed",
+  "additions.yours": "You were added to this household, and do not have what it shares yet",
+  "additions.by": "Answers for them",
+  "additions.by_you": "You answer for them: they were added at the server with your passphrase, or you took them over. If that was not you, take it back now and change your passphrase.",
+  "additions.since": "Enrolled on {when:instant}.",
+  "additions.delay": "They can be refused at least until {until:instant}.",
+  "additions.unreached": "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and as a rule no longer than {until:instant}.",
+  "additions.adult_suspended": "An adult is suspended and cannot refuse them, so there is more time: as a rule until {until:instant}, or until that suspension ends.",
+  "additions.delay.yours": "An adult can refuse you for a while, as a rule until {until:instant} at the latest. After that you get it once another adult unlocks.",
+  "additions.suspended": "They are suspended, and get nothing. If they are not to come back, refuse them: that ends it for good.",
+  "additions.orphaned": "Since a suspension no adult answers for them. They get nothing until one takes this over.",
+  "additions.orphaned.yours": "No adult answers for you at the moment. Ask one to take your addition over in Vilicus.",
+  "additions.unchecked": "The time is over, but nobody confirmed at the server that this is the person who was named. They get nothing before that.",
+  "additions.unchecked.yours": "The time is over, but nobody confirmed at the server that it is you. Ask the person who added you.",
+  "additions.not_checked": "Nobody confirmed at the server yet that this is the person who was named.",
+  "additions.due": "The time is over: they get what the household shares as soon as an adult unlocks, but not while everything is stopped. Until then they can still be refused.",
+  "additions.due.yours": "The time is over: you get what the household shares once another adult unlocks, but not while everything is stopped. If your data is unlocked then, lock it and unlock it again.",
+  "additions.refuse": "Refuse this person",
+  "additions.take_back": "Take back this addition",
+  "additions.confirm": "You refuse this person, who was added to the household:",
+  "additions.confirm.own": "You take back the addition of this person:",
+  "additions.take_over": "Take this over",
+  "additions.confirm.over": "You answer for this person from now on:",
+  "additions.confirm.over.next": "Every adult has another 24 hours at least to refuse them. After that they get what the household shares, once somebody confirmed at the server who they are and an adult unlocks. Only confirm if you know who they are.",
+  "additions.confirm.lost": "They are signed out at once and cannot sign in any more. What they stored since they enrolled is lost for good. They never had anything of the household.",
+  "additions.confirm.keys": "Their keys are deleted from the server the next time an adult unlocks.",
+  "additions.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.refused.done": "They are signed out and cannot sign in any more. They get nothing of the household.",
+  "additions.refused.not_done": "They were not refused. Go back and look whether they still wait. If they do not and nobody else refused them, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.refused.in_doubt": "Nobody can say yet whether they were refused. Go back and look whether they still wait. If they do not, and no alert says that they were refused, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.taken_over.done": "You answer for them now, and the time to refuse them has begun again.",
+  "additions.taken_over.not_done": "You did not take them over. Go back and look how it stands now.",
+  "additions.taken_over.in_doubt": "Nobody can say yet whether it was done. Go back and look whether they still wait, and how.",
   "audit.title": "What the audit log says about you",
   "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
@@ -2445,6 +2630,12 @@ var en = {
   "audit.did.member.add_adult": "Begin to add an adult",
   "audit.did.member.authorize_addition": "Allow an adult to be added",
   "audit.did.member.cancel_addition": "Stop adding an adult",
+  "audit.did.member.refuse_addition": "Refuse an adult who was added",
+  "audit.did.member.take_over_addition": "Take over the addition of an adult",
+  "audit.did.member.admitted": "Get what the household shares",
+  "audit.did.member.may_refuse_adult": "Ask who can be refused",
+  "audit.did.member.refuse_adult": "Begin to refuse an adult",
+  "audit.did.member.authorize_refusal": "Allow an adult to be refused",
   "audit.did.member.sign_added_out": "Sign out the adult who was added",
   "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
@@ -2455,6 +2646,10 @@ var en = {
   "audit.did.member.logout": "Sign out",
   "audit.did.member.step_up": "Confirm an action with a passkey",
   "audit.did.member.add_passkey": "Add a passkey",
+  "audit.did.member.remove_passkey": "Remove a passkey",
+  "audit.did.member.change_passphrase": "Change the passphrase",
+  "audit.did.member.destination": "Set where a member is alerted",
+  "audit.did.member.change_destination": "Ask to change where a member is alerted",
   "audit.did.member.use_session": "Use a session",
   "audit.did.member.prove_session": "Show with a passkey who is there",
   "audit.did.member.enroll": "Add a member",
@@ -2541,6 +2736,279 @@ var en = {
   "sink.confirm.set": "Vilicus will send the end of its audit log to this address, every quarter of an hour:",
   "sink.confirm.replaces": "If there is a sink already, it gets nothing more. Keep the copy it has.",
   "sink.confirm.remove": "Nothing is sent to this server any more. A change of the audit log by whoever controls the server of Vilicus can then not be found. Keep the copy it has:",
+  "alerts.list.title": "Alerts",
+  "alerts.list.explanation": "What Vilicus has to tell you, the latest first. You see it here whether your data is locked or not.",
+  "alerts.list.seen_means": "Marking an alert as seen is for you alone. It changes nothing of what the alert is about, and settles nothing.",
+  "alerts.list.none": "There is no alert for you.",
+  "alerts.list.asking": "Waiting for your alerts.",
+  "alerts.list.failed": "Your alerts could not be read. There may be some that you do not see here.",
+  "alerts.list.old": "What is below may be out of date.",
+  "alerts.mark": "Mark as seen",
+  "alerts.mark_all": "Mark all shown here as seen",
+  "alerts.seen": "Seen",
+  "alerts.new": "New",
+  "alerts.security": "About security",
+  "alerts.raised": "On {when:instant}",
+  "alerts.raised.first": "For the first time on {when:instant}",
+  "alerts.over": "Over since {when:instant}",
+  "alerts.times": {
+    by: "times",
+    cases: {
+      one: "It happened {times:number} time.",
+      other: "It happened {times:number} times."
+    }
+  },
+  "alerts.left_out": {
+    by: "all",
+    cases: {
+      one: "{all:number} other alert that you have not seen does not fit here. Mark those you have read as seen, and it comes.",
+      other: "{all:number} other alerts that you have not seen do not fit here. Mark those you have read as seen, and they come."
+    }
+  },
+  "alerts.left_out.security": {
+    by: "security",
+    cases: {
+      one: "{security:number} of them is about security.",
+      other: "{security:number} of them are about security."
+    }
+  },
+  "alerts.left_out.seen": {
+    by: "seen",
+    cases: {
+      one: "{seen:number} older alert that you have seen is not shown.",
+      other: "{seen:number} older alerts that you have seen are not shown."
+    }
+  },
+  "alerts.unseen": {
+    by: "all",
+    cases: {
+      one: "{all:number} new alert",
+      other: "{all:number} new alerts"
+    }
+  },
+  "alerts.unseen.security": {
+    by: "all",
+    cases: {
+      one: "{all:number} new alert, about security",
+      other: "{all:number} new alerts, at least one about security"
+    }
+  },
+  "alerts.unread": "Alerts, not read yet",
+  "alerts.show_new": {
+    by: "all",
+    cases: {
+      one: "Show {all:number} alert that came meanwhile",
+      other: "Show {all:number} alerts that came meanwhile"
+    }
+  },
+  "alerts.waiting": "You are not admitted to the household yet, so this page shows only what is about you. A notification can come for something else, which is not for you to see.",
+  "alerts.own": "Your account now",
+  "alerts.own.explanation": "If there is more here than you know of, somebody else may have a way into your account.",
+  "alerts.passkeys": {
+    by: "count",
+    cases: {
+      one: "{count:number} passkey",
+      other: "{count:number} passkeys"
+    }
+  },
+  "alerts.devices": {
+    by: "count",
+    cases: {
+      one: "{count:number} paired browser",
+      other: "{count:number} paired browsers"
+    }
+  },
+  "alerts.unknown": "Vilicus has an alert that this page does not know",
+  "alerts.unknown.do": "The page is older than the server. Load it again to read the alert.",
+  "alert.field.member": "Member",
+  "alert.field.by": "Who did it",
+  "alert.field.in_name_of": "By somebody at the server, with a passphrase typed as that of",
+  "alert.field.kept_passkeys": "Passkeys they keep, which open nothing now: {count:number}",
+  "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
+  "alert.field.passkeys_then": "Passkeys they had then: {count:number}",
+  "alert.field.devices_then": "Paired browsers then, with the new one: {count:number}",
+  "alert.field.paired_then": "Paired browsers then: {count:number}",
+  "alert.field.account": "Whose account",
+  "alert.field.not_as_asked": "It is not as it was asked for.",
+  "alert.field.public": "With an address that the internet may reach.",
+  "alert.field.not_public": "Without an address that the internet can reach.",
+  "alert.field.overlay": "Through an overlay network too, such as Tailscale.",
+  "alert.field.not_added": "Who was to be added",
+  "alert.field.added": "Who was added",
+  "alert.field.refused": "Who was refused",
+  "alert.field.answered_by": "Who answered for them",
+  "alert.field.answered": "That is the adult who answered for them.",
+  "alert.field.stuck_consumer": "What does not end",
+  "alert.field.recipient": "Whose notifications",
+  "alert.field.server": "Server, by the name that the administration typed",
+  "alert.field.range": "Addresses it may have",
+  "alert.field.replaced": "Until then",
+  "alert.field.module": "Part of Vilicus",
+  "alert.field.partition": "Whose data",
+  "alert.field.consumer": "What did not get it",
+  "alert.field.dead_letter": "Number of the event",
+  "alert.field.socket": "Entrance of the server",
+  "alert.field.asked_at": "Asked on {when:instant}",
+  "alert.field.at": "Done on {when:instant}",
+  "alert.field.ends_at": "It ends on {when:instant}",
+  "alert.field.available": "Free: {size:number} MB",
+  "alert.field.required": "Needed: {size:number} MB",
+  "alert.field.entries_before": "Entries before: {count:number}",
+  "alert.field.entries_now": "Entries now: {count:number}",
+  "alert.field.logs": "Logs that were replaced: {count:number}",
+  "alert.field.passkeys": "Passkeys when they were added: {count:number}",
+  "alert.field.devices": "Paired browsers when they were added: {count:number}",
+  "alert.field.from_host": "It was begun at the server.",
+  "alert.field.not_from_host": "It was begun by the administration, in a browser.",
+  "alert.field.is_own": "One of the delays is for something that they asked for themselves.",
+  "alert.field.has_sink": "The remote audit sink is on that server, and gets nothing any more either.",
+  "alert.who.named": "By the name they chose:",
+  "alert.who.gone": "Somebody who is not a member now",
+  "alert.who.administrator": "The administration",
+  "alert.whose.household": "The whole household",
+  "alert.whose.home": "The home",
+  "alert.cause.clock_jump": "The clock of the server jumped.",
+  "alert.cause.clock_behind": "The clock of the server was behind.",
+  "alert.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
+  "alert.change.passkey_added": "A passkey was added.",
+  "alert.change.passkey_removed": "A passkey was removed.",
+  "alert.change.passphrase": "The words that open the data were changed.",
+  "alert.change.passphrase_and_keys": "The words that open the data, the keys and the recovery paper were changed, because somebody else may have known them.",
+  "alert.change.destination": "The alerts go to another place.",
+  "alert.adults.member_key_refused": "The keys of a member did not pass a check",
+  "alert.adults.member_key_refused.do": "Vilicus gave them no access to the data of the household. What is stored of their keys was changed or damaged. Ask the person who looks after the server what its log says.",
+  "alert.adults.wrappers_refused": "The file with the keys of the household was changed",
+  "alert.adults.wrappers_refused.do": "Vilicus did not write what is in it, and refused it. Ask the person who looks after the server who touched the files, and whether a backup can be put back.",
+  "alert.adults.security_delays_suspended": "The clock of the server cannot be trusted",
+  "alert.adults.security_delays_suspended.do": "The delays that protect the household are stopped until somebody has checked the clock. While that is so, a box at the top of each page lets an adult do it. Marking this alert as seen does not.",
+  "alert.adults.suspension_acknowledged": "Somebody confirmed the clock of the server",
+  "alert.adults.suspension_acknowledged.do": "The delays that protect the household go on, each for the time it still lacks. If the clock was wrong then, tell the others and have it set.",
+  "alert.adults.wrappers_missing": "The file with the keys of the household is missing",
+  "alert.adults.wrappers_missing.do": "Nobody can unlock their data until it is put back. Ask the person who looks after the server to put it back from a backup.",
+  "alert.adults.passkey_counter": "A passkey may have been copied",
+  "alert.adults.passkey_counter.do": "Vilicus refused it, because its counter did not go up. If it is yours, do not use it any more: add another one under “Your account”, remove this one there, and tell the person who looks after the server.",
+  "alert.adults.wrappers_unchecked": "Vilicus could not tell whether the keys of the household were up to date",
+  "alert.adults.wrappers_unchecked.do": "It had just got a new file of its own, so an older file of keys would not have been noticed until now. Ask the person who looks after the server whether they put something back.",
+  "alert.adults.wrapper_write_missing": "The last change of the keys of the household is missing",
+  "alert.adults.wrapper_write_missing.do": "Vilicus stopped just before it was written, or somebody put an older file back. Ask the person who looks after the server which of the two it is.",
+  "alert.adults.core_db_behind": "Vilicus runs on an older copy of its own file",
+  "alert.adults.core_db_behind.do": "The delays and the alerts in it are those of that day, and newer ones may be missing. Ask the person who looks after the server whether they put a backup back. If not, somebody else did.",
+  "alert.adults.certificate_expiring": "The certificate of Vilicus ends soon",
+  "alert.adults.certificate_expiring.do": "After that day, browsers refuse to open Vilicus. Remind the person who looks after the server to renew it.",
+  "alert.adults.audit_chain_broken": "The audit log was changed or damaged",
+  "alert.adults.audit_chain_broken.do": "It says who did what in Vilicus, and what it says of the time before may be false. Your data is not touched by this. The administration has the same alert: ask what happened, and ask somebody else as well if the answer does not convince you.",
+  "alert.adults.private_destination_named": "Vilicus may now reach a server on the household network",
+  "alert.adults.private_destination_named.do": "The administration named it. If nobody at home knows this server, ask why it was done.",
+  "alert.adults.member_enrolled": "Somebody is a member of the household now",
+  "alert.adults.member_enrolled.do": "If you do not know them, or nobody told you, ask the person who looks after the server at once. This version cannot remove a member yet.",
+  "alert.adults.private_destination_removed": "Vilicus may not reach a server on the household network any more",
+  "alert.adults.private_destination_removed.do": "The administration took it back. If your alerts went through that server, no notification reaches you any more, and you find them only here.",
+  "alert.adults.audit_sink_set": "The end of the audit log is now copied to another server",
+  "alert.adults.audit_sink_set.do": "The administration set it. A server that was set before gets nothing any more. If you do not know this server, ask whose it is.",
+  "alert.adults.audit_sink_removed": "The audit log is not copied to another server any more",
+  "alert.adults.audit_sink_removed.do": "The administration removed that server. Whoever controls the server of Vilicus could now change the log without anybody noticing. Ask why it was done.",
+  "alert.adults.audit_sink_unreached": "The server with the copy of the audit log takes nothing",
+  "alert.adults.audit_sink_unreached.do": "Until it does again, a change of the log would not be seen from there. Ask the person who looks after the server to see whether that server runs.",
+  "alert.adults.administrator_recovered": "The administration of Vilicus has a new passkey",
+  "alert.adults.administrator_recovered.do": "Somebody used the recovery paper of the administration, and what it had before is over. This opens nothing of yours. If none of you did it, somebody has that paper and controls the server: take the server off the network before it is used again.",
+  "alert.adults.admin_code_replacing": "The administration asked for a new recovery paper",
+  "alert.adults.admin_code_replacing.do": "The one there is may be lost, or somebody else may have read it. It stays good until the server has made the next one. If none of you asked, somebody else has the browser and the passkey of the administration: tell the person who looks after the server at once.",
+  "alert.adults.administrator_unchecked": "Whose passkey the administration has was not checked",
+  "alert.adults.administrator_unchecked.do": "That step was passed over at the server, so the passkey may be somebody else’s. Ask the person who looks after the server to have it checked: they ask for another recovery paper in the administration, then run “sudo vilicus bootstrap finish” at the server.",
+  "alert.adults.wrong_passphrases_at_host": "Somebody failed several times in a row, at the server, to act as a member",
+  "alert.adults.wrong_passphrases_at_host.do": "If it was not that member, somebody who controls the server tries to guess what unlocks their data. Find out who it is.",
+  "alert.adults.adult_added": "Another adult was added to the household",
+  "alert.adults.adult_added.do": "They have no data of the household yet. Any adult can refuse them, for a day at least: under “Adults who were added”, or at the server with “sudo vilicus member veto”. If nobody told you, ask the member in whose name it was done. If it was not them, somebody else can act in their name at the server: refuse the new member, take the server off the network, and find out who.",
+  "alert.adults.addition_ended": "Somebody was not added to the household after all",
+  "alert.adults.addition_ended.do": "The time was over, the data of the member who added them was locked, or Vilicus stopped. To add them still, it has to be begun again at the server.",
+  "alert.adults.adult_admitted": "An adult who was added is admitted to the household",
+  "alert.adults.adult_admitted.do": "Nobody refused them in time. They have what the household shares from their next unlock on. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
+  "alert.adults.addition_taken_over": "An adult took over the addition of somebody",
+  "alert.adults.addition_taken_over.do": "No adult answered for them since a suspension. The time to refuse them has begun again: “Adults who were added” says until when.",
+  "alert.adults.adult_refused": "Somebody who was added to the household was refused",
+  "alert.adults.adult_refused.do": "They cannot sign in any more, and got nothing of what the household shares. What they stored is lost. To add them still, it has to be begun again at the server. If nobody told you, ask the adult named here whether it was them.",
+  "alert.adults.member_suspended": "A member is suspended",
+  "alert.adults.member_suspended.do": "They are signed out everywhere and cannot come in until the suspension is lifted, which this version cannot do yet. None of their data is lost. Somebody they added waits until another adult takes that over, under “Adults who were added”. If nobody told you, ask the member in whose name it was done: somebody else may have done it at the server.",
+  "alert.adults.exposure_changing": "Where Vilicus can be reached is about to change",
+  "alert.adults.exposure_changing.do": "Another alert says where it can be reached since. If none comes, or if nobody told you of the change, ask who has access to the server.",
+  "alert.adults.exposure_changed": "Where Vilicus can be reached has changed",
+  "alert.adults.exposure_changed.do": "If nobody told you, ask who has access to the server.",
+  "alert.adults.exposure_unknown": "Vilicus does not know from where it can be reached",
+  "alert.adults.exposure_unknown.do": "Somebody changed it at the server. The internet may reach the page where one signs in. “sudo vilicus status” at the server looks again. If nobody told you, ask who has access to the server.",
+  "alert.adults.device_paired": "A browser was paired with a member at the server",
+  "alert.adults.device_paired.do": "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
+  "alert.adults.account_changed": "An account was changed",
+  "alert.adults.account_changed.do": "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey that is not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
+  "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
+  "alert.adults.kill_switch_triggered.do": "What each of you had unlocked was locked with it: unlock it again as usual. They stay stopped until an adult lets them act again, from the notice on each page. Ask first why they were stopped.",
+  "alert.adults.kill_switch_lifted": "An adult let the assistants and the plugins act again",
+  "alert.adults.kill_switch_lifted.do": "It takes the passkey of that adult. If it was not them, stop everything once more, and look with them at who can use their devices.",
+  "alert.administrator.migration_failed": "A file could not be brought to the new version",
+  "alert.administrator.migration_failed.do": "The file is kept as it was, and that part of Vilicus does not run for this data. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.newer_than_code": "A file is newer than this version of Vilicus",
+  "alert.administrator.newer_than_code.do": "That part of Vilicus does not run for this data. Was an older version installed? Put the newer one back.",
+  "alert.administrator.dead_letter": "A part of Vilicus did not manage to handle an event",
+  "alert.administrator.dead_letter.do": "Vilicus keeps the event aside, and the next ones go on. This version cannot send it again yet. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.module_faulted": "A part of Vilicus failed and is stopped",
+  "alert.administrator.module_faulted.do": "What it was doing was undone, and it does nothing more for this data. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.event_expired": "An event waited too long",
+  "alert.administrator.event_expired.do": "The part of Vilicus that should have got it was not there in time. The event is kept aside, and this version cannot send it again yet. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.no_space_to_migrate": "The disk of the server is too full",
+  "alert.administrator.no_space_to_migrate.do": "A file could not be brought to the new version, and is kept as it was. Make room on the disk: Vilicus tries again at the next unlock.",
+  "alert.administrator.file_not_served": "A file could not be opened",
+  "alert.administrator.file_not_served.do": "Nothing of it is shown until the next unlock, when Vilicus tries again. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.malformed_outbox_row": "An event in a file could not be read",
+  "alert.administrator.malformed_outbox_row.do": "Vilicus passed it over, and the next ones go on. The file may be damaged. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.link_refused": "A link between two parts of Vilicus was refused",
+  "alert.administrator.link_refused.do": "It led to nothing that exists, and was not kept. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.consumer_stuck": "A part of Vilicus does not come to an end",
+  "alert.administrator.consumer_stuck.do": "It serves that data again once Vilicus was restarted: “sudo systemctl restart vilicus.target”.",
+  "alert.administrator.clocks_moved": "The clock of the server moved",
+  "alert.administrator.clocks_moved.do": "No delay was running, so nothing is stopped. See that the server sets its clock by itself.",
+  "alert.administrator.core_db_opened_late": "Vilicus could open its own file only some time after it started",
+  "alert.administrator.core_db_opened_late.do": "Until then no delay went on and no alert was sent. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.intruder_refused": "A program tried to talk to Vilicus in the place of another",
+  "alert.administrator.intruder_refused.do": "Vilicus refused it. No program of the server should do that. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.socket_stuck": "A program of the server keeps Vilicus from answering the others",
+  "alert.administrator.socket_stuck.do": "Stop that program. If that does not help, restart Vilicus: “sudo systemctl restart vilicus.target”. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.egress_proxy_away": "Vilicus cannot reach the network",
+  "alert.administrator.egress_proxy_away.do": "Until it can, it sends no notification, among other things. Its log says why: “sudo journalctl -u vilicus-egress”.",
+  "alert.administrator.audit_writer_away": "The audit log takes no entry",
+  "alert.administrator.audit_writer_away.do": "Until it does, Vilicus refuses what cannot be undone, and keeps the entries of the rest aside. Its log says why: “sudo journalctl -u vilicus-audit”.",
+  "alert.administrator.audit_spool_full": "There is hardly any room left for the entries of the audit log",
+  "alert.administrator.audit_spool_full.do": "The log takes none, and those that wait fill the space there is. Vilicus refuses more and more until it is solved. Its log says why: “sudo journalctl -u vilicus-audit”.",
+  "alert.administrator.audit_spool_altered": "Somebody changed an entry that waited for the audit log",
+  "alert.administrator.audit_spool_altered.do": "It is missing in the log now. Only somebody who controls the server can do that. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.audit_entry_lost": "An entry may be missing in the audit log",
+  "alert.administrator.audit_entry_lost.do": "Something was done or refused, and the log may not have it. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.audit_entry_refused": "An entry will not be in the audit log",
+  "alert.administrator.audit_entry_refused.do": "The log has another one in its place, or it cannot be read any more. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.audit_log_replaced": "Another audit log took the place of the last one",
+  "alert.administrator.audit_log_replaced.do": "If you began a new log yourself, this is what to expect. If not, look for the old one in your backups. You are told again each day until you run “sudo vilicus audit acknowledge” at the server. Marking this alert as seen does not do that.",
+  "alert.administrator.audit_end_lost": "The audit log lost its last entries",
+  "alert.administrator.audit_end_lost.do": "Its end was cut, an older copy was put back, or the file is damaged. If you did not mean it, keep a copy of the log, and look for the last whole one in your backups. You are told again each day until you run “sudo vilicus audit acknowledge” at the server. Marking this alert as seen does not do that.",
+  "alert.administrator.audit_end_unchecked": "Vilicus does not know whether the audit log still has its end",
+  "alert.administrator.audit_end_unchecked.do": "If it was cut, that is not noticed for now. At the server, run “sudo vilicus audit verify”.",
+  "alert.administrator.audit_chain_broken": "The audit log was changed or damaged",
+  "alert.administrator.audit_chain_broken.do": "Keep a copy of it as it is, and find out what changed it. At the server, “sudo vilicus status” says where, and “sudo vilicus audit verify” checks it again. The adults have this alert too.",
+  "alert.administrator.audit_chain_unchecked": "The audit log has not been checked for two weeks",
+  "alert.administrator.audit_chain_unchecked.do": "Each check fails, so a change would not be noticed. At the server, run “sudo vilicus audit verify”.",
+  "alert.administrator.member_enrolled": "The household has its first member",
+  "alert.administrator.member_enrolled.do": "If it was neither you nor somebody you let do it, somebody else has the administration or controls the server, and nothing in this household is yours alone. Stop Vilicus with “sudo systemctl stop vilicus.target”, and find out who it is before you set it up again.",
+  "alert.administrator.household_unknown": "The files of Vilicus do not belong together",
+  "alert.administrator.household_unknown.do": "One of them is older than the others, or they are of two installations. No member can sign in. Nothing is lost: put all files of one backup back together, then run “sudo systemctl restart vilicus.target”.",
+  "alert.administrator.gateway_socket_missing": "Vilicus could serve nobody over the network",
+  "alert.administrator.gateway_socket_missing.do": "If that is so again, run “sudo systemctl restart vilicus.target” at the server. The log of the server says more: “sudo journalctl -u vilicus-core”.",
+  "alert.administrator.certificate_expiring": "The certificate of Vilicus ends soon",
+  "alert.administrator.certificate_expiring.do": "After that day, browsers refuse to open Vilicus. Put a renewed one in its place at the server.",
+  "alert.administrator.notifications_held": "There were too many notifications in an hour",
+  "alert.administrator.notifications_held.do": "Vilicus held some back. The next one tells of all that waits, and no alert is lost: each is on this page of the account it is for.",
+  "alert.administrator.administrator_unchecked": "It was not checked that the passkey of the administration is yours",
+  "alert.administrator.administrator_unchecked.do": "That step was passed over at the server, so the passkey may be somebody else’s. Ask for another recovery paper on the home page, then run “sudo vilicus bootstrap finish” at the server, with a private window open.",
+  "alert.administrator.account_changed": "Your account was changed",
+  "alert.administrator.account_changed.do": "If it was you, there is nothing to do. If not, or if there is a passkey or a browser more than you know of, somebody else came in as you. Look at “Your account”, remove the passkey that is not yours, and tell the person who looks after the server at once.",
+  "alert.administrator.alerts_dropped": "There were too many alerts to keep them all",
+  "alert.administrator.alerts_dropped.do": "Some that were not about security are gone, and are not shown here. The log of the server says more: “sudo journalctl -u vilicus-core”.",
   "text.foreign": "{words:text}",
   "text.empty": "This text is empty.",
   "content.asking": "Waiting for the content.",
@@ -2659,6 +3127,8 @@ var en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.member_addition.over": "This person does not wait any more: somebody refused them, or took them over.",
+  "error.member_addition.admitted": "This person was admitted meanwhile and has what the household shares. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
   "error.kill_switch.not_kept": "Everything is stopped, but the server could not store it: it lasts until Vilicus is started again, and nobody was told. Try once more.",
   "error.kill_switch.changed": "This changed in the meantime. Look at it once more.",
   "error.kill_switch.not_theirs": "Only an adult can have the assistants act again. Ask one of them.",
@@ -2667,6 +3137,13 @@ var en = {
   "error.clock.not_theirs": "You cannot confirm this yourself. Ask another adult.",
   "error.audit_sink.url": "This is not an address Vilicus can send to. It is https://, the name of a server, its port if that is not 443, and a path of plain letters, digits, hyphens, dots and slashes.",
   "error.audit_sink.unknown": "This sink is not set any more. Reload the page.",
+  "error.passphrase.unchanged": "This is the passphrase you have already. Choose another one.",
+  "error.unlock.needed": "Your data has to be unlocked for this. Unlock it, and start again.",
+  "error.passkey.last": "This is your only passkey. Add another one first.",
+  "error.passkey.confirms_itself": "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
+  "error.passphrase.not_admitted": "You can only change your passphrase once you have what the household shares. “Adults who were added” says how far that is. Nothing has changed.",
+  "error.passphrase.no_room": "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
+  "error.account.being_checked": "Your passkey, or this browser, is still to be checked at the server. Finish that there first, then come back.",
   "error.audit_log.unread": "Vilicus could not read its audit log just now. This does not mean that it is empty. Try again in a moment.",
   "error.audit_log.in_flight": "The audit log is being read for you already, in another tab or browser. Try again in a moment.",
   "error.audit_log.locked": "Your data is locked, and what the audit log says about you with it. Unlock it on the home page.",
@@ -2773,6 +3250,7 @@ var fr = {
   "alerts.nothing.explanation": "Compare lettre par lettre le sujet de l’application avec celui de Vilicus. Regarde si le téléphone autorise l’application à montrer des notifications. Puis envoie un autre test.",
   "alerts.nothing.back": "Revenir et en envoyer un autre",
   "alerts.kept_in_doubt": "Vilicus n’a pas répondu. Recharge cette page : elle dit si cette étape est faite.",
+  "alerts.changed_in_doubt": "Vilicus n’a pas répondu. Reviens à ton compte : il dit depuis quand les alertes vont là où elles vont.",
   "alerts.back": "Revenir",
   "alerts.confirm": "Vilicus y envoie un test. Une fois le test arrivé, tes alertes vont là, et plus à l’endroit d’avant.",
   "alerts.confirm.token": "Avec le jeton d’accès que tu as tapé.",
@@ -2806,7 +3284,7 @@ var fr = {
   "setup.secret.in_doubt": "Vilicus n’a pas répondu. Recharge cette page. Si elle propose encore de montrer un secret, celui de ton papier ne sert plus à rien : recommence avec un nouveau.",
   "setup.finished": "Vilicus est prêt",
   "setup.finished.explanation": "L’administrateur, les alertes et le secret de sauvegarde sont prêts. Il reste à ajouter le premier membre du foyer.",
-  "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Cette version ne sait pas encore l’ajouter.",
+  "setup.second_passkey": "Tu as une seule clé d’accès. Si tu la perds, le code de secours de l’administrateur est le seul moyen de revenir. Une deuxième clé d’accès, sur un autre appareil, serait plus sûre. Tu peux l’ajouter sous « Ton compte ».",
   "recovery.title": "Revenir comme administrateur",
   "recovery.explanation": "Cette page sert à l’administrateur de Vilicus qui a perdu sa clé d’accès. Si ce n’est pas toi, ferme-la.",
   "recovery.code_never_here": "Ne tape jamais le code de secours de l’administrateur sur cette page. Il se tape uniquement sur le serveur.",
@@ -2936,9 +3414,87 @@ var fr = {
   "passkey.of_member": "La clé d’accès que tu as choisie est la tienne comme membre. Celle de l’administration commence par « Administration ». Réessaie avec elle.",
   "sign_in.two": "Tu as deux clés d’accès ici. Celle qui commence par « Membre » et ton nom est la tienne dans le foyer. Celle qui commence par « Administration » ne sert qu’à administrer Vilicus.",
   "action.administer": "Administrer Vilicus",
+  "notice.one_passkey": "Tu n’as qu’une clé d’accès",
+  "notice.one_passkey.why": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter, et cette version de Vilicus ne sait pas encore te faire revenir. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.why.administrator": "Si tu la perds, ou si Vilicus la refuse parce qu’elle a changé, tu ne peux plus te connecter sans le serveur et le code de ton papier. Avec une deuxième, sur un autre appareil, tu continues.",
+  "notice.one_passkey.go": "Ajouter une deuxième clé d’accès",
+  "notice.no_destination": "Les alertes ne te parviennent pas",
+  "notice.no_destination.why": "Depuis plus d’un jour, Vilicus n’a aucun endroit où t’alerter quand aucune page n’est ouverte. Si quelqu’un d’autre utilisait ton compte, tu ne l’apprendrais pas.",
+  "notice.no_destination.go": "Choisir où Vilicus t’alerte",
+  "profile.title": "Ton compte",
+  "profile.trying": "Un instant.",
+  "profile.back": "Revenir à ton compte",
+  "profile.passkeys": "Tes clés d’accès",
+  "profile.passkey.since": "Clé d’accès ajoutée le {when:instant}",
+  "profile.passkey.synced": "Le service qui la garde pour toi peut la copier sur tes autres appareils.",
+  "profile.passkey.bound": "Elle reste sur l’appareil ou la clé de sécurité où elle a été créée.",
+  "profile.passkey.used": "Dernière connexion avec elle le {when:instant}",
+  "profile.passkey.unused": "Aucune connexion avec elle jusqu’ici",
+  "profile.passkey.remove": "Retirer cette clé d’accès",
+  "profile.add": "Ajouter une clé d’accès",
+  "profile.add.how": "Ton navigateur demande où garder la nouvelle : choisis un autre appareil ou une clé de sécurité. Ensuite, tu la confirmes avec une clé d’accès que tu as déjà.",
+  "profile.add.held": "L’appareil choisi a déjà une clé d’accès à toi. Prends-en un autre.",
+  "profile.add.confirm": "Si tu confirmes, qui a la nouvelle clé d’accès se connecte à ta place.",
+  "profile.add.confirm.with": "Prends une clé d’accès que tu avais avant, pas la nouvelle. Si tu ne confirmes pas, la nouvelle n’ouvre rien, et tu peux l’effacer de ton appareil.",
+  "profile.add.done": "Tu peux maintenant te connecter avec la nouvelle clé d’accès.",
+  "profile.add.not_done": "La nouvelle clé d’accès n’ouvre rien : efface-la de l’appareil où elle est.",
+  "profile.add.in_doubt": "Reviens à ton compte : si la nouvelle clé d’accès est dans la liste, elle est bonne. Sinon elle n’ouvre rien : efface-la de l’appareil où elle est.",
+  "profile.remove.confirm": "Si tu confirmes, cette clé d’accès ne te connecte plus :",
+  "profile.remove.confirm.sessions": "Toutes tes autres sessions prennent alors fin. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée.",
+  "profile.remove.confirm.with": "Confirme avec une clé d’accès que tu gardes, pas avec celle-ci : cela montre que tu l’as encore.",
+  "profile.remove.done": "Elle n’ouvre plus rien : efface-la aussi de ton appareil.",
+  "profile.remove.not_done": "Cette clé d’accès est toujours bonne. Ne l’efface pas de ton appareil.",
+  "profile.remove.in_doubt": "Ne l’efface pas encore de ton appareil. Reviens à ton compte : tant qu’elle est dans la liste, elle est bonne.",
+  "profile.devices": {
+    by: "devices",
+    cases: {
+      one: "{devices:number} navigateur est associé à ton compte.",
+      many: "{devices:number} de navigateurs sont associés à ton compte.",
+      other: "{devices:number} navigateurs sont associés à ton compte."
+    }
+  },
+  "profile.passphrase": "Elle déverrouille tes données. Si quelqu’un peut la connaître, change-la maintenant.",
+  "profile.passphrase.locked": "Pour la changer, déverrouille d’abord tes données, sur la page d’accueil.",
+  "profile.passphrase.not_admitted": "Tu ne peux pas encore la changer. Ce sera possible quand tu auras ce que le foyer partage : « Adultes ajoutés » dit où ça en est.",
+  "profile.passphrase.not_admitted.meanwhile": "Si tu crains que quelqu’un la connaisse, demande à un autre adulte de suspendre ton compte sur le serveur. Plus personne ne pourra alors se connecter à ta place, et toi non plus. Tes données restent. Cette version de Vilicus ne sait pas encore mettre fin à une suspension.",
+  "profile.destination": "Tes alertes",
+  "profile.destination.none": "Il n’y a aucun endroit où Vilicus peut t’alerter.",
+  "profile.destination.server": "Vilicus t’alerte par ce serveur :",
+  "profile.destination.failing": "La dernière alerte n’y est pas arrivée.",
+  "profile.destination.since": "Depuis le {when:instant}",
+  "profile.destination.changed": "Les alertes vont maintenant là où le test est arrivé. Si ce n’est pas le même endroit qu’avant, une dernière alerte part vers celui d’avant.",
+  "profile.language.everywhere": "Elle change sur tous tes appareils, et pour les alertes aussi.",
+  "passphrase.title": "Changer ta phrase secrète",
+  "passphrase.known": "Est-ce que quelqu’un d’autre peut connaître celle que tu as maintenant ?",
+  "passphrase.known.no": "Non, j’en veux juste une autre",
+  "passphrase.known.yes": "Oui, ou je ne sais pas",
+  "passphrase.known.choose": "Dis d’abord si quelqu’un d’autre peut la connaître.",
+  "passphrase.keys.why": "Une autre phrase secrète ne suffit pas dans ce cas : Vilicus change aussi ta clé.",
+  "passphrase.keys.paper": "Tu reçois un nouveau secret de secours. Prépare de quoi écrire.",
+  "passphrase.keys.locks": "Tes données sont verrouillées, et toutes tes autres sessions prennent fin. Tu les déverrouilles avec la nouvelle phrase secrète.",
+  "passphrase.keys.copies": "Qui a une copie du serveur d’avant ouvre toujours ce qu’elle contient, avec la phrase secrète de ce moment-là.",
+  "passphrase.current": "La phrase secrète que tu as maintenant",
+  "passphrase.next": "La nouvelle",
+  "passphrase.chosen": "Nouvelle phrase secrète",
+  "passphrase.paper": "Note ton nouveau secret de secours",
+  "passphrase.paper.why": "Il remplace celui de ton papier. Rien n’a encore changé.",
+  "passphrase.paper.former": "Garde le papier d’avant tant que cette page ne dit pas que le changement est fait. Ensuite il n’ouvre plus rien, et tu le détruis.",
+  "passphrase.paper.once": "Note-le en entier, à la main. Ne le prends pas en photo, ne l’imprime pas et ne l’enregistre pas sur cet appareil. Si tu quittes cette page maintenant, rien ne change, et ce secret ne sert à rien.",
+  "passphrase.confirm": "Si tu confirmes, la nouvelle phrase secrète déverrouille tes données, et celle d’avant ne le fait plus.",
+  "passphrase.confirm.keys": "Ta clé change aussi : le papier que tu viens d’écrire est alors le bon, et celui d’avant n’ouvre plus rien. Garde les deux tant que cette page ne dit pas que c’est fait.",
+  "passphrase.confirm.locks": "Tes données sont alors verrouillées, et toutes tes autres sessions prennent fin.",
+  "passphrase.done": "Utilise la nouvelle phrase secrète à partir de maintenant.",
+  "passphrase.done.keys": "Le nouveau papier est le bon. Détruis celui d’avant : il n’ouvre plus rien. Tes données sont verrouillées : déverrouille-les sur la page d’accueil, avec la nouvelle phrase secrète.",
+  "passphrase.not_done": "Ta phrase secrète est toujours celle d’avant.",
+  "passphrase.not_done.keys": "Ce changement n’a pas été fait. Raye le papier que tu as écrit pour lui : il n’ouvre rien. Garde celui que tu avais. Si tes données sont maintenant verrouillées, déverrouille-les avec la phrase secrète que tu avais. Des fichiers abîmés, ou un serveur sans place pour les copier, peuvent en être la cause : changer la phrase secrète seule ne demande pas de copie.",
+  "passphrase.in_doubt": "Verrouille tes données et déverrouille-les : la phrase secrète qui marche est la bonne.",
+  "passphrase.in_doubt.keys": "Garde les deux papiers. Verrouille tes données et déverrouille-les : si la nouvelle phrase secrète marche, le nouveau papier est le bon. Si c’est celle d’avant, le papier d’avant est le bon.",
+  "passphrase.over": "Tes données ont été verrouillées, donc le changement commencé ici n’a pas été fait. Si tu as noté un nouveau secret pour lui, raye-le. Si tu as changé ta phrase secrète dans une autre fenêtre, c’est ce que dit cette fenêtre qui compte.",
+  "passphrase.paper.over": "Le secret affiché ici ne sert plus à rien : cela a pris trop de temps, Vilicus a redémarré, ou tu as recommencé dans une autre fenêtre. Raye-le. Rien n’a été changé ici. Recommence.",
+  "passphrase.known.no.keys": "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
-  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert : cette version de Vilicus ne sait pas encore le faire.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert : les adultes ont d’abord au moins un jour pour te refuser. « Adultes ajoutés » dit où ça en est.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -3039,7 +3595,7 @@ var fr = {
   "pair.passkey.synchronised": "Si tes clés d’accès te suivent grâce à un compte ou à un gestionnaire de mots de passe, connecte-toi d’abord à lui sur cet appareil. Si ce n’est pas possible ici, utilise le téléphone qui a ta clé d’accès.",
   "pair.passkey.phone": "Si ta clé d’accès est sur un téléphone, garde ce téléphone avec toi, même si tu es ici sur un nouveau téléphone, et active le Bluetooth sur les deux. Quand le navigateur demande la clé d’accès, choisis d’utiliser un autre téléphone, et scanne le code affiché. Si ce navigateur ne le propose pas, prends-en un autre.",
   "pair.passkey.security_key": "Si elle est sur une clé de sécurité, garde-la avec toi : tu la branches ici, ou tu la poses contre le téléphone.",
-  "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là, et associe un navigateur sur un appareil qui a ta clé d’accès.",
+  "pair.passkey.elsewhere": "Si ta seule clé d’accès est sur un autre ordinateur et n’en sort pas, tu ne pourras pas te connecter ici. Arrête-toi là. Ouvre d’abord Vilicus sur cet ordinateur, et ajoute une autre clé d’accès sous « Ton compte », sur ton téléphone ou sur une clé de sécurité.",
   "pair.steps": "Ensuite, sur le serveur",
   "pair.command": "sudo vilicus device pair",
   "pair.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
@@ -3262,6 +3818,43 @@ var fr = {
   "clock.confirm.goes_on": "Les délais reprennent alors. Aucun ne raccourcit : chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
+  "additions.title": "Adultes ajoutés",
+  "additions.explanation": "Un adulte ajouté reçoit ce que le foyer partage au bout d’un jour au moins, quand un autre adulte déverrouille. D’ici là, chaque adulte peut refuser cette personne.",
+  "additions.none": "Personne n’attend.",
+  "additions.notice": "Une personne a été ajoutée comme adulte et attend",
+  "additions.notice.look": "Voir cet ajout, et refuser cette personne si besoin",
+  "additions.yours": "Ton ajout à ce foyer est en attente : tu n’as pas encore ce qu’il partage",
+  "additions.by": "Répond de cette personne",
+  "additions.by_you": "Tu réponds de cette personne : l’ajout a été fait sur le serveur avec ta phrase secrète, ou tu l’as repris à ton compte. Si ce n’était pas toi, annule-le maintenant et change ta phrase secrète.",
+  "additions.since": "Inscription le {when:instant}.",
+  "additions.delay": "Un refus est possible au moins jusqu’au {until:instant}.",
+  "additions.unreached": "Les notifications d’un adulte n’arrivent pas, donc il reste plus de temps pour refuser : jusqu’à ce qu’elles arrivent, et en principe au plus tard jusqu’au {until:instant}.",
+  "additions.adult_suspended": "Un adulte est suspendu et ne peut pas refuser, donc il reste plus de temps : en principe jusqu’au {until:instant}, ou jusqu’à la fin de cette suspension.",
+  "additions.delay.yours": "Un adulte peut te refuser pendant un certain temps, en principe au plus tard jusqu’au {until:instant}. Ensuite, tu reçois ce partage quand un autre adulte déverrouille.",
+  "additions.suspended": "Cette personne est suspendue et ne reçoit rien. Si elle ne doit pas revenir, refuse-la : c’est définitif.",
+  "additions.orphaned": "Depuis une suspension, aucun adulte ne répond de cette personne. Elle ne reçoit rien tant qu’un adulte ne reprend pas cet ajout à son compte.",
+  "additions.orphaned.yours": "Aucun adulte ne répond de toi pour le moment. Demande à un adulte de reprendre ton ajout à son compte dans Vilicus.",
+  "additions.unchecked": "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien la personne nommée. Elle ne reçoit rien avant.",
+  "additions.unchecked.yours": "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien toi. Demande à la personne qui a fait ton ajout.",
+  "additions.not_checked": "Personne n’a encore confirmé sur le serveur que c’est bien la personne nommée.",
+  "additions.due": "Le délai est passé : cette personne reçoit ce que le foyer partage dès qu’un adulte déverrouille, mais pas tant que tout est arrêté. D’ici là, un refus reste possible.",
+  "additions.due.yours": "Le délai est passé : tu reçois ce que le foyer partage quand un autre adulte déverrouille, mais pas tant que tout est arrêté. Si tes données sont alors déverrouillées, verrouille-les puis déverrouille-les.",
+  "additions.refuse": "Refuser cette personne",
+  "additions.take_back": "Annuler cet ajout",
+  "additions.confirm": "Tu refuses cette personne, qui a été ajoutée au foyer :",
+  "additions.confirm.own": "Tu annules l’ajout de cette personne :",
+  "additions.take_over": "Reprendre cet ajout à mon compte",
+  "additions.confirm.over": "Tu réponds désormais de cette personne :",
+  "additions.confirm.over.next": "Chaque adulte a de nouveau 24 heures au moins pour la refuser. Ensuite, elle reçoit ce que le foyer partage, une fois son identité confirmée sur le serveur et quand un adulte déverrouille. Ne confirme que si tu sais qui c’est.",
+  "additions.confirm.lost": "Sa session se ferme tout de suite et elle ne peut plus se connecter. Ce qu’elle a enregistré depuis son inscription est perdu pour de bon. Elle n’a jamais rien eu du foyer.",
+  "additions.confirm.keys": "Ses clés sont effacées du serveur la prochaine fois qu’un adulte déverrouille.",
+  "additions.confirm.told": "Chaque adulte apprend que c’est toi. Le journal d’audit le garde.",
+  "additions.refused.done": "Sa session est fermée et elle ne peut plus se connecter. Elle ne reçoit rien du foyer.",
+  "additions.refused.not_done": "Cette personne n’a pas été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si personne d’autre ne l’a refusée, elle a maintenant ce que le foyer partage : fais-la suspendre sur le serveur avec « sudo vilicus member suspend ».",
+  "additions.refused.in_doubt": "On ne sait pas encore si cette personne a été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si aucune alerte ne dit qu’elle a été refusée, elle a maintenant ce que le foyer partage : fais-la suspendre sur le serveur avec « sudo vilicus member suspend ».",
+  "additions.taken_over.done": "Tu réponds maintenant de cette personne, et le délai pour la refuser a recommencé.",
+  "additions.taken_over.not_done": "Tu n’as pas repris cet ajout à ton compte. Reviens à la liste pour voir où il en est.",
+  "additions.taken_over.in_doubt": "On ne sait pas encore si c’est fait. Reviens à la liste pour voir si cette personne attend encore, et où en est l’ajout.",
   "audit.title": "Ce que le journal d’audit dit de toi",
   "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi ou en ton nom, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
   "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
@@ -3317,6 +3910,12 @@ var fr = {
   "audit.did.member.add_adult": "Commencer l’ajout d’un adulte",
   "audit.did.member.authorize_addition": "Autoriser l’ajout d’un adulte",
   "audit.did.member.cancel_addition": "Arrêter l’ajout d’un adulte",
+  "audit.did.member.refuse_addition": "Refuser un adulte ajouté",
+  "audit.did.member.take_over_addition": "Reprendre l’ajout d’un adulte à son compte",
+  "audit.did.member.admitted": "Recevoir ce que le foyer partage",
+  "audit.did.member.may_refuse_adult": "Demander qui peut être refusé",
+  "audit.did.member.refuse_adult": "Commencer à refuser un adulte",
+  "audit.did.member.authorize_refusal": "Autoriser le refus d’un adulte",
   "audit.did.member.sign_added_out": "Déconnecter l’adulte ajouté",
   "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
@@ -3327,6 +3926,10 @@ var fr = {
   "audit.did.member.logout": "Se déconnecter",
   "audit.did.member.step_up": "Confirmer une action avec une clé d’accès",
   "audit.did.member.add_passkey": "Ajouter une clé d’accès",
+  "audit.did.member.remove_passkey": "Retirer une clé d’accès",
+  "audit.did.member.change_passphrase": "Changer la phrase secrète",
+  "audit.did.member.destination": "Régler où un membre reçoit ses alertes",
+  "audit.did.member.change_destination": "Demander à changer où un membre reçoit ses alertes",
   "audit.did.member.use_session": "Utiliser une session",
   "audit.did.member.prove_session": "Montrer avec une clé d’accès qui est là",
   "audit.did.member.enroll": "Ajouter un membre",
@@ -3413,6 +4016,288 @@ var fr = {
   "sink.confirm.set": "Vilicus enverra la fin de son journal d’audit à cette adresse, tous les quarts d’heure :",
   "sink.confirm.replaces": "S’il y a déjà un puits, il ne reçoit plus rien. Garde la copie qu’il a.",
   "sink.confirm.remove": "Plus rien n’est envoyé à ce serveur. Un changement du journal d’audit par quelqu’un qui a la main sur le serveur de Vilicus ne pourra plus se voir. Garde la copie qu’il a :",
+  "alerts.list.title": "Alertes",
+  "alerts.list.explanation": "Ce que Vilicus a à te dire, le plus récent en premier. Tu le vois ici, que tes données soient verrouillées ou non.",
+  "alerts.list.seen_means": "Marquer une alerte comme vue ne vaut que pour toi. Ça ne change rien à ce dont elle parle, et ne règle rien.",
+  "alerts.list.none": "Il n’y a aucune alerte pour toi.",
+  "alerts.list.asking": "En attente de tes alertes.",
+  "alerts.list.failed": "Tes alertes n’ont pas pu être lues. Il y en a peut-être que tu ne vois pas ici.",
+  "alerts.list.old": "Ce qui suit n’est peut-être plus à jour.",
+  "alerts.mark": "Marquer comme vue",
+  "alerts.mark_all": "Marquer comme vues toutes celles d’ici",
+  "alerts.seen": "Vue",
+  "alerts.new": "Nouvelle",
+  "alerts.security": "Sécurité",
+  "alerts.raised": "Le {when:instant}",
+  "alerts.raised.first": "Pour la première fois le {when:instant}",
+  "alerts.over": "Terminé depuis le {when:instant}",
+  "alerts.times": {
+    by: "times",
+    cases: {
+      one: "C’est arrivé {times:number} fois.",
+      many: "C’est arrivé {times:number} de fois.",
+      other: "C’est arrivé {times:number} fois."
+    }
+  },
+  "alerts.left_out": {
+    by: "all",
+    cases: {
+      one: "{all:number} autre alerte que tu n’as pas vue ne tient pas ici. Marque comme vues celles que tu as lues, et elle viendra.",
+      many: "{all:number} d’autres alertes que tu n’as pas vues ne tiennent pas ici. Marque comme vues celles que tu as lues, et elles viendront.",
+      other: "{all:number} autres alertes que tu n’as pas vues ne tiennent pas ici. Marque comme vues celles que tu as lues, et elles viendront."
+    }
+  },
+  "alerts.left_out.security": {
+    by: "security",
+    cases: {
+      one: "{security:number} d’entre elles concerne la sécurité.",
+      many: "{security:number} d’entre elles concernent la sécurité.",
+      other: "{security:number} d’entre elles concernent la sécurité."
+    }
+  },
+  "alerts.left_out.seen": {
+    by: "seen",
+    cases: {
+      one: "{seen:number} alerte plus ancienne que tu as vue n’est pas montrée.",
+      many: "{seen:number} d’alertes plus anciennes que tu as vues ne sont pas montrées.",
+      other: "{seen:number} alertes plus anciennes que tu as vues ne sont pas montrées."
+    }
+  },
+  "alerts.unseen": {
+    by: "all",
+    cases: {
+      one: "{all:number} nouvelle alerte",
+      many: "{all:number} de nouvelles alertes",
+      other: "{all:number} nouvelles alertes"
+    }
+  },
+  "alerts.unseen.security": {
+    by: "all",
+    cases: {
+      one: "{all:number} nouvelle alerte, sur la sécurité",
+      many: "{all:number} de nouvelles alertes, dont une au moins sur la sécurité",
+      other: "{all:number} nouvelles alertes, dont une au moins sur la sécurité"
+    }
+  },
+  "alerts.unread": "Alertes, pas encore lues",
+  "alerts.show_new": {
+    by: "all",
+    cases: {
+      one: "Afficher {all:number} alerte arrivée entre-temps",
+      many: "Afficher {all:number} d’alertes arrivées entre-temps",
+      other: "Afficher {all:number} alertes arrivées entre-temps"
+    }
+  },
+  "alerts.waiting": "Ton entrée dans le foyer n’est pas encore confirmée, donc cette page ne montre que ce qui te concerne. Une notification peut arriver pour autre chose, que tu ne peux pas voir.",
+  "alerts.own": "Ton compte en ce moment",
+  "alerts.own.explanation": "S’il y en a plus que tu n’en connais, quelqu’un d’autre a peut-être un accès à ton compte.",
+  "alerts.passkeys": {
+    by: "count",
+    cases: {
+      one: "{count:number} clé d’accès",
+      many: "{count:number} de clés d’accès",
+      other: "{count:number} clés d’accès"
+    }
+  },
+  "alerts.devices": {
+    by: "count",
+    cases: {
+      one: "{count:number} navigateur associé",
+      many: "{count:number} de navigateurs associés",
+      other: "{count:number} navigateurs associés"
+    }
+  },
+  "alerts.unknown": "Vilicus a une alerte que cette page ne connaît pas",
+  "alerts.unknown.do": "La page est plus ancienne que le serveur. Recharge-la pour lire l’alerte.",
+  "alert.field.member": "Membre",
+  "alert.field.by": "Qui l’a fait",
+  "alert.field.in_name_of": "Par quelqu’un sur le serveur, avec une phrase secrète tapée comme étant celle de",
+  "alert.field.kept_passkeys": "Clés d’accès gardées, qui n’ouvrent plus rien : {count:number}",
+  "alert.field.unpaired_devices": "Navigateurs qui ne sont plus associés : {count:number}",
+  "alert.field.passkeys_then": "Clés d’accès à ce moment-là : {count:number}",
+  "alert.field.devices_then": "Navigateurs associés à ce moment-là, avec le nouveau : {count:number}",
+  "alert.field.paired_then": "Navigateurs associés à ce moment-là : {count:number}",
+  "alert.field.account": "Le compte de",
+  "alert.field.not_as_asked": "Ce n’est pas ce qui avait été demandé.",
+  "alert.field.public": "Avec une adresse qu’on peut joindre depuis internet.",
+  "alert.field.not_public": "Sans adresse qu’on puisse joindre depuis internet.",
+  "alert.field.overlay": "Aussi par un réseau superposé, comme Tailscale.",
+  "alert.field.not_added": "Qui devait être ajouté",
+  "alert.field.added": "Qui a été ajouté",
+  "alert.field.refused": "Qui a été refusé",
+  "alert.field.answered_by": "Qui répondait de cette personne",
+  "alert.field.answered": "C’est l’adulte qui répondait de cette personne.",
+  "alert.field.stuck_consumer": "Ce qui ne se termine pas",
+  "alert.field.recipient": "Les notifications de",
+  "alert.field.server": "Serveur, sous le nom tapé par l’administration",
+  "alert.field.range": "Adresses qu’il peut avoir",
+  "alert.field.replaced": "Jusque-là",
+  "alert.field.module": "Partie de Vilicus",
+  "alert.field.partition": "Les données de",
+  "alert.field.consumer": "Ce qui ne l’a pas reçu",
+  "alert.field.dead_letter": "Numéro de l’événement",
+  "alert.field.socket": "Entrée du serveur",
+  "alert.field.asked_at": "Demandé le {when:instant}",
+  "alert.field.at": "Fait le {when:instant}",
+  "alert.field.ends_at": "Il se termine le {when:instant}",
+  "alert.field.available": "Libre : {size:number} Mo",
+  "alert.field.required": "Nécessaire : {size:number} Mo",
+  "alert.field.entries_before": "Entrées avant : {count:number}",
+  "alert.field.entries_now": "Entrées maintenant : {count:number}",
+  "alert.field.logs": "Journaux remplacés : {count:number}",
+  "alert.field.passkeys": "Clés d’accès lors de l’ajout : {count:number}",
+  "alert.field.devices": "Navigateurs associés lors de l’ajout : {count:number}",
+  "alert.field.from_host": "L’ajout a commencé sur le serveur.",
+  "alert.field.not_from_host": "L’ajout a commencé dans l’administration, dans un navigateur.",
+  "alert.field.is_own": "L’un des délais concerne une chose que cette personne a demandée.",
+  "alert.field.has_sink": "Le puits d’audit distant est sur ce serveur, et ne reçoit plus rien non plus.",
+  "alert.who.named": "Sous le nom choisi par cette personne :",
+  "alert.who.gone": "Quelqu’un qui n’est pas membre en ce moment",
+  "alert.who.administrator": "L’administration",
+  "alert.whose.household": "Tout le foyer",
+  "alert.whose.home": "La maison",
+  "alert.cause.clock_jump": "L’horloge du serveur a fait un saut.",
+  "alert.cause.clock_behind": "L’horloge du serveur était en retard.",
+  "alert.cause.delay_disagreement": "L’horloge du serveur et le temps que Vilicus a compté ne concordent pas.",
+  "alert.change.passkey_added": "Une clé d’accès a été ajoutée.",
+  "alert.change.passkey_removed": "Une clé d’accès a été retirée.",
+  "alert.change.passphrase": "Les mots qui ouvrent les données ont été changés.",
+  "alert.change.passphrase_and_keys": "Les mots qui ouvrent les données, les clés et le papier de secours ont été changés, car quelqu’un d’autre les connaissait peut-être.",
+  "alert.change.destination": "Les alertes vont ailleurs.",
+  "alert.adults.member_key_refused": "Les clés d’un membre n’ont pas passé une vérification",
+  "alert.adults.member_key_refused.do": "Vilicus ne lui a pas donné accès aux données du foyer. Ce qui est gardé de ses clés a été changé ou abîmé. Demande à la personne qui s’occupe du serveur ce que dit le journal du serveur.",
+  "alert.adults.wrappers_refused": "Le fichier des clés du foyer a été modifié",
+  "alert.adults.wrappers_refused.do": "Ce n’est pas Vilicus qui a écrit ce qu’il contient, et il l’a refusé. Demande à la personne qui s’occupe du serveur qui a touché aux fichiers, et si une sauvegarde peut être remise.",
+  "alert.adults.security_delays_suspended": "L’horloge du serveur n’est pas fiable",
+  "alert.adults.security_delays_suspended.do": "Les délais qui protègent le foyer sont arrêtés jusqu’à ce que quelqu’un ait vérifié l’horloge. Tant que c’est le cas, un cadre en haut de chaque page permet à un adulte de le faire. Marquer cette alerte comme vue ne le fait pas.",
+  "alert.adults.suspension_acknowledged": "Quelqu’un a confirmé l’horloge du serveur",
+  "alert.adults.suspension_acknowledged.do": "Les délais qui protègent le foyer reprennent, chacun pour le temps qui lui reste. Si l’horloge était fausse à ce moment-là, dis-le aux autres et fais-la régler.",
+  "alert.adults.wrappers_missing": "Le fichier des clés du foyer a disparu",
+  "alert.adults.wrappers_missing.do": "Personne ne peut déverrouiller ses données tant qu’il n’est pas remis. Demande à la personne qui s’occupe du serveur de le remettre depuis une sauvegarde.",
+  "alert.adults.passkey_counter": "Une clé d’accès a peut-être été copiée",
+  "alert.adults.passkey_counter.do": "Vilicus l’a refusée, car son compteur n’a pas avancé. Si c’est la tienne, ne t’en sers plus : ajoutes-en une autre dans « Ton compte », retires-y celle-ci, et préviens la personne qui s’occupe du serveur.",
+  "alert.adults.wrappers_unchecked": "Vilicus n’a pas pu savoir si les clés du foyer étaient à jour",
+  "alert.adults.wrappers_unchecked.do": "Il venait d’avoir un nouveau fichier à lui : un ancien fichier de clés serait passé inaperçu jusqu’ici. Demande à la personne qui s’occupe du serveur si elle a remis quelque chose.",
+  "alert.adults.wrapper_write_missing": "Le dernier changement des clés du foyer manque",
+  "alert.adults.wrapper_write_missing.do": "Vilicus s’est arrêté juste avant de l’écrire, ou quelqu’un a remis un ancien fichier. Demande à la personne qui s’occupe du serveur lequel des deux s’est passé.",
+  "alert.adults.core_db_behind": "Vilicus tourne avec une ancienne copie de son propre fichier",
+  "alert.adults.core_db_behind.do": "Les délais et les alertes qu’il contient sont ceux de ce jour-là, et de plus récents manquent peut-être. Demande à la personne qui s’occupe du serveur si elle a remis une sauvegarde. Sinon, quelqu’un d’autre l’a fait.",
+  "alert.adults.certificate_expiring": "Le certificat de Vilicus arrive à sa fin",
+  "alert.adults.certificate_expiring.do": "Après ce jour, les navigateurs refuseront d’ouvrir Vilicus. Rappelle à la personne qui s’occupe du serveur de le renouveler.",
+  "alert.adults.audit_chain_broken": "Le journal d’audit a été modifié ou abîmé",
+  "alert.adults.audit_chain_broken.do": "Il dit qui a fait quoi dans Vilicus, et ce qu’il dit d’avant est peut-être faux. Tes données ne sont pas touchées. L’administration a la même alerte : demande ce qui s’est passé, et demande aussi à quelqu’un d’autre si la réponse ne te convainc pas.",
+  "alert.adults.private_destination_named": "Vilicus peut maintenant joindre un serveur du réseau de la maison",
+  "alert.adults.private_destination_named.do": "C’est l’administration qui l’a nommé. Si personne chez toi ne connaît ce serveur, demande pourquoi.",
+  "alert.adults.member_enrolled": "Quelqu’un est maintenant membre du foyer",
+  "alert.adults.member_enrolled.do": "Si tu ne connais pas cette personne, ou si on ne t’a rien dit, demande tout de suite à la personne qui s’occupe du serveur. Cette version ne sait pas encore retirer un membre.",
+  "alert.adults.private_destination_removed": "Vilicus ne peut plus joindre un serveur du réseau de la maison",
+  "alert.adults.private_destination_removed.do": "C’est l’administration qui l’a retiré. Si tes alertes passaient par ce serveur, plus aucune notification ne t’arrive, et tu ne les trouves plus qu’ici.",
+  "alert.adults.audit_sink_set": "La fin du journal d’audit est maintenant copiée sur un autre serveur",
+  "alert.adults.audit_sink_set.do": "C’est l’administration qui l’a mis en place. Un serveur d’avant ne reçoit plus rien. Si tu ne connais pas ce serveur, demande à qui il est.",
+  "alert.adults.audit_sink_removed": "Le journal d’audit n’est plus copié sur un autre serveur",
+  "alert.adults.audit_sink_removed.do": "C’est l’administration qui a retiré ce serveur. Quelqu’un qui a la main sur le serveur de Vilicus pourrait maintenant modifier le journal sans que ça se voie. Demande pourquoi.",
+  "alert.adults.audit_sink_unreached": "Le serveur qui garde la copie du journal d’audit ne prend plus rien",
+  "alert.adults.audit_sink_unreached.do": "Tant que ça dure, un changement du journal ne se verrait pas de là-bas. Demande à la personne qui s’occupe du serveur de regarder si ce serveur fonctionne.",
+  "alert.adults.administrator_recovered": "L’administration de Vilicus a une nouvelle clé d’accès",
+  "alert.adults.administrator_recovered.do": "Quelqu’un s’est servi du papier de secours de l’administration, et ce qu’elle avait avant ne marche plus. Ça n’ouvre rien de ce qui est à toi. Si personne chez toi ne l’a fait, quelqu’un a ce papier et la main sur le serveur : débranche le serveur du réseau avant de t’en resservir.",
+  "alert.adults.admin_code_replacing": "L’administration a demandé un nouveau papier de secours",
+  "alert.adults.admin_code_replacing.do": "Celui qui existe est peut-être perdu, ou lu par quelqu’un d’autre. Il reste valable jusqu’à ce que le serveur ait fait le suivant. Si personne chez toi ne l’a demandé, quelqu’un d’autre a le navigateur et la clé d’accès de l’administration : préviens tout de suite la personne qui s’occupe du serveur.",
+  "alert.adults.administrator_unchecked": "Personne n’a vérifié à qui est la clé d’accès de l’administration",
+  "alert.adults.administrator_unchecked.do": "Cette étape a été sautée sur le serveur : la clé est peut-être à quelqu’un d’autre. Demande à la personne qui s’occupe du serveur de faire vérifier : elle demande un autre papier de secours dans l’administration, puis lance « sudo vilicus bootstrap finish » sur le serveur.",
+  "alert.adults.wrong_passphrases_at_host": "Quelqu’un a échoué plusieurs fois de suite, sur le serveur, à agir au nom d’un membre",
+  "alert.adults.wrong_passphrases_at_host.do": "Si ce n’était pas ce membre, quelqu’un qui contrôle le serveur essaie de deviner ce qui déverrouille ses données. Cherche qui c’est.",
+  "alert.adults.adult_added": "Un autre adulte a été ajouté au foyer",
+  "alert.adults.adult_added.do": "Cette personne n’a encore aucune donnée du foyer. Chaque adulte peut la refuser, pendant un jour au moins : sous « Adultes ajoutés », ou sur le serveur avec « sudo vilicus member veto ». Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait. Si ce n’est pas lui, quelqu’un peut agir à sa place sur le serveur : refuse la nouvelle personne, coupe le serveur du réseau et cherche qui.",
+  "alert.adults.addition_ended": "Finalement, quelqu’un n’a pas été ajouté au foyer",
+  "alert.adults.addition_ended.do": "Le délai était passé, les données du membre qui faisait l’ajout ont été verrouillées, ou Vilicus s’est arrêté. Pour faire cet ajout quand même, il faut recommencer sur le serveur.",
+  "alert.adults.adult_admitted": "Un adulte ajouté est admis dans le foyer",
+  "alert.adults.adult_admitted.do": "Personne ne l’a refusé à temps. Cet adulte a ce que le foyer partage dès qu’il déverrouille à nouveau. S’il ne doit pas l’avoir, fais-le suspendre sur le serveur avec « sudo vilicus member suspend ».",
+  "alert.adults.addition_taken_over": "Un adulte a repris un ajout à son compte",
+  "alert.adults.addition_taken_over.do": "Depuis une suspension, aucun adulte ne répondait de cette personne. Le délai pour la refuser a recommencé : « Adultes ajoutés » dit jusqu’à quand.",
+  "alert.adults.adult_refused": "Une personne ajoutée au foyer a été refusée",
+  "alert.adults.adult_refused.do": "Elle ne peut plus se connecter et n’a rien reçu de ce que le foyer partage. Ce qu’elle a enregistré est perdu. Pour l’ajouter quand même, il faut recommencer sur le serveur. Si personne ne t’en a parlé, demande à l’adulte nommé ici si c’était bien lui.",
+  "alert.adults.member_suspended": "Un membre est suspendu",
+  "alert.adults.member_suspended.do": "Ses sessions sont terminées partout, et ce membre ne peut plus entrer avant la fin de la suspension, que cette version ne sait pas encore lever. Aucune de ses données n’est perdue. Une personne que ce membre a ajoutée attend qu’un autre adulte reprenne l’ajout à son compte, sous « Adultes ajoutés ». Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait : quelqu’un d’autre l’a peut-être fait sur le serveur.",
+  "alert.adults.exposure_changing": "L’endroit d’où on peut joindre Vilicus va changer",
+  "alert.adults.exposure_changing.do": "Une autre alerte dit ensuite d’où on peut le joindre. Si elle ne vient pas, ou si personne ne t’a parlé de ce changement, demande qui a accès au serveur.",
+  "alert.adults.exposure_changed": "L’endroit d’où on peut joindre Vilicus a changé",
+  "alert.adults.exposure_changed.do": "Si personne ne t’en a parlé, demande qui a accès au serveur.",
+  "alert.adults.exposure_unknown": "Vilicus ne sait pas d’où on peut le joindre",
+  "alert.adults.exposure_unknown.do": "Quelqu’un a changé ce réglage sur le serveur. La page de connexion est peut-être visible depuis internet. « sudo vilicus status » sur le serveur regarde à nouveau. Si personne ne t’en a parlé, demande qui a accès au serveur.",
+  "alert.adults.device_paired": "Un navigateur a été associé à un membre sur le serveur",
+  "alert.adults.device_paired.do": "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
+  "alert.adults.account_changed": "Un compte a été changé",
+  "alert.adults.account_changed.do": "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place : regarde « Ton compte » et retire la clé d’accès qui n’est pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
+  "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
+  "alert.adults.kill_switch_triggered.do": "Ce que chacun avait déverrouillé a été verrouillé en même temps : déverrouille-le comme d’habitude. Ils restent arrêtés jusqu’à ce qu’un adulte les laisse agir à nouveau, depuis l’avis sur chaque page. Demande d’abord pourquoi ils ont été arrêtés.",
+  "alert.adults.kill_switch_lifted": "Un adulte a laissé les assistants et les plugins agir à nouveau",
+  "alert.adults.kill_switch_lifted.do": "Il faut pour cela la clé d’accès de cet adulte. Si ce n’était pas lui, arrête tout encore une fois, et regarde avec lui qui peut utiliser ses appareils.",
+  "alert.administrator.migration_failed": "Un fichier n’a pas pu passer à la nouvelle version",
+  "alert.administrator.migration_failed.do": "Le fichier est gardé tel quel, et cette partie de Vilicus ne tourne pas pour ces données. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.newer_than_code": "Un fichier est plus récent que cette version de Vilicus",
+  "alert.administrator.newer_than_code.do": "Cette partie de Vilicus ne tourne pas pour ces données. Une version plus ancienne a-t-elle été installée ? Remets la plus récente.",
+  "alert.administrator.dead_letter": "Une partie de Vilicus n’a pas réussi à traiter un événement",
+  "alert.administrator.dead_letter.do": "Vilicus garde l’événement à part, et les suivants passent. Cette version ne sait pas encore le renvoyer. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.module_faulted": "Une partie de Vilicus a échoué et est arrêtée",
+  "alert.administrator.module_faulted.do": "Ce qu’elle était en train de faire a été annulé, et elle ne fait plus rien pour ces données. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.event_expired": "Un événement a attendu trop longtemps",
+  "alert.administrator.event_expired.do": "La partie de Vilicus qui devait le recevoir n’était pas là à temps. L’événement est gardé à part, et cette version ne sait pas encore le renvoyer. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.no_space_to_migrate": "Le disque du serveur est trop plein",
+  "alert.administrator.no_space_to_migrate.do": "Un fichier n’a pas pu passer à la nouvelle version, et il est gardé tel quel. Libère de la place sur le disque : Vilicus réessaie au prochain déverrouillage.",
+  "alert.administrator.file_not_served": "Un fichier n’a pas pu être ouvert",
+  "alert.administrator.file_not_served.do": "Rien de ce qu’il contient n’est montré avant le prochain déverrouillage, où Vilicus réessaie. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.malformed_outbox_row": "Un événement dans un fichier n’a pas pu être lu",
+  "alert.administrator.malformed_outbox_row.do": "Vilicus l’a laissé de côté, et les suivants passent. Le fichier est peut-être abîmé. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.link_refused": "Un lien entre deux parties de Vilicus a été refusé",
+  "alert.administrator.link_refused.do": "Il ne menait à rien qui existe, et n’a pas été gardé. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.consumer_stuck": "Une partie de Vilicus ne se termine pas",
+  "alert.administrator.consumer_stuck.do": "Elle ne sert plus ces données avant un redémarrage de Vilicus : « sudo systemctl restart vilicus.target ».",
+  "alert.administrator.clocks_moved": "L’horloge du serveur a bougé",
+  "alert.administrator.clocks_moved.do": "Aucun délai n’était en cours, donc rien n’est arrêté. Vérifie que le serveur règle son horloge tout seul.",
+  "alert.administrator.core_db_opened_late": "Vilicus n’a pu ouvrir son propre fichier qu’un moment après son démarrage",
+  "alert.administrator.core_db_opened_late.do": "Jusque-là, aucun délai n’a avancé et aucune alerte n’est partie. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.intruder_refused": "Un programme a essayé de parler à Vilicus à la place d’un autre",
+  "alert.administrator.intruder_refused.do": "Vilicus l’a refusé. Aucun programme du serveur ne devrait faire ça. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.socket_stuck": "Un programme du serveur empêche Vilicus de répondre aux autres",
+  "alert.administrator.socket_stuck.do": "Arrête ce programme. Si ça ne suffit pas, redémarre Vilicus : « sudo systemctl restart vilicus.target ». Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.egress_proxy_away": "Vilicus ne peut pas joindre le réseau",
+  "alert.administrator.egress_proxy_away.do": "Tant que ça dure, il n’envoie pas de notification, entre autres. Son journal dit pourquoi : « sudo journalctl -u vilicus-egress ».",
+  "alert.administrator.audit_writer_away": "Le journal d’audit ne prend plus d’entrée",
+  "alert.administrator.audit_writer_away.do": "Tant que ça dure, Vilicus refuse ce qui ne peut pas être annulé, et garde les entrées du reste de côté. Son journal dit pourquoi : « sudo journalctl -u vilicus-audit ».",
+  "alert.administrator.audit_spool_full": "Il n’y a presque plus de place pour les entrées du journal d’audit",
+  "alert.administrator.audit_spool_full.do": "Le journal n’en prend plus, et celles qui attendent remplissent la place. Vilicus refuse de plus en plus de choses tant que ce n’est pas réglé. Son journal dit pourquoi : « sudo journalctl -u vilicus-audit ».",
+  "alert.administrator.audit_spool_altered": "Quelqu’un a modifié une entrée qui attendait le journal d’audit",
+  "alert.administrator.audit_spool_altered.do": "Elle manque maintenant dans le journal. Seul quelqu’un qui a la main sur le serveur peut faire ça. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.audit_entry_lost": "Il manque peut-être une entrée dans le journal d’audit",
+  "alert.administrator.audit_entry_lost.do": "Quelque chose a été fait ou refusé, et le journal ne l’a peut-être pas. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.audit_entry_refused": "Une entrée ne sera pas dans le journal d’audit",
+  "alert.administrator.audit_entry_refused.do": "Le journal en a une autre à sa place, ou elle n’est plus lisible. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.audit_log_replaced": "Un autre journal d’audit a pris la place du dernier",
+  "alert.administrator.audit_log_replaced.do": "Si tu as commencé un nouveau journal, c’est normal. Sinon, cherche l’ancien dans tes sauvegardes. L’alerte revient chaque jour tant que tu n’as pas lancé « sudo vilicus audit acknowledge » sur le serveur. La marquer comme vue ne le fait pas.",
+  "alert.administrator.audit_end_lost": "Le journal d’audit a perdu ses dernières entrées",
+  "alert.administrator.audit_end_lost.do": "Sa fin a été coupée, une ancienne copie a été remise, ou le fichier est abîmé. Si tu ne l’as pas voulu, garde une copie du journal, et cherche le dernier entier dans tes sauvegardes. L’alerte revient chaque jour tant que tu n’as pas lancé « sudo vilicus audit acknowledge » sur le serveur. La marquer comme vue ne le fait pas.",
+  "alert.administrator.audit_end_unchecked": "Vilicus ne sait pas si le journal d’audit a encore sa fin",
+  "alert.administrator.audit_end_unchecked.do": "Si elle a été coupée, ça ne se voit pas pour l’instant. Sur le serveur, lance « sudo vilicus audit verify ».",
+  "alert.administrator.audit_chain_broken": "Le journal d’audit a été modifié ou abîmé",
+  "alert.administrator.audit_chain_broken.do": "Garde une copie du journal tel qu’il est, et cherche ce qui l’a changé. Sur le serveur, « sudo vilicus status » dit à quel endroit, et « sudo vilicus audit verify » le vérifie de nouveau. Les adultes ont aussi cette alerte.",
+  "alert.administrator.audit_chain_unchecked": "Le journal d’audit n’a pas été vérifié depuis deux semaines",
+  "alert.administrator.audit_chain_unchecked.do": "Chaque vérification échoue, donc un changement ne se verrait pas. Sur le serveur, lance « sudo vilicus audit verify ».",
+  "alert.administrator.member_enrolled": "Le foyer a son premier membre",
+  "alert.administrator.member_enrolled.do": "Si ce n’est ni toi ni quelqu’un que tu as laissé faire, quelqu’un d’autre a l’administration ou la main sur le serveur, et rien dans ce foyer n’est à toi seulement. Arrête Vilicus avec « sudo systemctl stop vilicus.target », et cherche qui c’est avant de tout refaire.",
+  "alert.administrator.household_unknown": "Les fichiers de Vilicus ne vont pas ensemble",
+  "alert.administrator.household_unknown.do": "L’un est plus ancien que les autres, ou ils viennent de deux installations. Aucun membre ne peut se connecter. Rien n’est perdu : remets ensemble tous les fichiers d’une même sauvegarde, puis lance « sudo systemctl restart vilicus.target ».",
+  "alert.administrator.gateway_socket_missing": "Vilicus n’a pu répondre à personne sur le réseau",
+  "alert.administrator.gateway_socket_missing.do": "Si ça recommence, lance « sudo systemctl restart vilicus.target » sur le serveur. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
+  "alert.administrator.certificate_expiring": "Le certificat de Vilicus arrive à sa fin",
+  "alert.administrator.certificate_expiring.do": "Après ce jour, les navigateurs refuseront d’ouvrir Vilicus. Mets-en un renouvelé à sa place sur le serveur.",
+  "alert.administrator.notifications_held": "Il y a eu trop de notifications en une heure",
+  "alert.administrator.notifications_held.do": "Vilicus en a retenu. La prochaine parlera de tout ce qui attend, et aucune alerte n’est perdue : chacune est sur cette page, dans le compte concerné.",
+  "alert.administrator.administrator_unchecked": "Personne n’a vérifié que la clé d’accès de l’administration est la tienne",
+  "alert.administrator.administrator_unchecked.do": "Cette étape a été sautée sur le serveur : la clé est peut-être à quelqu’un d’autre. Demande un autre papier de secours depuis l’accueil, puis lance « sudo vilicus bootstrap finish » sur le serveur, avec une fenêtre privée ouverte.",
+  "alert.administrator.account_changed": "Ton compte a été changé",
+  "alert.administrator.account_changed.do": "Si c’était toi, il n’y a rien à faire. Sinon, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place. Regarde « Ton compte », retire la clé d’accès qui n’est pas à toi, et préviens tout de suite la personne qui s’occupe du serveur.",
+  "alert.administrator.alerts_dropped": "Il y avait trop d’alertes pour toutes les garder",
+  "alert.administrator.alerts_dropped.do": "Certaines, qui ne concernaient pas la sécurité, ont disparu et ne sont pas montrées ici. Le journal du serveur en dit plus : « sudo journalctl -u vilicus-core ».",
   "text.foreign": "{words:text}",
   "text.empty": "Ce texte est vide.",
   "content.asking": "En attente du contenu.",
@@ -3531,6 +4416,8 @@ var fr = {
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.member_addition.over": "Cette personne n’attend plus : quelqu’un l’a refusée, ou a repris son ajout à son compte.",
+  "error.member_addition.admitted": "Cette personne a été admise entre-temps et a ce que le foyer partage. Si elle ne doit pas l’avoir, fais-la suspendre sur le serveur avec « sudo vilicus member suspend ».",
   "error.kill_switch.not_kept": "Tout est arrêté, mais le serveur n’a pas pu l’enregistrer : cela tient jusqu’au prochain redémarrage de Vilicus, et personne n’a été prévenu. Essaie encore une fois.",
   "error.kill_switch.changed": "Cela a changé entre-temps. Regarde à nouveau.",
   "error.kill_switch.not_theirs": "Seul un adulte peut laisser les assistants agir à nouveau. Demande à l’un d’eux.",
@@ -3539,6 +4426,13 @@ var fr = {
   "error.clock.not_theirs": "Tu ne peux pas le confirmer toi-même. Demande à un autre adulte.",
   "error.audit_sink.url": "Vilicus ne peut rien envoyer à cette adresse. C’est https://, le nom d’un serveur, son port si ce n’est pas 443, et un chemin fait de lettres sans accent, de chiffres, de tirets, de points et de barres obliques.",
   "error.audit_sink.unknown": "Ce puits n’est plus en place. Recharge la page.",
+  "error.passphrase.unchanged": "C’est la phrase secrète que tu as déjà. Choisis-en une autre.",
+  "error.unlock.needed": "Tes données doivent être déverrouillées pour cela. Déverrouille-les, et recommence.",
+  "error.passkey.last": "C’est ta seule clé d’accès. Ajoutes-en d’abord une autre.",
+  "error.passkey.confirms_itself": "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre : c’est elle qui reste, elle doit donc fonctionner.",
+  "error.passphrase.not_admitted": "Tu ne peux changer ta phrase secrète que quand tu as ce que le foyer partage. « Adultes ajoutés » dit où ça en est. Rien n’a changé.",
+  "error.passphrase.no_room": "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
+  "error.account.being_checked": "Ta clé d’accès, ou ce navigateur, doit encore être vérifiée sur le serveur. Termine d’abord cela là-bas, puis reviens.",
   "error.audit_log.unread": "Vilicus n’a pas pu lire son journal d’audit à l’instant. Cela ne veut pas dire qu’il est vide. Réessaie dans un moment.",
   "error.audit_log.in_flight": "Le journal d’audit est déjà en train d’être lu pour toi, dans un autre onglet ou navigateur. Réessaie dans un instant.",
   "error.audit_log.locked": "Tes données sont verrouillées, et ce que le journal d’audit dit de toi aussi. Déverrouille-les sur la page d’accueil.",
@@ -3613,8 +4507,9 @@ function unsignedTextKey({ why }) {
   }
 }
 var otherAccountKey = ({ given }) => given === "member" ? "passkey.of_member" : "passkey.of_administration";
+var isMessageKey = (key) => Object.hasOwn(en, key);
 function isErrorKey(key) {
-  return key.startsWith("error.") && Object.hasOwn(en, key);
+  return key.startsWith("error.") && isMessageKey(key);
 }
 
 // src/confirmation.ts
@@ -3899,28 +4794,64 @@ async function checkPasskey() {
   return change(routes.checkPasskey, { token: begun.answer.token, assertion: given.assertion }, isCheckNumber);
 }
 var algorithms = { es256: -7, rs256: -257 };
+async function madeBy(asked, label, held = [], signal = null) {
+  const credential = await navigator.credentials.create({
+    ...signal && { signal },
+    publicKey: {
+      challenge: bytesFromBase64Url(asked.challenge),
+      rp: { id: asked.rp_id, name: "Vilicus" },
+      user: {
+        id: bytesFromBase64Url(asked.user_handle),
+        name: label,
+        displayName: label
+      },
+      pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
+      excludeCredentials: held.map((id) => ({ type: "public-key", id: bytesFromBase64Url(id) })),
+      timeout: asked.timeout_seconds * 1e3,
+      attestation: "none",
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
+    }
+  });
+  return credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse ? { id: credential.rawId, response: credential.response } : { kind: "not_given" };
+}
+var isCalled = (error, called) => error instanceof DOMException && error.name === called;
+var whyNone = (error) => ({ kind: isCalled(error, "SecurityError") ? "other_address" : "not_given" });
 async function created(asked, label) {
   try {
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        challenge: bytesFromBase64Url(asked.challenge),
-        rp: { id: asked.rp_id, name: "Vilicus" },
-        user: {
-          id: bytesFromBase64Url(asked.user_handle),
-          name: label,
-          displayName: label
-        },
-        pubKeyCredParams: asked.algorithms.map(({ kind }) => ({ type: "public-key", alg: algorithms[kind] })),
-        timeout: asked.timeout_seconds * 1e3,
-        attestation: "none",
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }
-      }
-    });
-    const isPasskey = credential instanceof PublicKeyCredential && credential.response instanceof AuthenticatorAttestationResponse;
-    return isPasskey ? credential.response : { kind: "not_given" };
+    const made = await madeBy(asked, label);
+    return "kind" in made ? made : made.response;
   } catch (error) {
-    return { kind: error instanceof DOMException && error.name === "SecurityError" ? "other_address" : "not_given" };
+    return whyNone(error);
   }
+}
+async function makeAnother(ofWhom, signal) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { outcome: { kind: "no_passkeys" } };
+  }
+  const begun = await read(routes.beginPasskey, isAnotherPasskey);
+  if (begun.kind !== "answered") {
+    return { outcome: begun };
+  }
+  const asked = begun.answer;
+  const host = asked.rp_id;
+  const label = ofWhom === void 0 ? text("passkey.name.administration", { host }) : text("passkey.name.member", { name: ofWhom, host });
+  let passkey;
+  try {
+    passkey = await madeBy(asked, label, asked.held, signal);
+  } catch (error) {
+    return { outcome: isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error) };
+  }
+  if ("kind" in passkey) {
+    return { outcome: passkey };
+  }
+  const { id, response } = passkey;
+  const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+  const made = {
+    registration: asked.registration,
+    client_data: encoded(response.clientDataJSON),
+    attestation_object: encoded(response.attestationObject)
+  };
+  return { outcome: await change(routes.addPasskey, made, isStepUpPrompt), credential: encoded(id) };
 }
 async function makePasskey(owner, begin, nameIn) {
   if (typeof PublicKeyCredential === "undefined") {
@@ -4231,6 +5162,7 @@ function causeOf({ cause, before, after }) {
 function heldOf(kind) {
   switch (kind) {
     case "adult_veto":
+    case "adult_veto_cap":
       return "clock.held.adult_veto";
     case "recovery_wait":
     case "recovery_cap":
@@ -4419,6 +5351,62 @@ var ClockNotice = class extends Component {
 };
 customElements.define("vilicus-clock-notice", ClockNotice);
 
+// src/account-notice.ts
+var TEXTS = {
+  no_destination: { title: "notice.no_destination", button: "notice.no_destination.go" },
+  one_passkey: { title: "notice.one_passkey", button: "notice.one_passkey.go" }
+};
+var whyAnotherPasskey = (isAdmin) => isAdmin ? "notice.one_passkey.why.administrator" : "notice.one_passkey.why";
+var AccountNotices = class extends Component {
+  static properties = {
+    notices: { attribute: false },
+    isAdmin: { attribute: false }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.notices = [];
+    this.isAdmin = false;
+  }
+  toProfile = () => {
+    this.dispatchEvent(new Event("going"));
+  };
+  render() {
+    const [notice] = this.notices;
+    return b2`<div role="status">${notice === void 0 ? A : this.shown(notice)}</div>`;
+  }
+  shown({ kind }) {
+    const { title, button } = TEXTS[kind];
+    const why = kind === "one_passkey" ? whyAnotherPasskey(this.isAdmin) : "notice.no_destination.why";
+    return b2`<section>
+      <h2>${text(title)}</h2>
+      <p>${text(why)}</p>
+      <button type="button" class="other" @click=${this.toProfile}>${text(button)}</button>
+    </section>`;
+  }
+};
+customElements.define("vilicus-account-notice", AccountNotices);
+
 // src/instance.ts
 var asking = {
   title: "instance.asking",
@@ -4465,9 +5453,12 @@ var pages = {
   "/enroll": "enroll_from_host",
   "/pair": "pair",
   "/check": "check",
+  "/profile": "profile",
   "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
+  "/additions": "additions",
+  "/alerts": "alerts",
   "/audit-log": "audit_log"
 };
 function pageAt(path) {
@@ -4485,15 +5476,16 @@ var signedOut = {
   offer: "sign_in",
   language: "of_browser"
 };
-function signedIn({ member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left }) {
+function signedIn(state) {
+  const { member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left, notices } = state;
   if (account.kind === "member") {
     const member = account.value;
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view2 = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view2, member, own, language: spoken, ...left !== void 0 && { overAt: Date.now() + left * 1e3 } };
+    return { ...view2, member, own, notices, language: spoken, ...left !== void 0 && { overAt: Date.now() + left * 1e3 } };
   }
   const view = setup ? stepView(setup, proof_minutes) : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
-  return { ...view, language: "of_browser" };
+  return { ...view, own, notices, language: "of_browser" };
 }
 function memberView({ unlocked_minutes, has_household }, proofMinutes) {
   const advice = has_household ? {} : { advice: "member.no_household" };
@@ -4790,6 +5782,7 @@ function enrollStepErrorKey(outcome) {
   const isElsewhere = isRefused("session.ended") || outcome.kind === "unsigned" && outcome.why === "no_session";
   return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
 }
+var passphraseErrorKey = (outcome) => refusedKey(outcome);
 var unlockErrorKey = (outcome) => refusedKey(outcome);
 function enrollErrorKey(failure) {
   switch (failure.kind) {
@@ -5250,9 +6243,15 @@ var ConfirmDestination = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
+var ConfirmOwnDestination = class extends ConfirmDestination {
+  actionName = "member.change_destination";
+};
+customElements.define("vilicus-confirm-own-destination", ConfirmOwnDestination);
 var SetupDestination = class extends Component {
   static properties = {
     isEnrolling: {},
+    ofMember: { attribute: false },
+    isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
@@ -5268,6 +6267,8 @@ var SetupDestination = class extends Component {
   constructor() {
     super();
     this.isEnrolling = false;
+    this.ofMember = false;
+    this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
     this.isSent = false;
@@ -5285,7 +6286,7 @@ var SetupDestination = class extends Component {
     this.isElsewhere = sent === ELSEWHERE;
   }
   owner() {
-    return this.isEnrolling ? "member" : "administrator";
+    return this.isEnrolling || this.ofMember ? "member" : "administrator";
   }
   typed(id) {
     return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
@@ -5332,6 +6333,9 @@ var SetupDestination = class extends Component {
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
         this.asked = outcome.answer.value;
+        await this.updateComplete;
+        const step = this.renderRoot.querySelector("vilicus-confirm-own-destination, vilicus-confirm-destination");
+        await step?.focusTitle();
       } else {
         await this.testWent();
       }
@@ -5404,7 +6408,8 @@ var SetupDestination = class extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "push.over") {
       await this.startAgain();
     }
-    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : this.errorKey(outcome);
+    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
+    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
     await this.showFrom("input");
   };
   render() {
@@ -5416,7 +6421,7 @@ var SetupDestination = class extends Component {
     }
     if (this.asked !== null) {
       return b2`
-        <vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>
+        ${this.ofMember ? b2`<vilicus-confirm-own-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-own-destination>` : b2`<vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>`}
         <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
       `;
     }
@@ -5462,7 +6467,7 @@ var SetupDestination = class extends Component {
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.server === "home" ? this.isEnrolling ? this.namedByAdministrator() : this.home() : A}
+        ${this.server === "home" ? this.owner() === "member" ? this.namedByAdministrator() : this.home() : A}
         ${this.server === null ? A : this.onPhone(this.server !== "app")}
       </form>
       ${this.isAgain ? b2`<button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>` : A}
@@ -6168,6 +7173,352 @@ var EnrollPassphrase = class extends Component {
 };
 customElements.define("vilicus-enroll-passphrase", EnrollPassphrase);
 
+// src/additions.ts
+var REFUSED = {
+  done: "additions.refused.done",
+  not_done: "additions.refused.not_done",
+  in_doubt: "additions.refused.in_doubt"
+};
+var TAKEN_OVER = {
+  done: "additions.taken_over.done",
+  not_done: "additions.taken_over.not_done",
+  in_doubt: "additions.taken_over.in_doubt"
+};
+var ConfirmRefusal = class extends Confirm {
+  actionName = "member.refuse_addition";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["member", "name", "is_own"]);
+    const isOwn = field("is_own");
+    if (typeof isOwn !== "boolean") {
+      throw new RangeError("no adult");
+    }
+    return { added: textOf(field("name")), isOwn };
+  }
+  describe({ added, isOwn }) {
+    return b2`<p>${text(isOwn ? "additions.confirm.own" : "additions.confirm")}</p>
+      <vilicus-foreign-text .foreign=${added}></vilicus-foreign-text>
+      <p>${text("additions.confirm.lost")}</p>
+      <p>${text("additions.confirm.keys")}</p>
+      <p>${text("additions.confirm.told")}</p>`;
+  }
+  describeEnd({ added }, end) {
+    return b2`<vilicus-foreign-text .foreign=${added}></vilicus-foreign-text>
+      <p>${text(REFUSED[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-refusal", ConfirmRefusal);
+var ConfirmTakingOver = class extends Confirm {
+  actionName = "member.take_over_addition";
+  understand(parameters) {
+    return textOf(fieldsOf(parameters, ["member", "name"])("name"));
+  }
+  describe(added) {
+    return b2`<p>${text("additions.confirm.over")}</p>
+      <vilicus-foreign-text .foreign=${added}></vilicus-foreign-text>
+      <p>${text("additions.confirm.over.next")}</p>
+      <p>${text("additions.confirm.told")}</p>`;
+  }
+  describeEnd(added, end) {
+    return b2`<vilicus-foreign-text .foreign=${added}></vilicus-foreign-text>
+      <p>${text(TAKEN_OVER[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-taking-over", ConfirmTakingOver);
+function reasonOf2(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var AGAIN_MS2 = 6e4;
+var WaitingAdditions = class extends Component {
+  static properties = {
+    member: { attribute: false },
+    told: { state: true }
+  };
+  stopListening;
+  gone = new AbortController();
+  next;
+  constructor() {
+    super();
+    this.member = void 0;
+    this.told = null;
+  }
+  willUpdate(changed) {
+    if (changed.has("member") && this.hasUpdated) {
+      this.gone.abort();
+      this.gone = new AbortController();
+      this.startOver();
+      void this.readFirst();
+    }
+  }
+  /** Has nothing on the screen of what was told. */
+  startOver() {
+    this.told = null;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readAgain();
+      }
+    });
+    void this.readFirst();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    clearTimeout(this.next);
+    this.gone.abort();
+  }
+  /** How far the addition is, to whoever may refuse it and, in words of their own, to the one who waits. */
+  howFar({ state, may_refuse: mayRefuse }) {
+    switch (state.kind) {
+      case "delay":
+        return b2`${text(mayRefuse ? "additions.delay" : "additions.delay.yours", { until: new Date(state.value.ends_at) })}`;
+      case "unreached":
+        return b2`${text("additions.unreached", { until: new Date(state.value.ends_at) })}`;
+      case "adult_suspended":
+        return b2`${text("additions.adult_suspended", { until: new Date(state.value.ends_at) })}`;
+      case "suspended":
+        return b2`${text("additions.suspended")}`;
+      case "orphaned":
+        return b2`${text(mayRefuse ? "additions.orphaned" : "additions.orphaned.yours")}`;
+      case "unchecked":
+        return b2`${text(mayRefuse ? "additions.unchecked" : "additions.unchecked.yours")}`;
+      case "due":
+        return b2`${text(mayRefuse ? "additions.due" : "additions.due.yours")}`;
+    }
+  }
+  /** Who was added, and which adult answers for them, if one does. */
+  whoOf(one) {
+    if (one.state.kind === "orphaned") {
+      return b2`<vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>`;
+    }
+    return b2`<vilicus-foreign-text .foreign=${{ foreign: one.name }}></vilicus-foreign-text>
+      ${one.is_own ? b2`<p>${text("additions.by_you")}</p>` : A}
+      ${one.is_own || one.added_by === void 0 ? A : b2`<p class="part">${text("additions.by")}</p>
+            <vilicus-foreign-text .foreign=${{ foreign: one.added_by }}></vilicus-foreign-text>`}`;
+  }
+  hasTold(told) {
+    this.told = told;
+    this.plan();
+  }
+  /** Reads them by the page itself. Where no answer comes, what is on the screen stays. */
+  async readAgain() {
+    const { member } = this;
+    const outcome = await readAgain(this.gone.signal, routes.pendingAdditions, isPendingAdditions);
+    if (member !== this.member) {
+      return;
+    }
+    if (outcome.kind === "answered") {
+      this.hasTold(outcome.answer.additions);
+    } else {
+      this.plan();
+    }
+  }
+  /** The Core tells nobody that a time is over: it is asked then, and until it says so too. */
+  plan() {
+    clearTimeout(this.next);
+    const ends = (this.told ?? []).map(
+      ({ state }) => "value" in state ? new Date(state.value.ends_at).getTime() : null
+    );
+    const [first] = ends.filter((end) => end !== null).sort((one, other) => one - other);
+    if (this.isConnected && (first !== void 0 || this.told === null)) {
+      const left = (first ?? 0) - Date.now();
+      this.next = setTimeout(() => void this.readAgain(), left > AGAIN_MS2 ? left : AGAIN_MS2);
+    }
+  }
+};
+var Additions = class extends WaitingAdditions {
+  static properties = {
+    ...WaitingAdditions.properties,
+    asked: { state: true },
+    answer: { state: true },
+    unread: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 2rem;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.asked = null;
+    this.answer = null;
+    this.unread = null;
+    this.isTrying = false;
+  }
+  startOver() {
+    super.startOver();
+    this.asked = null;
+    this.answer = null;
+    this.unread = null;
+  }
+  tryAgain = () => this.readFirst();
+  async readFirst() {
+    const { member } = this;
+    const outcome = await read(routes.pendingAdditions, isPendingAdditions);
+    if (member !== this.member) {
+      return;
+    }
+    if (outcome.kind === "answered") {
+      this.hasTold(outcome.answer.additions);
+    } else {
+      this.unread = reasonOf2(outcome);
+      this.plan();
+    }
+  }
+  hasTold(told) {
+    super.hasTold(told);
+    this.unread = null;
+  }
+  begin = async ({ member }, isRefusal) => {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.answer = null;
+    const outcome = await change(isRefusal ? routes.refuseAddition : routes.takeOverAddition, { member }, isStepUpPrompt);
+    if (outcome.kind === "answered") {
+      this.asked = { given: outcome.answer, isRefusal };
+      await this.updateComplete;
+      await this.renderRoot.querySelector("vilicus-confirm-refusal, vilicus-confirm-taking-over")?.focusTitle();
+    } else {
+      await this.readAgain();
+      this.answer = reasonOf2(outcome);
+    }
+    this.isTrying = false;
+  };
+  /** Goes back to the list, which says what there is now. */
+  goBack = async () => {
+    this.asked = null;
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1")?.focus();
+    await this.readFirst();
+  };
+  render() {
+    if (this.asked !== null) {
+      const { given, isRefusal } = this.asked;
+      return b2`
+        ${isRefusal ? b2`<vilicus-confirm-refusal .asked=${given}></vilicus-confirm-refusal>` : b2`<vilicus-confirm-taking-over .asked=${given}></vilicus-confirm-taking-over>`}
+        <button type="button" @click=${this.goBack}>${text("private.back")}</button>
+      `;
+    }
+    const wrong = this.answer ?? this.unread;
+    return b2`
+      <h1 tabindex="-1">${text("additions.title")}</h1>
+      <p>${text("additions.explanation")}</p>
+      <div role="status">${wrong === null ? A : b2`<p class="wrong">${text(wrong)}</p>`}</div>
+      ${this.told === null && this.unread !== null ? b2`<button type="button" @click=${this.tryAgain}>${text("action.again")}</button>` : A}
+      ${this.told === null ? A : this.listed(this.told)}
+    `;
+  }
+  listed(told) {
+    if (told.length === 0) {
+      return b2`<p>${text("additions.none")}</p>`;
+    }
+    return b2`<ul>
+      ${told.map((one) => b2`<li>${this.shown(one)}</li>`)}
+    </ul>`;
+  }
+  shown(one) {
+    return b2`
+      ${this.whoOf(one)}
+      <p class="quiet">${text("additions.since", { when: new Date(one.enrolled_at) })}</p>
+      <p>${this.howFar(one)}</p>
+      ${one.is_checked || one.state.kind === "unchecked" ? A : b2`<p>${text("additions.not_checked")}</p>`}
+      ${one.may_refuse && one.state.kind === "orphaned" ? b2`<button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.begin(one, false)}>
+            ${text("additions.take_over")}
+          </button>` : A}
+      ${one.may_refuse ? b2`<button type="button" ?disabled=${this.isTrying} @click=${() => this.begin(one, true)}>
+            ${text(one.is_own ? "additions.take_back" : "additions.refuse")}
+          </button>` : A}
+    `;
+  }
+};
+customElements.define("vilicus-additions", Additions);
+var AdditionsNotice = class extends WaitingAdditions {
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      section {
+        margin: 0 0 2rem;
+        padding: 1rem;
+        border: 0.125rem solid var(--accent);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      a {
+        color: var(--accent-text);
+        overflow-wrap: anywhere;
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+    `
+  ];
+  readFirst() {
+    return this.readAgain();
+  }
+  render() {
+    return b2`<div role="status">${(this.told ?? []).map((one) => this.shown(one))}</div>`;
+  }
+  shown(one) {
+    if (!one.may_refuse) {
+      return b2`<section>
+        <h2>${text("additions.yours")}</h2>
+        <p>${this.howFar(one)}</p>
+      </section>`;
+    }
+    return b2`<section>
+      <h2>${text("additions.notice")}</h2>
+      ${this.whoOf(one)}
+      <p>${this.howFar(one)}</p>
+      <p><a href="/additions">${text("additions.notice.look")}</a></p>
+    </section>`;
+  }
+};
+customElements.define("vilicus-additions-notice", AdditionsNotice);
+
 // src/admin-recovery.ts
 var AdminRecovery = class extends ByToken {
   words = {
@@ -6253,6 +7604,616 @@ function whoOf({ principal, whose }) {
   return isKnown(PRINCIPALS, principal) ? PRINCIPALS[principal] : "audit.by.Member";
 }
 
+// src/alert-words.ts
+var happened = (kind) => `alert.${kind}`;
+var toDo = (kind) => `alert.${kind}.do`;
+function wordsOf(subject) {
+  const kind = `${subject.kind}.${subject.value.kind}`;
+  return isMessageKey(happened(kind)) ? { title: happened(kind), toDo: toDo(kind) } : { title: "alerts.unknown", toDo: "alerts.unknown.do" };
+}
+var LEADS = {
+  "adults.private_destination_named": { path: "/private-destinations", title: "private.title" },
+  "adults.private_destination_removed": { path: "/private-destinations", title: "private.title" },
+  "adults.audit_sink_set": { path: "/audit-sink", title: "sink.title" },
+  "adults.audit_sink_removed": { path: "/audit-sink", title: "sink.title" },
+  "adults.audit_sink_unreached": { path: "/audit-sink", title: "sink.title" }
+};
+var leadOf = (subject) => LEADS[`${subject.kind}.${subject.value.kind}`];
+var MEMBER = { shownAs: "member", titled: "alert.field.member" };
+var AT_HOST = { shownAs: "at_host" };
+var SERVER = { host: { shownAs: "foreign", titled: "alert.field.server" }, port: { shownAs: "port" } };
+var AT = { shownAs: "instant", says: "alert.field.at" };
+var ASKED_AT = { shownAs: "instant", says: "alert.field.asked_at" };
+var ENDS_AT = { shownAs: "instant", says: "alert.field.ends_at" };
+var CAUSE = { shownAs: "cause" };
+var FROM_HOST = { shownAs: "flag", yes: "alert.field.from_host", no: "alert.field.not_from_host" };
+var JOINED_WITH = {
+  passkeys: { shownAs: "count", says: "alert.field.passkeys" },
+  devices: { shownAs: "count", says: "alert.field.devices" }
+};
+var REACHED = {
+  is_public: { shownAs: "flag", yes: "alert.field.public", no: "alert.field.not_public" },
+  has_overlay: { shownAs: "flag", yes: "alert.field.overlay" }
+};
+var FILE = {
+  module: { shownAs: "word", titled: "alert.field.module" },
+  partition: { shownAs: "partition", titled: "alert.field.partition" }
+};
+var EVENT = {
+  ...FILE,
+  consumer: { shownAs: "word", titled: "alert.field.consumer" },
+  dead_letter: { shownAs: "word", titled: "alert.field.dead_letter" }
+};
+var CHANGED = {
+  change: { shownAs: "change" },
+  passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+  devices_then: { shownAs: "count", says: "alert.field.paired_then" },
+  at: AT
+};
+var SOCKET = { shownAs: "word", titled: "alert.field.socket" };
+var FIELDS = {
+  "adults.member_key_refused": { member: MEMBER },
+  "adults.wrappers_refused": {},
+  "adults.security_delays_suspended": { cause: CAUSE },
+  "adults.suspension_acknowledged": {
+    by: { shownAs: "doer" },
+    is_own: { shownAs: "flag", yes: "alert.field.is_own" }
+  },
+  "adults.wrappers_missing": {},
+  "adults.passkey_counter": { member: MEMBER },
+  "adults.wrappers_unchecked": {},
+  "adults.wrapper_write_missing": {},
+  "adults.core_db_behind": {},
+  "adults.certificate_expiring": { ends_at: ENDS_AT },
+  "adults.audit_chain_broken": {},
+  "adults.private_destination_named": {
+    ...SERVER,
+    range: { shownAs: "foreign", titled: "alert.field.range" },
+    replaced: { shownAs: "foreign", titled: "alert.field.replaced" },
+    at: AT
+  },
+  "adults.member_enrolled": { member: MEMBER, ...JOINED_WITH, from_host: FROM_HOST },
+  "adults.private_destination_removed": { ...SERVER, has_sink: { shownAs: "flag", yes: "alert.field.has_sink" }, at: AT },
+  "adults.audit_sink_set": { ...SERVER, at: AT },
+  "adults.audit_sink_removed": { ...SERVER, at: AT },
+  "adults.audit_sink_unreached": { ...SERVER, at: AT },
+  "adults.administrator_recovered": { at: AT },
+  "adults.admin_code_replacing": { at: ASKED_AT },
+  "adults.administrator_unchecked": { at: AT },
+  "adults.wrong_passphrases_at_host": { member: MEMBER },
+  "adults.adult_added": { member: MEMBER, in_name_of: AT_HOST, ...JOINED_WITH },
+  "adults.addition_ended": { member: { shownAs: "member", titled: "alert.field.not_added" }, in_name_of: AT_HOST },
+  "adults.adult_admitted": { member: MEMBER, answered_by: { shownAs: "member", titled: "alert.field.answered_by" } },
+  "adults.addition_taken_over": { member: { shownAs: "member", titled: "alert.field.added" }, by: { shownAs: "doer" } },
+  "adults.adult_refused": {
+    member: { shownAs: "member", titled: "alert.field.refused" },
+    by: { shownAs: "doer" },
+    in_name_of: AT_HOST,
+    is_own: { shownAs: "flag", yes: "alert.field.answered" }
+  },
+  "adults.member_suspended": {
+    member: MEMBER,
+    in_name_of: AT_HOST,
+    kept_passkeys: { shownAs: "count", says: "alert.field.kept_passkeys" },
+    unpaired_devices: { shownAs: "count", says: "alert.field.unpaired_devices" },
+    at: AT
+  },
+  "adults.exposure_changing": { ...REACHED, at: ASKED_AT },
+  "adults.exposure_changed": { is_as_asked: { shownAs: "flag", no: "alert.field.not_as_asked" }, ...REACHED, at: AT },
+  "adults.exposure_unknown": { at: AT },
+  "adults.device_paired": {
+    member: MEMBER,
+    passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+    devices_then: { shownAs: "count", says: "alert.field.devices_then" },
+    at: AT
+  },
+  "adults.kill_switch_triggered": { by: { shownAs: "doer" }, at: AT },
+  "adults.kill_switch_lifted": { by: { shownAs: "doer" }, at: AT },
+  "adults.account_changed": { whose: { shownAs: "actor", titled: "alert.field.account" }, ...CHANGED },
+  "administrator.migration_failed": FILE,
+  "administrator.newer_than_code": FILE,
+  "administrator.dead_letter": EVENT,
+  "administrator.module_faulted": FILE,
+  "administrator.event_expired": EVENT,
+  "administrator.no_space_to_migrate": {
+    ...FILE,
+    available: { shownAs: "megabytes", says: "alert.field.available" },
+    required: { shownAs: "megabytes", says: "alert.field.required" }
+  },
+  "administrator.file_not_served": FILE,
+  "administrator.malformed_outbox_row": FILE,
+  "administrator.link_refused": FILE,
+  "administrator.consumer_stuck": { ...FILE, consumer: { shownAs: "word", titled: "alert.field.stuck_consumer" } },
+  "administrator.clocks_moved": { cause: CAUSE },
+  "administrator.core_db_opened_late": {},
+  "administrator.intruder_refused": { socket: SOCKET },
+  "administrator.socket_stuck": { socket: SOCKET },
+  "administrator.egress_proxy_away": {},
+  "administrator.audit_writer_away": {},
+  "administrator.audit_spool_full": {},
+  "administrator.audit_spool_altered": {},
+  "administrator.audit_entry_lost": {},
+  "administrator.audit_entry_refused": {},
+  "administrator.audit_log_replaced": {
+    logs: { shownAs: "count", says: "alert.field.logs" },
+    entries_before: { shownAs: "count", says: "alert.field.entries_before" }
+  },
+  "administrator.audit_end_lost": {
+    entries_before: { shownAs: "count", says: "alert.field.entries_before" },
+    entries_now: { shownAs: "count", says: "alert.field.entries_now" }
+  },
+  "administrator.audit_end_unchecked": {},
+  "administrator.audit_chain_broken": {},
+  "administrator.audit_chain_unchecked": {},
+  "administrator.member_enrolled": { member: MEMBER, from_host: FROM_HOST },
+  "administrator.household_unknown": {},
+  "administrator.gateway_socket_missing": {},
+  "administrator.certificate_expiring": { ends_at: ENDS_AT },
+  "administrator.notifications_held": { recipient: { shownAs: "actor", titled: "alert.field.recipient" } },
+  "administrator.administrator_unchecked": { at: AT },
+  "administrator.account_changed": CHANGED,
+  "administrator.alerts_dropped": {}
+};
+var MEGABYTE = 1e6;
+var megabytes = (bytes) => Math.trunc(Number(bytes) / MEGABYTE);
+var CAUSES = {
+  clock_jump: "alert.cause.clock_jump",
+  clock_behind: "alert.cause.clock_behind",
+  delay_disagreement: "alert.cause.delay_disagreement"
+};
+var CHANGES = {
+  passkey_added: "alert.change.passkey_added",
+  passkey_removed: "alert.change.passkey_removed",
+  passphrase: "alert.change.passphrase",
+  passphrase_and_keys: "alert.change.passphrase_and_keys",
+  destination: "alert.change.destination"
+};
+var AlertParts = class extends Component {
+  static properties = {
+    about: { attribute: false }
+  };
+  static styles = [
+    controls,
+    i`
+      .part {
+        margin: 0.75rem 0 0;
+        font-weight: 600;
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.about = void 0;
+  }
+  render() {
+    const { about } = this;
+    if (about === void 0 || wordsOf(about).title === "alerts.unknown" || !("value" in about.value)) {
+      return b2``;
+    }
+    const ways = FIELDS[`${about.kind}.${about.value.kind}`];
+    const carried = new Map(Object.entries(about.value.value));
+    return b2`${Object.entries(ways).map(([field, way]) => this.shownField(way, carried.get(field)))}`;
+  }
+  /** A field that the alert carries, or nothing where it has none. What is carried is what the API says it is. */
+  shownField(way, carried) {
+    if (carried === void 0) {
+      return b2``;
+    }
+    switch (way.shownAs) {
+      case "member":
+        return b2`${this.headed(way.titled)}${this.member(carried)}`;
+      case "actor":
+        return b2`${this.headed(way.titled)}${this.actor(carried)}`;
+      case "doer":
+        return this.doer(carried);
+      case "at_host":
+        return this.atHost(carried);
+      case "partition":
+        return b2`${this.headed(way.titled)}${this.partition(carried)}`;
+      case "foreign":
+        return b2`${this.headed(way.titled)}${this.foreign(carried)}`;
+      case "word":
+        return b2`${this.headed(way.titled)}${this.ofVilicus(carried)}`;
+      case "flag": {
+        const says = carried === true ? way.yes : way.no;
+        return says === void 0 ? b2`` : b2`<p>${text(says)}</p>`;
+      }
+      case "cause":
+        return b2`<p>${text(CAUSES[carried])}</p>`;
+      case "change":
+        return b2`<p>${text(CHANGES[carried.kind])}</p>`;
+      case "port":
+        return b2`<p>${text("private.port.is", { port: carried.toString() })}</p>`;
+      case "count":
+        return b2`<p>${text(way.says, { count: Number(carried) })}</p>`;
+      case "megabytes":
+        return b2`<p>${text(way.says, { size: megabytes(carried) })}</p>`;
+      case "instant":
+        return b2`<p>${text(way.says, { when: new Date(carried) })}</p>`;
+    }
+  }
+  headed(key) {
+    return b2`<p class="part">${text(key)}</p>`;
+  }
+  foreign(words) {
+    return b2`<vilicus-foreign-text .foreign=${{ foreign: words }}></vilicus-foreign-text>`;
+  }
+  /** A word of Vilicus itself: what a part of it is called, or a number of the server. */
+  ofVilicus(word) {
+    return b2`<p><code>${text("text.foreign", { words: word })}</code></p>`;
+  }
+  member({ name: chosen, is_you: isYou }) {
+    if (isYou) {
+      return b2`<p>${text("audit.by.you")}</p>`;
+    }
+    return chosen === void 0 ? b2`<p>${text("alert.who.gone")}</p>` : b2`<p class="quiet">${text("alert.who.named")}</p>${this.foreign(chosen)}`;
+  }
+  /** Who did it, as an entry of the audit log says it. */
+  by(kind) {
+    const principal = kind === "nobody" ? "Cli" : "Member";
+    return b2`<p>${text("audit.by", { who: text(whoOf({ principal, whose: { kind } })) })}</p>`;
+  }
+  doer(who) {
+    if (who.kind !== "member") {
+      return this.by(who.kind === "host" ? "nobody" : "administrator");
+    }
+    return who.value.is_you ? this.by("own") : b2`${this.headed("alert.field.by")}${this.member(who.value)}`;
+  }
+  atHost(who) {
+    return who.is_you ? this.by("at_host") : b2`${this.headed("alert.field.in_name_of")}${this.member(who)}`;
+  }
+  actor(who) {
+    return who.kind === "member" ? this.member(who.value) : b2`<p>${text("alert.who.administrator")}</p>`;
+  }
+  partition(whose) {
+    switch (whose.kind) {
+      case "member":
+        return this.member(whose.value);
+      case "household":
+        return b2`<p>${text("alert.whose.household")}</p>`;
+      case "home":
+        return b2`<p>${text("alert.whose.home")}</p>`;
+    }
+  }
+};
+customElements.define("vilicus-alert-parts", AlertParts);
+
+// src/alerts.ts
+function reasonOf3(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var isSame = (one, other) => one.id === other.id && one.times === other.times;
+var Alerts = class extends Component {
+  static properties = {
+    account: { attribute: false },
+    isAdmin: { attribute: false },
+    follow: { attribute: false },
+    alertList: { state: true },
+    drawn: { state: true },
+    error: { state: true },
+    isOld: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      button {
+        margin-bottom: 0.75rem;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.25rem;
+        padding: 1rem;
+        border: 1px solid var(--line);
+        border-radius: 0.375rem;
+        background: var(--surface);
+      }
+      li.new {
+        border-color: var(--accent);
+        border-inline-start-width: 0.375rem;
+      }
+      h2 {
+        margin: 0 0 0.5rem;
+        font-size: 1.1875rem;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+      }
+      h2:focus {
+        outline: none;
+      }
+      .state {
+        margin: 0 0 0.25rem;
+        font-weight: 600;
+      }
+      .wrong {
+        color: var(--accent-text);
+      }
+      a {
+        color: var(--accent-text);
+        overflow-wrap: anywhere;
+      }
+      a:focus-visible {
+        outline: 0.1875rem solid var(--focus);
+        outline-offset: 0.1875rem;
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  /** Counts what was asked: an answer that comes after that to a later question is not shown. */
+  asked = 0;
+  constructor() {
+    super();
+    this.account = void 0;
+    this.isAdmin = false;
+    this.follow = void 0;
+    this.alertList = null;
+    this.drawn = [];
+    this.error = null;
+    this.isOld = false;
+    this.isTrying = false;
+  }
+  willUpdate(changed) {
+    if (changed.get("account") !== void 0) {
+      this.alertList = null;
+      this.drawn = [];
+      this.error = null;
+      this.isOld = false;
+      void this.receive(readAgain(this.gone.signal, routes.alerts, isAlertList));
+    }
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.receive(readAgain(this.gone.signal, routes.alerts, isAlertList));
+      }
+    });
+    void this.receive(read(routes.alerts, isAlertList));
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  async receive(asking2, marked = []) {
+    this.asked += 1;
+    const { asked } = this;
+    const outcome = await asking2;
+    if (asked !== this.asked || !this.isConnected) {
+      return;
+    }
+    if (outcome.kind === "answered") {
+      this.showList(outcome.answer, marked);
+      this.error = null;
+      this.isOld = false;
+    } else {
+      this.error = reasonOf3(outcome);
+      this.isOld = true;
+    }
+  }
+  /** Shows `list`, and lets what is new wait while something on the screen can be marked. `marked` was just now. */
+  showList(list, marked) {
+    const isHeld = this.drawn.some((one) => !one.is_seen);
+    this.alertList = list;
+    this.drawn = isHeld ? this.drawn.flatMap((old) => {
+      const now = list.alerts.find((one) => one.id === old.id);
+      if (now === void 0) {
+        return [];
+      }
+      const isSeen = marked.some((one) => isSame(one, old));
+      return [isSame(now, old) ? now : { ...old, is_seen: old.is_seen || isSeen }];
+    }) : list.alerts;
+  }
+  /** How many new ones are not on the screen yet. */
+  get late() {
+    const isNew = (one) => !one.is_seen && !this.drawn.some((old) => isSame(one, old));
+    return this.alertList?.alerts.filter(isNew).length ?? 0;
+  }
+  drawAll = async () => {
+    this.drawn = this.alertList?.alerts ?? [];
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1")?.focus();
+  };
+  again = () => {
+    void this.receive(read(routes.alerts, isAlertList));
+  };
+  /** Says of `seen` how often each had been raised as it was read, so that one that came again stays new. */
+  async mark(seen) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const alerts = seen.map(({ id, times }) => ({ id, times }));
+    await this.receive(change(routes.markAlertsSeen, { alerts }, isAlertList), seen);
+    this.isTrying = false;
+    await this.updateComplete;
+    const [first] = seen;
+    this.renderRoot.querySelector(seen.length === 1 ? `#alert-${first?.id}` : "h1")?.focus();
+  }
+  render() {
+    const { alertList: list, drawn, late } = this;
+    const unseen = drawn.filter((one) => !one.is_seen);
+    return b2`
+      <h1 tabindex="-1">${text("alerts.list.title")}</h1>
+      <p>${text("alerts.list.explanation")}</p>
+      <div role="status">${this.standing()}</div>
+      ${this.isOld ? b2`<button type="button" @click=${this.again}>${text("action.again")}</button>` : A}
+      ${list?.is_waiting ? b2`<p>${text("alerts.waiting")}</p>` : A}
+      ${late === 0 ? A : b2`<button type="button" @click=${this.drawAll}>${text("alerts.show_new", { all: late })}</button>`}
+      ${list === null ? A : this.leftOut(list)}
+      ${unseen.length === 0 ? A : b2`<p class="quiet">${text("alerts.list.seen_means")}</p>
+            ${unseen.length === 1 ? A : b2`<button type="button" class="other" ?disabled=${this.isTrying} @click=${() => this.mark(unseen)}>
+                  ${text("alerts.mark_all")}
+                </button>`}`}
+      ${drawn.length === 0 ? A : b2`<ul>
+            ${drawn.map((one) => this.shown(one))}
+          </ul>`}
+      ${list === null ? A : this.waysIn(list)}
+    `;
+  }
+  /** What comes into a region that is there already is read out. */
+  standing() {
+    if (this.error !== null) {
+      return b2`<p class="wrong">${text(this.error)}</p>
+        <p>${text(this.alertList === null ? "alerts.list.failed" : "alerts.list.old")}</p>`;
+    }
+    if (this.alertList === null) {
+      return b2`<p class="quiet">${text("alerts.list.asking")}</p>`;
+    }
+    return this.alertList.alerts.length === 0 ? b2`<p>${text("alerts.list.none")}</p>` : b2``;
+  }
+  leftOut({ left_out: leftOut, left_out_seen: seen }) {
+    const [all, security] = [Number(leftOut.all), Number(leftOut.security)];
+    return b2`
+      ${all === 0 ? A : b2`<p><strong>${text("alerts.left_out", { all })}</strong></p>`}
+      ${security === 0 ? A : b2`<p><strong>${text("alerts.left_out.security", { security })}</strong></p>`}
+      ${Number(seen) === 0 ? A : b2`<p class="quiet">${text("alerts.left_out.seen", { seen: Number(seen) })}</p>`}
+    `;
+  }
+  shown(one) {
+    const words = wordsOf(one.subject);
+    const lead = this.isAdmin ? leadOf(one.subject) : void 0;
+    const times = Number(one.times);
+    return b2`<li class=${one.is_seen ? "" : "new"}>
+      <p class="state">${text(one.is_seen ? "alerts.seen" : "alerts.new")}</p>
+      ${one.is_security ? b2`<p class="state">${text("alerts.security")}</p>` : A}
+      <h2 id="alert-${one.id}" tabindex="-1">${text(words.title)}</h2>
+      <p class="quiet">${text("alerts.raised", { when: new Date(one.last_raised_at) })}</p>
+      ${times === 1 ? A : b2`<p class="quiet">
+            ${text("alerts.times", { times })} ${text("alerts.raised.first", { when: new Date(one.raised_at) })}
+          </p>`}
+      ${one.over_at === void 0 ? A : b2`<p>${text("alerts.over", { when: new Date(one.over_at) })}</p>`}
+      <vilicus-alert-parts .about=${one.subject}></vilicus-alert-parts>
+      <p>${text(words.toDo)}</p>
+      ${lead === void 0 ? A : b2`<p><a href=${lead.path} @click=${this.follow}>${text(lead.title)}</a></p>`}
+      ${one.is_seen ? A : b2`<button
+            type="button"
+            class="other"
+            ?disabled=${this.isTrying}
+            aria-describedby="alert-${one.id}"
+            @click=${() => this.mark([one])}
+          >
+            ${text("alerts.mark")}
+          </button>`}
+    </li>`;
+  }
+  /** What there is now, beside the alerts of a way in that is new. */
+  waysIn({ passkeys, devices }) {
+    return b2`
+      <h2>${text("alerts.own")}</h2>
+      <p>${text("alerts.passkeys", { count: Number(passkeys) })}</p>
+      <p>${text("alerts.devices", { count: Number(devices) })}</p>
+      <p class="quiet">${text("alerts.own.explanation")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-alerts", Alerts);
+var AlertCount = class extends Component {
+  static properties = {
+    account: { attribute: false },
+    follow: { attribute: false },
+    unseen: { state: true },
+    isUnread: { state: true }
+  };
+  static styles = i`
+    a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.75rem;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    a.new {
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+    a:focus-visible {
+      outline: 0.1875rem solid var(--focus);
+      outline-offset: 0.1875rem;
+    }
+  `;
+  stopListening;
+  gone = new AbortController();
+  asked = 0;
+  constructor() {
+    super();
+    this.account = void 0;
+    this.follow = void 0;
+    this.unseen = null;
+    this.isUnread = false;
+  }
+  willUpdate(changed) {
+    if (changed.get("account") !== void 0) {
+      this.unseen = null;
+      this.isUnread = false;
+      void this.readIt();
+    }
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readIt();
+      }
+    });
+    void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  /** Where no answer comes, what is on the screen stays: the next notice has it read again. */
+  async readIt() {
+    this.asked += 1;
+    const { asked } = this;
+    const outcome = await readAgain(this.gone.signal, routes.unseenAlerts, isUnseenAlerts);
+    if (asked !== this.asked || !this.isConnected) {
+      return;
+    }
+    if (outcome.kind === "answered") {
+      this.unseen = outcome.answer;
+    }
+    this.isUnread = this.unseen === null;
+  }
+  words(all) {
+    if (this.isUnread) {
+      return b2`${text("alerts.unread")}`;
+    }
+    if (all === 0) {
+      return b2`${text("alerts.list.title")}`;
+    }
+    return Number(this.unseen?.security) === 0 ? b2`${text("alerts.unseen", { all })}` : b2`${text("alerts.unseen.security", { all })}`;
+  }
+  render() {
+    const all = Number(this.unseen?.all ?? 0);
+    return b2`<span role="status"
+      ><a href="/alerts" class=${all > 0 ? "new" : ""} @click=${this.follow}>${this.words(all)}</a></span
+    >`;
+  }
+};
+customElements.define("vilicus-alert-count", AlertCount);
+
 // src/audit-log.ts
 var ACTIONS = {
   "member.unlock": "audit.did.member.unlock",
@@ -6266,6 +8227,12 @@ var ACTIONS = {
   "member.add_adult": "audit.did.member.add_adult",
   "member.authorize_addition": "audit.did.member.authorize_addition",
   "member.cancel_addition": "audit.did.member.cancel_addition",
+  "member.refuse_addition": "audit.did.member.refuse_addition",
+  "member.take_over_addition": "audit.did.member.take_over_addition",
+  "member.admitted": "audit.did.member.admitted",
+  "member.may_refuse_adult": "audit.did.member.may_refuse_adult",
+  "member.refuse_adult": "audit.did.member.refuse_adult",
+  "member.authorize_refusal": "audit.did.member.authorize_refusal",
   "member.sign_added_out": "audit.did.member.sign_added_out",
   "member.added_signed_in": "audit.did.member.added_signed_in",
   "member.lock": "audit.did.member.lock",
@@ -6276,6 +8243,10 @@ var ACTIONS = {
   "member.logout": "audit.did.member.logout",
   "member.step_up": "audit.did.member.step_up",
   "member.add_passkey": "audit.did.member.add_passkey",
+  "member.remove_passkey": "audit.did.member.remove_passkey",
+  "member.change_passphrase": "audit.did.member.change_passphrase",
+  "member.destination": "audit.did.member.destination",
+  "member.change_destination": "audit.did.member.change_destination",
   "member.use_session": "audit.did.member.use_session",
   "member.prove_session": "audit.did.member.prove_session",
   "member.enroll": "audit.did.member.enroll",
@@ -6351,7 +8322,7 @@ var TIERS = {
   "2": "audit.tier.2",
   H: "audit.tier.H"
 };
-function reasonOf2(outcome) {
+function reasonOf4(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6450,7 +8421,7 @@ var AuditLog = class extends Component {
       this.last = outcome.answer;
       this.error = null;
     } else {
-      this.error = reasonOf2(outcome);
+      this.error = reasonOf4(outcome);
     }
   }
   readLatest = () => this.readPage(() => read(routes.auditLog, isAuditView), false);
@@ -6575,7 +8546,7 @@ var ConfirmRemoval2 = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval2);
-function reasonOf3(outcome) {
+function reasonOf5(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6646,7 +8617,7 @@ var AuditSink = class extends Component {
       this.sink = outcome.answer.sink;
       this.error = null;
     } else {
-      this.error = reasonOf3(outcome);
+      this.error = reasonOf5(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -6658,7 +8629,7 @@ var AuditSink = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf3(outcome);
+      this.error = reasonOf5(outcome);
     }
   }
   beginSetting = async (submit) => {
@@ -7171,6 +9142,7 @@ var Pair = class extends Component {
     if (asked.answer.kind === "over") {
       this.error = "pair.over";
     } else if (await this.keep(shown, asked.answer.value.user_handle)) {
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     } else {
@@ -7319,6 +9291,889 @@ var PasskeyCheck = class extends Component {
   }
 };
 customElements.define("vilicus-passkey-check", PasskeyCheck);
+
+// src/setup-secret.ts
+var TEXTS2 = {
+  backup: {
+    showing: "setup.secret.show",
+    warning: "setup.secret.once",
+    typing: "setup.secret.type",
+    in_doubt: "setup.secret.in_doubt"
+  },
+  member: {
+    showing: "enroll.secret.show",
+    warning: "enroll.secret.once",
+    typing: "enroll.secret.type",
+    in_doubt: "enroll.secret.in_doubt"
+  },
+  next: {
+    showing: "enroll.secret.show",
+    warning: "passphrase.paper.once",
+    typing: "enroll.secret.type",
+    in_doubt: "error.retryable"
+  }
+};
+var SetupSecret = class extends Component {
+  static properties = {
+    member: {},
+    next: { attribute: false },
+    whenWritten: { attribute: false },
+    shown: { state: true },
+    isWritten: { state: true },
+    error: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      .secret {
+        margin: 1.25rem 0;
+        padding: 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        font: 1.25rem / 1.7 ui-monospace, monospace;
+        overflow-wrap: anywhere;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.next = void 0;
+    this.whenWritten = () => void 0;
+    this.shown = null;
+    this.isWritten = false;
+    this.error = null;
+    this.isTrying = false;
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.shown = null;
+  }
+  begin = async () => {
+    if (this.isTrying) {
+      return;
+    }
+    if (this.next !== void 0) {
+      this.shown = this.next;
+      await this.showFrom("h2");
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const route = this.member === void 0 ? routes.beginBackupSecret : routes.beginRecoverySecret;
+    const outcome = await read(route, isShownSecret);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = outcome.answer;
+      this.isWritten = false;
+      await this.showFrom("h2");
+      return;
+    }
+    this.error = isInDoubt(outcome) ? "error.retryable" : this.errorKey(outcome);
+  };
+  errorKey(outcome) {
+    return this.member === void 0 ? secretErrorKey(outcome) : enrollStepErrorKey(outcome);
+  }
+  putOnPaper = () => this.turn(true);
+  showAgain = () => this.turn(false);
+  turn(isWritten) {
+    this.isWritten = isWritten;
+    this.error = null;
+    return this.showFrom(isWritten ? "input" : "h2");
+  }
+  async showFrom(selector) {
+    await this.updateComplete;
+    this.renderRoot.querySelector(selector)?.focus();
+  }
+  giveGroups = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
+    if (this.next !== void 0) {
+      await this.giveOfNext(groups);
+      return;
+    }
+    const route = this.member === void 0 ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
+    const outcome = await change(route, { groups }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = null;
+      this.dispatchEvent(new Event("kept"));
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
+      this.shown = null;
+    }
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : this.errorKey(outcome);
+    await this.showFrom("input");
+  };
+  async giveOfNext(groups) {
+    const outcome = await change(routes.confirmNewRecoverySecret, { groups }, isStepUpPrompt);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = null;
+      this.whenWritten(outcome.answer);
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
+      this.shown = null;
+      this.dispatchEvent(new Event("over"));
+      return;
+    }
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
+    await this.showFrom("input");
+  }
+  texts() {
+    if (this.next !== void 0) {
+      return TEXTS2.next;
+    }
+    return this.member === void 0 ? TEXTS2.backup : TEXTS2.member;
+  }
+  render() {
+    return b2`
+      ${this.shownStep()}
+      <div class="said" role="status">${this.said()}</div>
+    `;
+  }
+  shownStep() {
+    if (this.shown === null) {
+      return b2`
+        ${this.member === void 0 ? this.beforeBackup() : this.next === void 0 ? this.beforeMember(this.member) : this.beforeNext(this.member)}
+        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
+      `;
+    }
+    return this.isWritten ? this.asked(this.shown) : this.secret(this.shown);
+  }
+  beforeBackup() {
+    return b2`
+      <ul>
+        <li>${text("setup.secret.paper")}</li>
+        <li>${text("setup.secret.what_for")}</li>
+        <li>${text("setup.secret.not_admin_code")}</li>
+      </ul>
+    `;
+  }
+  /**
+   * Whoever set the instance up has two papers by now. Which one is which, what each opens and where it goes is said
+   * before the third is written, since nobody finds that out from the papers later.
+   */
+  beforeMember(ofWhom) {
+    return b2`
+      <h2>${text("enroll.papers.new")}</h2>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+      </ul>
+      <h2>${text("enroll.papers.before")}</h2>
+      <p>${text("enroll.papers.before.explanation")}</p>
+      <ul>
+        <li>
+          <strong>${text("enroll.papers.backup.title")}</strong>
+          ${text("enroll.papers.backup")}
+        </li>
+        <li>
+          <strong>${text("enroll.papers.admin.title")}</strong>
+          ${text("enroll.papers.admin")}
+        </li>
+      </ul>
+    `;
+  }
+  /** The paper there is is good until the change is confirmed, and for nothing after that. */
+  beforeNext(ofWhom) {
+    return b2`
+      <h1 tabindex="-1">${text("passphrase.paper")}</h1>
+      <p>${text("passphrase.paper.why")}</p>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+        <li>${text("passphrase.paper.former")}</li>
+      </ul>
+    `;
+  }
+  secret({ secret }) {
+    return b2`
+      <h2 tabindex="-1">${this.member === void 0 ? text("setup.secret.write") : text("enroll.papers.new.title", { name: this.member })}</h2>
+      <p class="secret" translate="no">${text("setup.secret.words", { secret })}</p>
+      <p>${text(this.texts().warning)}</p>
+      <button type="button" @click=${this.putOnPaper}>${text("setup.secret.written")}</button>
+    `;
+  }
+  asked({ groups }) {
+    return b2`
+      <form @submit=${this.giveGroups}>
+        <h2>${text(this.texts().typing)}</h2>
+        ${groups.map(
+      (group) => b2`<p>
+            <label>
+              ${text("setup.secret.group", { group })}
+              <input type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+            </label>
+          </p>`
+    )}
+        <button ?disabled=${this.isTrying}>${text("setup.secret.confirm")}</button>
+        <button type="button" @click=${this.showAgain}>${text("setup.secret.see_again")}</button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-setup-secret", SetupSecret);
+
+// src/change-passphrase.ts
+var ENDS = {
+  done: "passphrase.done",
+  not_done: "passphrase.not_done",
+  in_doubt: "passphrase.in_doubt"
+};
+var ENDS_OF_KEYS = {
+  done: "passphrase.done.keys",
+  not_done: "passphrase.not_done.keys",
+  in_doubt: "passphrase.in_doubt.keys"
+};
+var ConfirmPassphrase = class extends Confirm {
+  actionName = "member.change_passphrase";
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["wrapper", "with_keys"]);
+    bytesOf(field("wrapper"));
+    const withKeys = field("with_keys");
+    if (typeof withKeys !== "boolean") {
+      throw new RangeError("it does not say whether the keys change");
+    }
+    return { withKeys };
+  }
+  describe({ withKeys }) {
+    return b2`
+      <p>${text("passphrase.confirm")}</p>
+      ${withKeys ? b2`<p>${text("passphrase.confirm.keys")}</p>
+            <p>${text("passphrase.confirm.locks")}</p>` : A}
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+  describeEnd({ withKeys }, end) {
+    return b2`<p>${withKeys ? text(ENDS_OF_KEYS[end]) : text(ENDS[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-passphrase", ConfirmPassphrase);
+var LOCKED = ["unlock.needed", "unlock.locked_meanwhile"];
+function fieldOf(code) {
+  if (code === "passphrase.no_room" || code === "passphrase.not_admitted") {
+    return null;
+  }
+  return code === "unlock.passphrase" ? "current" : code.startsWith("passphrase.") ? "chosen" : null;
+}
+var ChangePassphrase = class extends Component {
+  static properties = {
+    member: { attribute: false },
+    isLocked: { attribute: false },
+    whenOver: { attribute: false },
+    isKnown: { state: true },
+    isSeen: { state: true },
+    secret: { state: true },
+    asked: { state: true },
+    error: { state: true },
+    wrong: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=password] {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+    `
+  ];
+  constructor() {
+    super();
+    this.member = "";
+    this.isLocked = false;
+    this.whenOver = () => void 0;
+    this.isKnown = null;
+    this.isSeen = false;
+    this.secret = null;
+    this.asked = null;
+    this.error = null;
+    this.wrong = null;
+    this.isTrying = false;
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.secret = null;
+  }
+  updated(changed) {
+    if (changed.has("isLocked") && this.isLocked && this.asked === null && !this.isTrying) {
+      this.whenOver("passphrase.over");
+    }
+  }
+  /** Has a reader begin at the title of the step. */
+  async focusTitle() {
+    await this.updateComplete;
+    const step = this.renderRoot.querySelector("vilicus-confirm-passphrase, vilicus-setup-secret");
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+  turn = () => {
+    this.isSeen = !this.isSeen;
+  };
+  takeUnknown = () => {
+    this.isKnown = false;
+  };
+  takeKnown = () => {
+    this.isKnown = true;
+  };
+  give = async (submit) => {
+    submit.preventDefault();
+    if (this.isTrying) {
+      return;
+    }
+    if (this.isKnown === null) {
+      this.error = "passphrase.known.choose";
+      return;
+    }
+    const fields = ["current", "chosen", "again"].map((id) => this.renderRoot.querySelector(`#${id}`));
+    const [current = "", chosen = "", again = ""] = fields.map((field) => field?.value);
+    if (chosen !== again) {
+      this.error = "enroll.passphrase.differ";
+      this.wrong = "chosen";
+      fields[1]?.focus();
+      return;
+    }
+    this.isTrying = true;
+    this.isSeen = false;
+    this.error = null;
+    this.wrong = null;
+    const outcome = await change(routes.changePassphrase, { current, chosen, with_keys: this.isKnown }, isPassphraseNext);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      const { answer } = outcome;
+      if (answer.kind === "confirmed") {
+        this.asked = answer.value;
+      } else {
+        this.secret = answer.value;
+      }
+      await this.focusTitle();
+      return;
+    }
+    const code = outcome.kind === "refused" ? outcome.error.code : "";
+    if (LOCKED.includes(code)) {
+      this.whenOver("passphrase.over");
+      return;
+    }
+    if (code === "unlock.tries_used" || code === "session.unproven") {
+      this.dispatchEvent(new Event(code === "session.unproven" ? "unproven" : "exhausted"));
+      return;
+    }
+    this.error = outcome.kind === "no_answer" ? "error.retryable" : passphraseErrorKey(outcome);
+    this.wrong = fieldOf(code);
+    await this.updateComplete;
+    (this.wrong === "chosen" ? fields[1] : fields[0])?.focus();
+  };
+  paperIsWritten = async (asked) => {
+    this.secret = null;
+    this.asked = asked;
+    await this.focusTitle();
+  };
+  /** The new paper is good for nothing, what was typed is gone, and nothing changed. */
+  startAgain = async () => {
+    this.secret = null;
+    this.asked = null;
+    this.error = "passphrase.paper.over";
+    await this.updateComplete;
+    this.renderRoot.querySelector(".said")?.focus();
+  };
+  done = () => {
+    this.dispatchEvent(new Event("changed"));
+  };
+  render() {
+    if (this.asked !== null) {
+      return b2`<vilicus-confirm-passphrase
+        .asked=${this.asked}
+        @confirmed=${this.done}
+      ></vilicus-confirm-passphrase>`;
+    }
+    if (this.secret !== null) {
+      return b2`<vilicus-setup-secret
+        .member=${this.member}
+        .next=${this.secret}
+        .whenWritten=${this.paperIsWritten}
+        @over=${this.startAgain}
+      ></vilicus-setup-secret>`;
+    }
+    const type = this.isSeen ? "text" : "password";
+    return b2`
+      <form @submit=${this.give}>
+        <h1 tabindex="-1">${text("passphrase.title")}</h1>
+        <fieldset>
+          <legend>${text("passphrase.known")}</legend>
+          <label class="choice">
+            <input type="radio" name="known" ?checked=${this.isKnown === false} @change=${this.takeUnknown} />
+            <span>${text("passphrase.known.no")}</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="known" ?checked=${this.isKnown === true} @change=${this.takeKnown} />
+            <span>${text("passphrase.known.yes")}</span>
+          </label>
+        </fieldset>
+        ${this.isKnown === true ? b2`<ul>
+              <li>${text("passphrase.keys.why")}</li>
+              <li>${text("passphrase.keys.paper")}</li>
+              <li>${text("passphrase.keys.locks")}</li>
+              <li>${text("passphrase.keys.copies")}</li>
+            </ul>` : A}
+        ${this.isKnown === false ? b2`<p class="quiet">${text("passphrase.known.no.keys")}</p>` : A}
+        <p>
+          <label for="current">${text("passphrase.current")}</label>
+          <input id="current" type=${type} required aria-invalid=${this.wrong === "current"} autocomplete="off" autocapitalize="none" spellcheck="false" />
+        </p>
+        <h2>${text("passphrase.next")}</h2>
+        <ul>
+          <li>${text("enroll.passphrase.method")}</li>
+          <li>${text("enroll.passphrase.own")}</li>
+          <li>${text("enroll.passphrase.browser")}</li>
+        </ul>
+        <p>
+          <label for="chosen">${text("passphrase.chosen")}</label>
+          <input id="chosen" type=${type} required aria-invalid=${this.wrong === "chosen"} autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <p>
+          <label for="again">${text("enroll.passphrase.again")}</label>
+          <input id="again" type=${type} required autocomplete="new-password" autocapitalize="none" spellcheck="false" />
+        </p>
+        <div class="said" role="status" tabindex="-1">${this.said()}</div>
+        <button ?disabled=${this.isTrying}>${text("enroll.passphrase.give")}</button>
+        <button type="button" class="other" @click=${this.turn}>
+          ${this.isSeen ? text("enroll.passphrase.hide") : text("enroll.passphrase.see")}
+        </button>
+      </form>
+    `;
+  }
+  said() {
+    if (this.isTrying) {
+      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
+    }
+    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
+  }
+};
+customElements.define("vilicus-change-passphrase", ChangePassphrase);
+
+// src/profile.ts
+var LANGUAGES2 = { fr: "enroll.language.french", en: "enroll.language.english" };
+var kindOf = (isSynced) => isSynced ? "profile.passkey.synced" : "profile.passkey.bound";
+var ADDED = {
+  done: "profile.add.done",
+  not_done: "profile.add.not_done",
+  in_doubt: "profile.add.in_doubt"
+};
+var REMOVED = {
+  done: "profile.remove.done",
+  not_done: "profile.remove.not_done",
+  in_doubt: "profile.remove.in_doubt"
+};
+var ConfirmPasskey = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    made: { attribute: false }
+  };
+  actionName = "member.add_passkey";
+  constructor() {
+    super();
+    this.made = void 0;
+  }
+  understand(parameters) {
+    const field = fieldsOf(parameters, ["credential", "public_key", "user_handle", "sign_count", "backup_eligible", "backed_up"]);
+    const isSynced = field("backup_eligible");
+    if (typeof isSynced !== "boolean" || base64UrlFromBytes(bytesOf(field("credential"))) !== this.made) {
+      throw new RangeError("it is not the passkey that was made");
+    }
+    return { isSynced };
+  }
+  describe({ isSynced }) {
+    return b2`
+      <p>${text("profile.add.confirm")}</p>
+      <p>${text(kindOf(isSynced))}</p>
+      <p>${text("profile.add.confirm.with")}</p>
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+  describeEnd(_added, end) {
+    return b2`<p>${text(ADDED[end])}</p>`;
+  }
+};
+customElements.define("vilicus-confirm-passkey", ConfirmPasskey);
+var ConfirmPasskeyRemoval = class extends Confirm {
+  static properties = {
+    ...Confirm.properties,
+    held: { attribute: false }
+  };
+  actionName = "member.remove_passkey";
+  constructor() {
+    super();
+    this.held = void 0;
+  }
+  understand(parameters) {
+    const credential = base64UrlFromBytes(bytesOf(fieldsOf(parameters, ["credential"])("credential")));
+    const one = this.held?.find((held) => held.credential === credential);
+    if (one === void 0) {
+      throw new RangeError("it is none of the passkeys that were shown");
+    }
+    return one;
+  }
+  describeEnd(_one, end) {
+    return b2`<p>${text(REMOVED[end])}</p>`;
+  }
+  describe(one) {
+    return b2`
+      <p>${text("profile.remove.confirm")}</p>
+      <p><strong>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong></p>
+      <p>
+        ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
+      </p>
+      <p>${text("profile.remove.confirm.sessions")}</p>
+      <p>${text("profile.remove.confirm.with")}</p>
+      <p>${text("private.confirm.told")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-confirm-passkey-removal", ConfirmPasskeyRemoval);
+function reasonOf6(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+    case "held":
+      return "profile.add.held";
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+  }
+}
+var OwnAccount = class extends Component {
+  static properties = {
+    member: { attribute: false },
+    own: { attribute: false },
+    whenTold: { attribute: false },
+    profile: { state: true },
+    doing: { state: true },
+    error: { state: true },
+    note: { state: true },
+    isLeftOver: { state: true },
+    isTrying: { state: true },
+    chosen: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      ul.passkeys {
+        padding: 0;
+        list-style: none;
+      }
+      ul.passkeys li {
+        margin-bottom: 1.25rem;
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  constructor() {
+    super();
+    this.member = void 0;
+    this.own = void 0;
+    this.whenTold = async () => void 0;
+    this.profile = null;
+    this.doing = null;
+    this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
+    this.isTrying = false;
+    this.chosen = null;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(this.hear);
+    void this.readIt();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  /** Whether something was begun that is lost if this goes: what is typed, or half on paper, or asked of a passkey. */
+  get isUnderWay() {
+    return this.doing !== null || this.isTrying;
+  }
+  async readIt() {
+    const outcome = await read(routes.profile, isProfile);
+    if (outcome.kind === "answered") {
+      this.profile = outcome.answer;
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
+      this.dispatchEvent(new Event("unproven"));
+    } else {
+      this.error = reasonOf6(outcome);
+    }
+  }
+  /** Another page changed something. What does not come leaves what is shown as it is. */
+  hear = async ({ everything, records }) => {
+    if (this.isUnderWay || !(everything || records.some(({ id }) => id === this.own))) {
+      return;
+    }
+    const outcome = await readAgain(this.gone.signal, routes.profile, isProfile);
+    if (outcome.kind === "answered" && !this.isUnderWay) {
+      this.profile = outcome.answer;
+    }
+  };
+  /** Asks for something that is to be confirmed then. */
+  async begin(ask2) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
+    const begun = await ask2();
+    this.isTrying = false;
+    if ("asked" in begun) {
+      await this.turnTo(begun);
+      return;
+    }
+    this.error = reasonOf6(begun);
+    await this.updateComplete;
+    this.renderRoot.querySelector(".said")?.focus();
+  }
+  add = () => this.begin(async () => {
+    const { outcome, credential } = await makeAnother(this.member?.name, this.gone.signal);
+    if (outcome.kind === "answered") {
+      return { kind: "adding", asked: outcome.answer, made: credential };
+    }
+    this.isLeftOver = credential !== void 0;
+    return outcome;
+  });
+  takeAway = ({ credential }) => this.begin(async () => {
+    const outcome = await change(routes.removePasskey, { credential }, isStepUpPrompt);
+    return outcome.kind === "answered" ? { kind: "removing", asked: outcome.answer } : outcome;
+  });
+  changePassphrase = () => this.turnTo({ kind: "passphrase" });
+  changeDestination = () => this.turnTo({ kind: "destination" });
+  async turnTo(doing) {
+    this.doing = doing;
+    this.error = null;
+    this.note = null;
+    this.isLeftOver = false;
+    await this.updateComplete;
+    const step = this.renderRoot.querySelector(
+      "vilicus-confirm-passkey, vilicus-confirm-passkey-removal, vilicus-change-passphrase"
+    );
+    await step?.updateComplete;
+    (step ?? this).renderRoot.querySelector("h1")?.focus();
+  }
+  /** Back to the account, which says what there is now and nothing of what there was. */
+  goBack = async () => {
+    this.profile = null;
+    await this.turnTo(null);
+    await this.readIt();
+  };
+  hasChanged = () => {
+    this.dispatchEvent(new Event("changed"));
+  };
+  destinationIsKept = async () => {
+    this.hasChanged();
+    await this.goBack();
+    this.note = "profile.destination.changed";
+  };
+  /** The passphrase was wrong too often, and a passkey is due: that is for the page around this. */
+  isExhausted = () => {
+    this.doing = null;
+    this.dispatchEvent(new Event("exhausted"));
+  };
+  /** So is one, since the member was away: what they typed has to be typed again. */
+  isUnproven = () => {
+    this.doing = null;
+    this.dispatchEvent(new Event("unproven"));
+  };
+  isOver = async (why) => {
+    this.dispatchEvent(new Event("over"));
+    await this.goBack();
+    this.error = why;
+  };
+  async setSpoken(chosen) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    this.chosen = chosen;
+    this.error = null;
+    this.note = null;
+    const outcome = await change(routes.setLanguage, { language: chosen }, isSessionState);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      await this.whenTold(outcome.answer);
+    } else {
+      this.error = reasonOf6(outcome);
+      if (isInDoubt(outcome)) {
+        this.hasChanged();
+      }
+    }
+    this.chosen = null;
+  }
+  render() {
+    return this.doing === null ? this.account() : this.done(this.doing);
+  }
+  done(doing) {
+    switch (doing.kind) {
+      case "adding":
+        return b2`<vilicus-confirm-passkey .asked=${doing.asked} .made=${doing.made} @confirmed=${this.hasChanged}></vilicus-confirm-passkey>
+          ${this.wayBack()}`;
+      case "removing":
+        return b2`<vilicus-confirm-passkey-removal
+            .asked=${doing.asked}
+            .held=${this.profile?.passkeys}
+            @confirmed=${this.hasChanged}
+          ></vilicus-confirm-passkey-removal>
+          ${this.wayBack()}`;
+      case "passphrase":
+        return b2`<vilicus-change-passphrase
+            .member=${this.member?.name ?? ""}
+            .isLocked=${this.member?.unlocked_minutes === void 0}
+            .whenOver=${this.isOver}
+            @changed=${this.hasChanged}
+            @unproven=${this.isUnproven}
+            @exhausted=${this.isExhausted}
+          ></vilicus-change-passphrase>
+          ${this.wayBack()}`;
+      case "destination":
+        return b2`<h1 tabindex="-1">${text("alerts.change")}</h1>
+          <p>${text("alerts.change.explanation")}</p>
+          <vilicus-setup-destination
+            .ofMember=${this.member !== void 0}
+            .isOnAccount=${true}
+            @kept=${this.destinationIsKept}
+          ></vilicus-setup-destination>
+          ${this.wayBack()}`;
+    }
+  }
+  wayBack() {
+    return b2`<button type="button" class="other" @click=${this.goBack}>${text("profile.back")}</button>`;
+  }
+  account() {
+    const { profile, member } = this;
+    return b2`
+      <h1 tabindex="-1">${text("profile.title")}</h1>
+      <div class="said" role="status" tabindex="-1">
+        ${this.isTrying ? b2`<p class="quiet">${text("profile.trying")}</p>` : A}
+        ${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+        ${this.note === null ? A : b2`<p>${text(this.note)}</p>`}
+        ${this.isLeftOver ? b2`<p>${text("profile.add.not_done")}</p>` : A}
+      </div>
+      ${profile === null ? A : b2`${this.passkeys(profile)} ${member === void 0 ? A : this.passphrase(member)}
+          ${this.destination(profile.destination)}`}
+      ${member === void 0 ? A : this.spoken()}
+    `;
+  }
+  passkeys({ passkeys, devices }) {
+    return b2`
+      <h2>${text("profile.passkeys")}</h2>
+      ${passkeys.length === 1 ? b2`<p><strong>${text("notice.one_passkey")}</strong></p><p>${text(whyAnotherPasskey(this.member === void 0))}</p>` : A}
+      <ul class="passkeys">
+        ${passkeys.map(
+      (one, place) => b2`<li>
+            <strong id=${`passkey-${place}`}>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</strong>
+            <p>${text(kindOf(one.is_synced))}</p>
+            <p class="quiet">
+              ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
+            </p>
+            ${passkeys.length === 1 ? A : b2`<button
+                  type="button"
+                  class="other"
+                  aria-describedby=${`passkey-${place}`}
+                  ?disabled=${this.isTrying}
+                  @click=${() => this.takeAway(one)}
+                >
+                  ${text("profile.passkey.remove")}
+                </button>`}
+          </li>`
+    )}
+      </ul>
+      <p>${text("profile.add.how")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${this.add}>${text("profile.add")}</button>
+      <p class="quiet">${text("profile.devices", { devices })}</p>
+    `;
+  }
+  passphrase({ unlocked_minutes, has_household }) {
+    if (!has_household) {
+      return b2`
+        <h2>${text("enroll.passphrase.field")}</h2>
+        <p>${text("profile.passphrase.not_admitted")}</p>
+        <p>${text("profile.passphrase.not_admitted.meanwhile")}</p>
+      `;
+    }
+    return b2`
+      <h2>${text("enroll.passphrase.field")}</h2>
+      ${unlocked_minutes === void 0 ? b2`<p>${text("profile.passphrase.locked")}</p>` : b2`<p>${text("profile.passphrase")}</p>
+            <button type="button" class="other" @click=${this.changePassphrase}>${text("passphrase.title")}</button>`}
+    `;
+  }
+  destination(own) {
+    return b2`
+      <h2>${text("profile.destination")}</h2>
+      ${own === void 0 ? b2`<p>${text("profile.destination.none")}</p>` : b2`<p>${text("profile.destination.server")}</p>
+            <vilicus-foreign-text .foreign=${{ foreign: own.host }}></vilicus-foreign-text>
+            <p class="quiet">${text("profile.destination.since", { when: new Date(own.confirmed_at) })}</p>
+            ${own.is_failing ? b2`<p class="wrong">${text("profile.destination.failing")}</p>` : A}`}
+      <button type="button" class="other" @click=${this.changeDestination}>${text("alerts.change")}</button>
+    `;
+  }
+  spoken() {
+    return b2`
+      <fieldset>
+        <legend>${text("enroll.language")}</legend>
+        ${languages.map(
+      (one) => b2`<label class="choice">
+            <input
+              type="radio"
+              name="language"
+              .checked=${one === (this.chosen ?? language())}
+              ?disabled=${this.isTrying}
+              @change=${() => this.setSpoken(one)}
+            />
+            <span>${text(LANGUAGES2[one])}</span>
+          </label>`
+    )}
+      </fieldset>
+      <p class="quiet">${text("profile.language.everywhere")}</p>
+    `;
+  }
+};
+customElements.define("vilicus-profile", OwnAccount);
 
 // src/replace-code.ts
 var ConfirmReplacing = class extends Confirm {
@@ -7835,195 +10690,6 @@ var SetupName = class extends Component {
 };
 customElements.define("vilicus-setup-name", SetupName);
 
-// src/setup-secret.ts
-var TEXTS = {
-  backup: {
-    showing: "setup.secret.show",
-    warning: "setup.secret.once",
-    typing: "setup.secret.type",
-    in_doubt: "setup.secret.in_doubt"
-  },
-  member: {
-    showing: "enroll.secret.show",
-    warning: "enroll.secret.once",
-    typing: "enroll.secret.type",
-    in_doubt: "enroll.secret.in_doubt"
-  }
-};
-var SetupSecret = class extends Component {
-  static properties = {
-    member: {},
-    shown: { state: true },
-    isWritten: { state: true },
-    error: { state: true },
-    isTrying: { state: true }
-  };
-  static styles = [
-    controls,
-    steps,
-    i`
-      .secret {
-        margin: 1.25rem 0;
-        padding: 0.75rem;
-        border: 1px solid var(--quiet);
-        border-radius: 0.375rem;
-        background: var(--surface);
-        font: 1.25rem / 1.7 ui-monospace, monospace;
-        overflow-wrap: anywhere;
-      }
-    `
-  ];
-  constructor() {
-    super();
-    this.shown = null;
-    this.isWritten = false;
-    this.error = null;
-    this.isTrying = false;
-  }
-  disconnectedCallback() {
-    super.disconnectedCallback();
-    this.shown = null;
-  }
-  begin = async () => {
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const route = this.member === void 0 ? routes.beginBackupSecret : routes.beginRecoverySecret;
-    const outcome = await read(route, isShownSecret);
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.shown = outcome.answer;
-      this.isWritten = false;
-      await this.showFrom("h2");
-      return;
-    }
-    this.error = isInDoubt(outcome) ? "error.retryable" : this.errorKey(outcome);
-  };
-  errorKey(outcome) {
-    return this.member === void 0 ? secretErrorKey(outcome) : enrollStepErrorKey(outcome);
-  }
-  putOnPaper = () => this.turn(true);
-  showAgain = () => this.turn(false);
-  turn(isWritten) {
-    this.isWritten = isWritten;
-    this.error = null;
-    return this.showFrom(isWritten ? "input" : "h2");
-  }
-  async showFrom(selector) {
-    await this.updateComplete;
-    this.renderRoot.querySelector(selector)?.focus();
-  }
-  giveGroups = async (submit) => {
-    submit.preventDefault();
-    if (this.isTrying) {
-      return;
-    }
-    this.isTrying = true;
-    this.error = null;
-    const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
-    const route = this.member === void 0 ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
-    const outcome = await change(route, { groups }, isSessionState);
-    this.isTrying = false;
-    if (outcome.kind === "answered") {
-      this.shown = null;
-      this.dispatchEvent(new Event("kept"));
-      return;
-    }
-    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
-      this.shown = null;
-    }
-    this.error = isInDoubt(outcome) ? this.texts().in_doubt : this.errorKey(outcome);
-    await this.showFrom("input");
-  };
-  texts() {
-    return this.member === void 0 ? TEXTS.backup : TEXTS.member;
-  }
-  render() {
-    return b2`
-      ${this.shownStep()}
-      <div class="said" role="status">${this.said()}</div>
-    `;
-  }
-  shownStep() {
-    if (this.shown === null) {
-      return b2`
-        ${this.member === void 0 ? this.beforeBackup() : this.beforeMember(this.member)}
-        <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
-      `;
-    }
-    return this.isWritten ? this.asked(this.shown) : this.secret(this.shown);
-  }
-  beforeBackup() {
-    return b2`
-      <ul>
-        <li>${text("setup.secret.paper")}</li>
-        <li>${text("setup.secret.what_for")}</li>
-        <li>${text("setup.secret.not_admin_code")}</li>
-      </ul>
-    `;
-  }
-  /**
-   * Whoever set the instance up has two papers by now. Which one is which, what each opens and where it goes is said
-   * before the third is written, since nobody finds that out from the papers later.
-   */
-  beforeMember(ofWhom) {
-    return b2`
-      <h2>${text("enroll.papers.new")}</h2>
-      <ul>
-        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
-        <li>${text("enroll.papers.new.opens")}</li>
-        <li>${text("enroll.papers.new.place")}</li>
-      </ul>
-      <h2>${text("enroll.papers.before")}</h2>
-      <p>${text("enroll.papers.before.explanation")}</p>
-      <ul>
-        <li>
-          <strong>${text("enroll.papers.backup.title")}</strong>
-          ${text("enroll.papers.backup")}
-        </li>
-        <li>
-          <strong>${text("enroll.papers.admin.title")}</strong>
-          ${text("enroll.papers.admin")}
-        </li>
-      </ul>
-    `;
-  }
-  secret({ secret }) {
-    return b2`
-      <h2 tabindex="-1">${this.member === void 0 ? text("setup.secret.write") : text("enroll.papers.new.title", { name: this.member })}</h2>
-      <p class="secret" translate="no">${text("setup.secret.words", { secret })}</p>
-      <p>${text(this.texts().warning)}</p>
-      <button type="button" @click=${this.putOnPaper}>${text("setup.secret.written")}</button>
-    `;
-  }
-  asked({ groups }) {
-    return b2`
-      <form @submit=${this.giveGroups}>
-        <h2>${text(this.texts().typing)}</h2>
-        ${groups.map(
-      (group) => b2`<p>
-            <label>
-              ${text("setup.secret.group", { group })}
-              <input type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
-            </label>
-          </p>`
-    )}
-        <button ?disabled=${this.isTrying}>${text("setup.secret.confirm")}</button>
-        <button type="button" @click=${this.showAgain}>${text("setup.secret.see_again")}</button>
-      </form>
-    `;
-  }
-  said() {
-    if (this.isTrying) {
-      return b2`<p class="quiet">${text("setup.secret.trying")}</p>`;
-    }
-    return this.error === null ? b2`` : b2`<p class="wrong">${text(this.error)}</p>`;
-  }
-};
-customElements.define("vilicus-setup-secret", SetupSecret);
-
 // src/stop-everything.ts
 var SLOW_MS = 4e3;
 var StopEverything = class extends Component {
@@ -8433,6 +11099,10 @@ var Shell = class extends Component {
         margin-top: 2.5rem;
       }
       header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
         border-top: 0.25rem solid var(--accent);
         border-bottom: 1px solid var(--line);
         background: var(--surface);
@@ -8447,6 +11117,9 @@ var Shell = class extends Component {
         font-size: 1.25rem;
         font-weight: 600;
         text-decoration: none;
+      }
+      header vilicus-alert-count {
+        margin-inline: var(--margin);
       }
       img {
         display: block;
@@ -8578,7 +11251,7 @@ var Shell = class extends Component {
     }
     const { signings } = this;
     const view = await this.viewNow(isByItself);
-    if (signings === this.signings) {
+    if (signings === this.signings && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
     this.endSilence();
@@ -8593,6 +11266,14 @@ var Shell = class extends Component {
         await this.focusTitle();
       }
     }
+  }
+  /**
+   * Whether `view` would take a change of the account from the screen, with what is typed or half on paper, although nobody
+   * said that it is over: Vilicus is away for a moment, or asks for a passkey. What the member does next is told either.
+   */
+  wouldInterrupt({ again, offer }) {
+    const isUnderWay = this.renderRoot.querySelector("vilicus-profile")?.isUnderWay === true;
+    return isUnderWay && (again !== "when_seen" || offer === "prove");
   }
   /**
    * What there is to show: of the instance, or once it is known, of the setup or of the session. Nothing but a session
@@ -8624,7 +11305,7 @@ var Shell = class extends Component {
     const { signings } = this;
     const signal = AbortSignal.any([this.gone.signal, this.elsewhere.signal]);
     const view = sessionView(await readAgain(signal, routes.session, isSessionState));
-    if (signings === this.signings && view.again === "when_seen") {
+    if (signings === this.signings && view.again === "when_seen" && !this.wouldInterrupt(view)) {
       await this.present(view);
     }
   };
@@ -8813,23 +11494,28 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log";
+    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions, vilicus-alerts, vilicus-profile";
     const page = this.renderRoot.querySelector(pages2);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
   /**
-   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
-   * another member, and for anybody else what the home page says, until it says who they are.
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, and that of a
+   * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
-    if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
-      return this.page;
+    if (this.page === "profile") {
+      return this.isSignedIn ? "profile" : "home";
     }
-    if (this.page === "audit_log") {
-      return this.isOfMember ? this.page : "home";
+    if (this.page === "alerts") {
+      return this.isAdmin || this.isOfMember ? "alerts" : "home";
     }
-    return this.isOfMember ? "not_found" : "home";
+    const isOfAdmin = Object.hasOwn(ADMIN_PAGES, this.page);
+    const isOfMember = this.page === "additions" || this.page === "audit_log" && !this.isAdmin;
+    if (isOfAdmin && this.isOfMember || isOfMember && this.isAdmin) {
+      return "not_found";
+    }
+    return isOfAdmin && !this.isAdmin || isOfMember && !this.isOfMember ? "home" : this.page;
   }
   /** Whether it is the instance admin who is there, with the setup done. */
   get isAdmin() {
@@ -8843,6 +11529,17 @@ var Shell = class extends Component {
    */
   get isSignedIn() {
     return this.isOfInstance && (this.isAdmin || this.isOfMember);
+  }
+  /**
+   * Whether the page says how many alerts there are: on every one of somebody who is signed in, also on the one that is
+   * not there, which knows of them what is unlocked.
+   */
+  get hasAlerts() {
+    return this.isSignedIn || this.page === "not_found" && this.isOfMember;
+  }
+  /** Whose session it is. The administrator is no member. */
+  get account() {
+    return this.instance.own ?? "administrator";
   }
   /** Whether the page knows of a member what is unlocked. */
   get isOfMember() {
@@ -8861,8 +11558,14 @@ var Shell = class extends Component {
         return "pair.title";
       case "check":
         return "check.title";
+      case "profile":
+        return "profile.title";
       case "not_found":
         return "page.not_found";
+      case "additions":
+        return "additions.title";
+      case "alerts":
+        return "alerts.list.title";
       case "audit_log":
         return "audit.title";
       default:
@@ -8882,6 +11585,15 @@ var Shell = class extends Component {
     }
     void this.arrive();
   };
+  goToProfile = () => {
+    history.pushState(null, "", "/profile");
+    void this.arrive();
+  };
+  /** What the Core said of the session as the language changed. Whoever chose it stays at their choice. */
+  hasTold = async (answer) => {
+    this.signings += 1;
+    await this.present(sessionView({ kind: "answered", answer }));
+  };
   updated() {
     const { offer } = this.instance;
     const isFollowing = this.isOfInstance ? FOLLOWING.includes(offer) : this.page === "not_found" && this.isOfMember;
@@ -8898,6 +11610,7 @@ var Shell = class extends Component {
           </picture>
           ${text("name")}
         </a>
+        ${this.hasAlerts ? b2`<vilicus-alert-count .account=${this.account} .follow=${this.follow}></vilicus-alert-count>` : A}
       </header>
       ${this.windowEnd === void 0 ? A : b2`<vilicus-unlocked
             .windowEnd=${this.windowEnd}
@@ -8911,6 +11624,12 @@ var Shell = class extends Component {
                 .whenTold=${this.hearStopped}
               ></vilicus-kill-switch-notice>
               <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>` : A}
+        ${this.isOfMember && (this.isOfInstance || this.page === "not_found") && this.shown !== "additions" ? b2`<vilicus-additions-notice .member=${this.instance.own} @click=${this.follow}></vilicus-additions-notice>` : A}
+        ${this.isSignedIn && this.shown !== "profile" ? b2`<vilicus-account-notice
+              .notices=${this.instance.notices ?? []}
+              .isAdmin=${this.isAdmin}
+              @going=${this.goToProfile}
+            ></vilicus-account-notice>` : A}
         ${this.pageShown()}
       </main>
     `;
@@ -8961,6 +11680,19 @@ var Shell = class extends Component {
         return this.checking();
       case "not_found":
         return this.notFound();
+      case "profile":
+        return b2`
+          <vilicus-profile
+            .member=${this.instance.member}
+            .own=${this.instance.own}
+            .whenTold=${this.hasTold}
+            @changed=${this.timeIsOver}
+            @unproven=${this.passkeyIsDue}
+            @exhausted=${this.triesAreUsed}
+            @over=${this.timeIsOver}
+          ></vilicus-profile>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "members":
         return b2`
           <vilicus-member-list></vilicus-member-list>
@@ -8972,9 +11704,19 @@ var Shell = class extends Component {
           <vilicus-private-destinations></vilicus-private-destinations>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
+      case "alerts":
+        return b2`
+          <vilicus-alerts .account=${this.account} .isAdmin=${this.isAdmin} .follow=${this.follow}></vilicus-alerts>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
       case "audit_sink":
         return b2`
           <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "additions":
+        return b2`
+          <vilicus-additions .member=${this.instance.own}></vilicus-additions>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "audit_log":
@@ -9024,6 +11766,7 @@ var Shell = class extends Component {
   linksOfAdmin() {
     return b2`
       <ul>
+        <li>${this.linkTo("/profile", "profile.title")}</li>
         <li>${this.linkTo("/members", ADMIN_PAGES.members)}</li>
         <li>${this.linkTo("/private-destinations", ADMIN_PAGES.private_destinations)}</li>
         <li>${this.linkTo("/audit-sink", ADMIN_PAGES.audit_sink)}</li>
@@ -9108,13 +11851,14 @@ var Shell = class extends Component {
       case "administers":
         return this.administering();
       case "unlock":
-        return b2`${this.unlocking(false)}${this.leavingSession()}`;
+        return b2`${this.unlocking(false)}<p>${this.linkTo("/profile", "profile.title")}</p>${this.leavingSession()}`;
       case "unlocked":
         return b2`
           ${this.isChanging ? b2`<h2 tabindex="-1">${text("unlock.another")}</h2>${this.unlocking(true)}` : A}
           <button type="button" class=${this.isChanging ? "other" : ""} @click=${this.changeEnd}>
             ${this.isChanging ? text("unlock.keep") : text("unlock.another")}
           </button>
+          <p>${this.linkTo("/profile", "profile.title")}</p>
           <p>${this.linkTo("/audit-log", "audit.title")}</p>
           <p class="quiet leaving">${text("unlock.sign_out")}</p>
           ${this.leavingSession()}
@@ -9148,6 +11892,7 @@ var Shell = class extends Component {
   }
   leavingSession() {
     return b2`
+      <p>${this.linkTo("/additions", "additions.title")}</p>
       <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }

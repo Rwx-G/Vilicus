@@ -15,18 +15,19 @@ export const signedOut: InstanceView = {
 };
 
 /** Whoever is signed in, in their language. */
-function signedIn({ member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left }: SessionState): InstanceView {
+function signedIn(state: SessionState): InstanceView {
+  const { member: own, account, proof_minutes, setup, enrollment, enrollment_seconds_left: left, notices } = state;
   if (account.kind === "member") {
     const member = account.value;
     // A newer Vilicus may have a language that this page has not.
     const spoken = isLanguage(member.language) ? member.language : "of_browser";
     const view = enrollment ? enrollmentView(enrollment) : memberView(member, proof_minutes);
-    return { ...view, member, own, language: spoken, ...(left !== undefined && { overAt: Date.now() + left * 1000 }) };
+    return { ...view, member, own, notices, language: spoken, ...(left !== undefined && { overAt: Date.now() + left * 1000 }) };
   }
   const view: InstanceView = setup
     ? stepView(setup, proof_minutes)
     : { title: "session.signed_in", explanation: "session.signed_in.explanation", again: "when_seen", offer: "administers", proofMinutes: proof_minutes };
-  return { ...view, language: "of_browser" };
+  return { ...view, own, notices, language: "of_browser" };
 }
 
 /** A member who is signed in, whether their data is unlocked, and whether they have that of the household. */

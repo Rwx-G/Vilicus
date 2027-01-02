@@ -103,6 +103,8 @@ fn who_waits_for_the_household_is_suspended_by_an_adult() {
     assert_eq!(host.asked()[1], &asks(2, 1, false));
     let questions = host.questions();
     assert!(questions.contains("The passphrase of Ella") && !questions.contains("NOBODY"));
+    // It names what ends the addition for good, which a suspension does not.
+    assert!(host.said().contains(&format!("`sudo vilicus {VETO}`")));
 }
 
 /// Nothing is sent where nobody is chosen, and nobody is asked where there is nobody.

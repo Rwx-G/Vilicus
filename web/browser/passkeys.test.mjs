@@ -271,9 +271,11 @@ for (const browser of CHOSEN) {
       await where.evaluate((path) => import(path).then(() => null), path);
     }
 
-    /** What a page reads by itself: who is signed in, whether the clock of the server is trusted, and the kill switch. */
+    /** What a page reads by itself: who is signed in, whether the clock of the server is trusted, the kill switch, and the new alerts. */
     const AGAIN = `${routes.session.path}?${byItself}`;
-    const BY_ITSELF = [routes.session, routes.clock, routes.killSwitch].map(({ path }) => `${path}?${byItself}`);
+    const BY_ITSELF = [routes.session, routes.clock, routes.pendingAdditions, routes.killSwitch, routes.unseenAlerts].map(
+      ({ path }) => `${path}?${byItself}`,
+    );
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
@@ -384,10 +386,13 @@ for (const browser of CHOSEN) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "audit_log"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "profile", "additions", "alerts", "audit_log"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
+      // That of the additions is of each adult (Story 9.6).
+      await page.goto(`${ORIGIN}/additions`);
+      await title("additions.title").waitFor();
       // What they did is locked with their data (Story 11.10).
       await page.goto(`${ORIGIN}/audit-log`);
       await title("audit.title").waitFor();
@@ -1073,6 +1078,122 @@ for (const browser of CHOSEN) {
       assert.deepEqual(faults, []);
     });
 
+    /** The link to the alerts, which says how many are new. */
+    const count = (words, where = page) =>
+      where.locator("vilicus-alert-count").getByRole("link", { name: words, exact: true }).waitFor();
+    const newOnes = (all) => textIn("en", "alerts.unseen.security", { all });
+    /** What was raised just before this member came may be for them too: they saw all of it. */
+    const seesWhatThereIs = async () => {
+      await page.goto(`${ORIGIN}/alerts`);
+      await page.getByText(text("alerts.own"), { exact: true }).waitFor();
+      const all = button("alerts.mark_all").or(button("alerts.mark"));
+      if ((await all.count()) > 0) {
+        await all.first().click();
+      }
+      await count(text("alerts.list.title"));
+      await page.goto(`${ORIGIN}/`);
+    };
+    const seen = (alert) => alert.getByText(text("alerts.seen"), { exact: true }).waitFor();
+    const alertOf = (kind) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { level: 2, name: text(`alert.${kind}`), exact: true }) });
+
+    test("Story 9.16: a locked member is told of an alert without a push, reads what happened and marks it as seen", async () => {
+      const host = `please-call-the-bank-${newMember()}.example`;
+      await open();
+      await enrol();
+      await signIn();
+      await seesWhatThereIs();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      await count(text("alerts.list.title"), other);
+
+      // Both pages learn of it by themselves. The alert to the instance admin is not counted here.
+      await answered({ raise_alerts: { host } });
+      await count(newOnes(1));
+      await count(newOnes(1), other);
+      await page.locator("vilicus-alert-count").getByRole("link").click();
+      await title("alerts.list.title").waitFor();
+      assert.equal(new URL(page.url()).pathname, "/alerts");
+      const alert = alertOf("adults.audit_sink_set").filter({ hasText: host });
+      await alert.waitFor();
+      assert.equal(await page.getByRole("listitem").getByText(text("alerts.new"), { exact: true }).count(), 1);
+      await alert.getByText(text("alert.adults.audit_sink_set.do"), { exact: true }).waitFor();
+      await alert.locator("vilicus-foreign-text bdi").getByText(host, { exact: true }).waitFor();
+      await page.getByText(text("alerts.own"), { exact: true }).waitFor();
+      // It leads a member nowhere that is not theirs, and nowhere outside.
+      assert.equal(await alert.getByRole("link").count(), 0);
+
+      await alert.getByRole("button", { name: text("alerts.mark"), exact: true }).click();
+      await seen(alert);
+      await count(text("alerts.list.title"));
+      await count(text("alerts.list.title"), other);
+      await page.reload();
+      await seen(alert);
+      assert.equal(await alert.getByRole("button").count(), 0);
+
+      // It happens again, and is new again, without a reload.
+      await answered({ raise_alerts: { host } });
+      await count(newOnes(1));
+      await alert.getByText(textIn("en", "alerts.times", { times: 2 })).waitFor();
+      await alert.getByRole("button", { name: text("alerts.mark"), exact: true }).waitFor();
+
+      // The page that is not there says so too.
+      await page.goto(`${ORIGIN}/nowhere`);
+      await title("page.not_found").waitFor();
+      await count(newOnes(1));
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 9.16: to mark the alert of a clock jump as seen does not acknowledge the jump", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
+      const notice = page.getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const acknowledge = async () => {
+        await button("clock.check").click();
+        await button("action.confirm").click();
+        await title("confirm.done").waitFor();
+      };
+      await open();
+      await enrol();
+      await signIn();
+      await seesWhatThereIs();
+      await move(1);
+      await notice.waitFor();
+      await count(newOnes(1));
+      await page.goto(`${ORIGIN}/alerts`);
+      const jump = alertOf("adults.security_delays_suspended");
+      await jump.getByRole("button", { name: text("alerts.mark"), exact: true }).click();
+      await seen(jump);
+      await count(text("alerts.list.title"));
+      await page.reload();
+      await notice.waitFor();
+
+      // Who did acknowledge it is an alert too. The clock is right again for the tests after this one.
+      await acknowledge();
+      await page.goto(`${ORIGIN}/alerts`);
+      const acknowledged = alertOf("adults.suspension_acknowledged");
+      await acknowledged.getByText(textIn("en", "audit.by", { who: text("audit.by.you") }), { exact: true }).waitFor();
+      await move(-1);
+      await notice.waitFor();
+      await acknowledge();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 9.16: the instance admin has their own alerts, and not those of the adults", async () => {
+      await open();
+      if (admin === undefined) {
+        admin = newMember();
+        await answered({ make_admin: { member: admin } });
+      }
+      await addPasskey(admin);
+      await pair(admin);
+      await signIn();
+      await answered({ raise_alerts: { host: "sink.example.org" } });
+      await page.goto(`${ORIGIN}/alerts`);
+      await alertOf("administrator.egress_proxy_away").waitFor();
+      assert.equal(await alertOf("adults.audit_sink_set").count(), 0, "there are adults");
+      assert.deepEqual(faults, []);
+    });
+
     test("Story 10.9: a member stops everything from a session of their own, and resumes with their passkey", async () => {
       const notice = page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true });
       const entries = async () => (await answered({ audited: {} })).filter((entry) => entry.startsWith("kill_switch."));
@@ -1153,6 +1274,12 @@ for (const browser of CHOSEN) {
       await page.unroute(status, lifted);
       await page.reload();
       await notice.waitFor();
+
+      // The browsers after this one have the same instance.
+      await button("stopped.resume").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await notice.waitFor({ state: "detached" });
       assert.deepEqual(faults, []);
     });
 
@@ -1183,7 +1310,7 @@ for (const browser of CHOSEN) {
           dispatchEvent(new PopStateEvent("popstate"));
         }, path);
 
-      // What the page was about to read as it was left is not read any more: each tab has three readings in the queue,
+      // What the page was about to read as it was left is not read any more: the readings of each tab are in the queue,
       // behind the lock that is held here. It is granted once what the pages read before is read.
       await page.evaluate(
         () =>
@@ -1200,7 +1327,7 @@ for (const browser of CHOSEN) {
           const { held, pending } = await navigator.locks.query();
           return [...held, ...pending].filter(({ name }) => name === "vilicus-session").length;
         });
-      await until("the readings of both tabs", async () => (await waiting()) >= 7);
+      await until("the readings of both tabs", async () => (await waiting()) >= 1 + 2 * BY_ITSELF.length);
       await goTo("/check");
       await title("check.title").waitFor();
       asked.length = 0;

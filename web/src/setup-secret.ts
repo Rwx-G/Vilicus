@@ -1,7 +1,7 @@
 import { css, html, type TemplateResult } from "lit";
 
-import { routes, type ShownSecret } from "./api/client-api.generated.ts";
-import { change, isSessionState, isShownSecret, read } from "./api/request.ts";
+import { routes, type ShownSecret, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { change, isSessionState, isShownSecret, isStepUpPrompt, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
 import { enrollStepErrorKey, type Failure, isInDoubt, secretErrorKey } from "./setup.ts";
@@ -22,16 +22,27 @@ const TEXTS = {
     typing: "enroll.secret.type",
     in_doubt: "enroll.secret.in_doubt",
   },
+  next: {
+    showing: "enroll.secret.show",
+    warning: "passphrase.paper.once",
+    typing: "enroll.secret.type",
+    in_doubt: "error.retryable",
+  },
 } as const satisfies Record<string, Record<string, TextKey>>;
 
 /**
  * Shows a secret once, and has whoever it is for type groups of it back from their paper: the backup secret, or the
  * recovery secret of a new `member`. Nothing of it stays in the page after that. It sends `kept` once Vilicus has what
  * stands for the secret.
+ *
+ * The `next` recovery secret of a member, which comes with another passphrase, is given to it (Story 9.9): then
+ * `whenWritten` gets what is to be confirmed, and it sends `over` when that secret is good for nothing.
  */
 class SetupSecret extends Component {
   static override properties = {
     member: {},
+    next: { attribute: false },
+    whenWritten: { attribute: false },
     shown: { state: true },
     isWritten: { state: true },
     error: { state: true },
@@ -56,6 +67,9 @@ class SetupSecret extends Component {
 
   /** The name of the member whose secret it is; without one it is that of the backups. */
   declare member: string | undefined;
+  /** The secret that takes the place of the one on their paper. */
+  declare next: ShownSecret | undefined;
+  declare whenWritten: (asked: StepUpPrompt) => void;
   /** The secret, until it was written down and typed back. */
   declare private shown: ShownSecret | null;
   /** The administrator says that it is on paper: it is off the screen, so that what is typed comes from there. */
@@ -65,6 +79,8 @@ class SetupSecret extends Component {
 
   constructor() {
     super();
+    this.next = undefined;
+    this.whenWritten = () => undefined;
     this.shown = null;
     this.isWritten = false;
     this.error = null;
@@ -78,6 +94,11 @@ class SetupSecret extends Component {
 
   private readonly begin = async (): Promise<void> => {
     if (this.isTrying) {
+      return;
+    }
+    if (this.next !== undefined) {
+      this.shown = this.next;
+      await this.showFrom("h2");
       return;
     }
     this.isTrying = true;
@@ -122,6 +143,10 @@ class SetupSecret extends Component {
     this.isTrying = true;
     this.error = null;
     const groups = Array.from(this.renderRoot.querySelectorAll("input"), (field) => field.value);
+    if (this.next !== undefined) {
+      await this.giveOfNext(groups);
+      return;
+    }
     const route = this.member === undefined ? routes.confirmBackupSecret : routes.confirmRecoverySecret;
     const outcome = await change(route, { groups }, isSessionState);
     this.isTrying = false;
@@ -137,7 +162,27 @@ class SetupSecret extends Component {
     await this.showFrom("input");
   };
 
+  private async giveOfNext(groups: string[]): Promise<void> {
+    const outcome = await change(routes.confirmNewRecoverySecret, { groups }, isStepUpPrompt);
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.shown = null;
+      this.whenWritten(outcome.answer);
+      return;
+    }
+    if (outcome.kind === "refused" && outcome.error.code === "setup.secret_over") {
+      this.shown = null;
+      this.dispatchEvent(new Event("over"));
+      return;
+    }
+    this.error = isInDoubt(outcome) ? this.texts().in_doubt : secretErrorKey(outcome);
+    await this.showFrom("input");
+  }
+
   private texts(): (typeof TEXTS)[keyof typeof TEXTS] {
+    if (this.next !== undefined) {
+      return TEXTS.next;
+    }
     return this.member === undefined ? TEXTS.backup : TEXTS.member;
   }
 
@@ -151,7 +196,11 @@ class SetupSecret extends Component {
   private shownStep(): TemplateResult {
     if (this.shown === null) {
       return html`
-        ${this.member === undefined ? this.beforeBackup() : this.beforeMember(this.member)}
+        ${this.member === undefined
+          ? this.beforeBackup()
+          : this.next === undefined
+            ? this.beforeMember(this.member)
+            : this.beforeNext(this.member)}
         <button type="button" ?disabled=${this.isTrying} @click=${this.begin}>${text(this.texts().showing)}</button>
       `;
     }
@@ -191,6 +240,20 @@ class SetupSecret extends Component {
           <strong>${text("enroll.papers.admin.title")}</strong>
           ${text("enroll.papers.admin")}
         </li>
+      </ul>
+    `;
+  }
+
+  /** The paper there is is good until the change is confirmed, and for nothing after that. */
+  private beforeNext(ofWhom: string): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("passphrase.paper")}</h1>
+      <p>${text("passphrase.paper.why")}</p>
+      <ul>
+        <li>${text("enroll.papers.new.head")} <strong>${text("enroll.papers.new.title", { name: ofWhom })}</strong></li>
+        <li>${text("enroll.papers.new.opens")}</li>
+        <li>${text("enroll.papers.new.place")}</li>
+        <li>${text("passphrase.paper.former")}</li>
       </ul>
     `;
   }

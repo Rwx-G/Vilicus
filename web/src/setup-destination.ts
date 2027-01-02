@@ -84,13 +84,21 @@ class ConfirmDestination extends Confirm<Where> {
 }
 customElements.define("vilicus-confirm-destination", ConfirmDestination);
 
+/** The same for a member. */
+class ConfirmOwnDestination extends ConfirmDestination {
+  protected override readonly actionName: string = "member.change_destination";
+}
+customElements.define("vilicus-confirm-own-destination", ConfirmOwnDestination);
+
 /**
- * Has the administrator, or a new member, say where Vilicus alerts them when no page is open, and type what a test
+ * Has the administrator, a new member, or a member who is there, say where Vilicus alerts them when no page is open, and type what a test
  * showed there. It sends `kept` once Vilicus has it. A new member is offered the server of the administrator.
  */
 class SetupDestination extends Component {
   static override properties = {
     isEnrolling: {},
+    ofMember: { attribute: false },
+    isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
     isElsewhere: { state: true },
@@ -106,6 +114,10 @@ class SetupDestination extends Component {
 
   /** A new member, who cannot name the servers of the network and has nothing to confirm. */
   declare isEnrolling: boolean;
+  /** A member who is enrolled. They cannot name those servers either. */
+  declare ofMember: boolean;
+  /** The page around it is that of the account, which says since when alerts go where they go. */
+  declare isOnAccount: boolean;
   /** The server that the administrator uses. */
   declare offered: PushServer | undefined;
   /** There is a place already, and the administrator, who came back, has to say whether it is still theirs. */
@@ -130,6 +142,8 @@ class SetupDestination extends Component {
   constructor() {
     super();
     this.isEnrolling = false;
+    this.ofMember = false;
+    this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
     this.isSent = false;
@@ -149,7 +163,7 @@ class SetupDestination extends Component {
   }
 
   private owner(): Owner {
-    return this.isEnrolling ? "member" : "administrator";
+    return this.isEnrolling || this.ofMember ? "member" : "administrator";
   }
 
   private typed(id: string): string {
@@ -202,6 +216,9 @@ class SetupDestination extends Component {
     if (outcome.kind === "answered") {
       if (outcome.answer.kind === "confirmed") {
         this.asked = outcome.answer.value;
+        await this.updateComplete;
+        const step = this.renderRoot.querySelector<ConfirmDestination>("vilicus-confirm-own-destination, vilicus-confirm-destination");
+        await step?.focusTitle();
       } else {
         await this.testWent();
       }
@@ -286,7 +303,8 @@ class SetupDestination extends Component {
     if (outcome.kind === "refused" && outcome.error.code === "push.over") {
       await this.startAgain();
     }
-    this.error = isInDoubt(outcome) ? "alerts.kept_in_doubt" : this.errorKey(outcome);
+    const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
+    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
     await this.showFrom("input");
   };
 
@@ -299,7 +317,9 @@ class SetupDestination extends Component {
     }
     if (this.asked !== null) {
       return html`
-        <vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>
+        ${this.ofMember
+          ? html`<vilicus-confirm-own-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-own-destination>`
+          : html`<vilicus-confirm-destination .asked=${this.asked} @confirmed=${this.testWent}></vilicus-confirm-destination>`}
         <button type="button" class="other" @click=${this.startAgain}>${text("alerts.back")}</button>
       `;
     }
@@ -348,7 +368,7 @@ class SetupDestination extends Component {
           </label>
           <p class="quiet">${text("alerts.server.app.explanation")}</p>
         </fieldset>
-        ${this.server === "home" ? (this.isEnrolling ? this.namedByAdministrator() : this.home()) : nothing}
+        ${this.server === "home" ? (this.owner() === "member" ? this.namedByAdministrator() : this.home()) : nothing}
         ${this.server === null ? nothing : this.onPhone(this.server !== "app")}
       </form>
       ${this.isAgain

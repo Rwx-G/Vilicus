@@ -7,15 +7,17 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, AuditView, Call, Changed, CheckNumber, ClientJson, ClockStatus, ClockToAcknowledge,
-    DestinationNext, DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair,
-    ExternalLinks, InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope,
-    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations,
-    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck,
-    PendingDevice, PushDestination, ReachedName, RecoveryStep, RetypedGroups, SessionId,
-    SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    UnlockRequest, to_json,
+    AdditionToSettle, AlertList, AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber,
+    ChosenLanguage, ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, ExternalLinks,
+    InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAdditions, PendingDevice, Profile,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SeenAlerts, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    UnseenAlerts, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -822,11 +824,11 @@ client_routes! {
         answer: Proven(SessionState),
     }
 
-    /// Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-    /// takes, and nothing is kept before its reference came back.
+    /// Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+    /// it takes, and nothing is kept before its reference came back.
     testDestination {
         method: Post,
-        path: "admin/destination",
+        path: "destination",
         scope: in_session,
         changes: PushDestination => SessionRequest::TestDestination,
         sample: crate::client::sample::push_destination(),
@@ -843,10 +845,10 @@ client_routes! {
         answer: DestinationTaken(DestinationNext),
     }
 
-    /// Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else.
+    /// Shows that the test notification arrived: from then on they are alerted there, and nowhere else.
     confirmDestination {
         method: Post,
-        path: "admin/destination/confirm",
+        path: "destination/confirm",
         scope: in_session,
         changes: TypedReference => SessionRequest::ConfirmDestination,
         sample: crate::client::sample::typed_reference(),
@@ -984,6 +986,74 @@ client_routes! {
         answer: Locked(LockScope),
     }
 
+    /// What somebody sees of their own account: their passkeys, their devices and where they are alerted.
+    profile {
+        method: Get,
+        path: "profile",
+        scope: in_session,
+        reads: SessionRequest::Profile,
+        answer: Profile(Profile),
+    }
+
+    /// Changes the language of the member, on every device of theirs. Nothing is confirmed for it.
+    setLanguage {
+        method: Post,
+        path: "profile/language",
+        scope: in_session,
+        changes: ChosenLanguage => SessionRequest::SetLanguage,
+        sample: crate::client::sample::chosen_language(),
+        answer: Session(SessionState),
+    }
+
+    /// Begins another passkey for whoever is logged in.
+    beginPasskey {
+        method: Post,
+        path: "profile/passkeys/begin",
+        scope: in_session,
+        reads: SessionRequest::BeginPasskey,
+        answer: PasskeyBegun(AnotherPasskey),
+    }
+
+    /// Brings it. It is theirs once they confirmed it with one that they have.
+    addPasskey {
+        method: Post,
+        path: "profile/passkeys/add",
+        scope: in_session,
+        changes: PasskeyToAdd => SessionRequest::AddPasskey,
+        sample: crate::client::sample::passkey_to_add(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to remove a passkey. The last one is not removed.
+    removePasskey {
+        method: Post,
+        path: "profile/passkeys/remove",
+        scope: in_session,
+        changes: PasskeyToRemove => SessionRequest::RemovePasskey,
+        sample: crate::client::sample::passkey_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks for another passphrase in the place of the one there is, of a member whose data is unlocked.
+    changePassphrase {
+        method: Post,
+        path: "profile/passphrase",
+        scope: in_session,
+        changes: PassphraseChange => SessionRequest::ChangePassphrase,
+        sample: crate::client::sample::passphrase_change(),
+        answer: PassphraseTaken(PassphraseNext),
+    }
+
+    /// Shows that the next recovery secret was written down, where the keys of the member change too.
+    confirmNewRecoverySecret {
+        method: Post,
+        path: "profile/passphrase/recovery-secret",
+        scope: in_session,
+        changes: RetypedGroups => SessionRequest::ConfirmNewRecoverySecret,
+        sample: crate::client::sample::retyped_groups(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
     /// Logs out.
     logout {
         method: Post,
@@ -1031,6 +1101,35 @@ client_routes! {
         scope: in_session,
         changes: DestinationToRemove => SessionRequest::RemoveDestination,
         sample: crate::client::sample::destination_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The adults who were added and wait, for the adults of the household and for who waits.
+    pendingAdditions {
+        method: Get,
+        path: "additions",
+        scope: in_session,
+        reads: SessionRequest::PendingAdditions,
+        answer: PendingAdditions(PendingAdditions),
+    }
+
+    /// Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it.
+    refuseAddition {
+        method: Post,
+        path: "additions/refuse",
+        scope: in_session,
+        changes: AdditionToSettle => SessionRequest::RefuseAddition,
+        sample: crate::client::sample::addition_to_settle(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it.
+    takeOverAddition {
+        method: Post,
+        path: "additions/take-over",
+        scope: in_session,
+        changes: AdditionToSettle => SessionRequest::TakeOverAddition,
+        sample: crate::client::sample::addition_to_settle(),
         answer: ToConfirm(StepUpPrompt),
     }
 
@@ -1108,6 +1207,34 @@ client_routes! {
         changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
         sample: crate::client::sample::clock_to_acknowledge(),
         answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The alerts for the account of the session.
+    alerts {
+        method: Get,
+        path: "alerts",
+        scope: in_session,
+        reads: SessionRequest::Alerts,
+        answer: Alerts(AlertList),
+    }
+
+    /// How many of them it did not mark as seen.
+    unseenAlerts {
+        method: Get,
+        path: "alerts/unseen",
+        scope: in_session,
+        reads: SessionRequest::UnseenAlerts,
+        answer: UnseenAlerts(UnseenAlerts),
+    }
+
+    /// Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about.
+    markAlertsSeen {
+        method: Post,
+        path: "alerts/seen",
+        scope: in_session,
+        changes: SeenAlerts => SessionRequest::MarkAlertsSeen,
+        sample: crate::client::sample::seen_alerts(),
+        answer: Alerts(AlertList),
     }
 
     /// Whether the kill switch holds.

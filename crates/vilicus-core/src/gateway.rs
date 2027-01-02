@@ -48,7 +48,7 @@ use vilicus_types::{
 };
 
 use crate::alert::queue::QueuedAlert;
-use crate::alert::{Alerts, Over, of_certificate};
+use crate::alert::{Alerts, Over, of_certificate, shown};
 use crate::audit::Trail;
 use crate::audit::view::Reader;
 use crate::bootstrap::name::NameSetup;
@@ -538,7 +538,17 @@ impl GatewayService {
             | SessionRequest::TestMemberDestination(_)
             | SessionRequest::FinishEnrollment(_)
             | SessionRequest::Unlock(_)
+            | SessionRequest::Profile
+            | SessionRequest::SetLanguage(_)
+            | SessionRequest::BeginPasskey
+            | SessionRequest::AddPasskey(_)
+            | SessionRequest::RemovePasskey(_)
+            | SessionRequest::ChangePassphrase(_)
+            | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::PrivateDestinations
+            | SessionRequest::PendingAdditions
+            | SessionRequest::RefuseAddition(_)
+            | SessionRequest::TakeOverAddition(_)
             | SessionRequest::Members
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
@@ -548,6 +558,9 @@ impl GatewayService {
             | SessionRequest::AuditLog(_)
             | SessionRequest::Clock
             | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::Alerts
+            | SessionRequest::UnseenAlerts
+            | SessionRequest::MarkAlertsSeen(_)
             | SessionRequest::KillSwitch
             | SessionRequest::Resume(_)
             | SessionRequest::ExternalContent(_) => false,
@@ -625,6 +638,21 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::PendingAdditions => access
+                .pending_additions(&by)
+                .await
+                .map(GatewayReply::PendingAdditions)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::RefuseAddition(asked) => access
+                .begin_refusal(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::TakeOverAddition(asked) => access
+                .begin_taking_over(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::Members => member_list::list(&access, &by)
                 .await
                 .map(GatewayReply::Members)
@@ -679,6 +707,18 @@ impl GatewayService {
                 .await
                 .map(GatewayReply::ToConfirm)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Alerts => shown::list(&access, &by)
+                .await
+                .map(GatewayReply::Alerts)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::UnseenAlerts => shown::unseen(&access, &by)
+                .await
+                .map(GatewayReply::UnseenAlerts)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::MarkAlertsSeen(seen) => self
+                .to_its_end(async move { shown::mark_seen(&access, &by, seen).await })
+                .await
+                .map(GatewayReply::Alerts),
             SessionRequest::TestDestination(given) => self
                 .to_its_end(async move { access.test_destination(&by, given).await })
                 .await
@@ -730,6 +770,38 @@ impl GatewayService {
                 .to_its_end(async move { access.unlock(&by, asked).await })
                 .await
                 .map(GatewayReply::Unlocked),
+            SessionRequest::Profile => access
+                .profile(&by)
+                .await
+                .map(GatewayReply::Profile)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::SetLanguage(chosen) => self
+                .to_its_end(async move { access.set_language(&by, chosen.language).await })
+                .await
+                .map(GatewayReply::Session),
+            SessionRequest::BeginPasskey => access
+                .begin_passkey(&by)
+                .await
+                .map(GatewayReply::PasskeyBegun)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::AddPasskey(made) => access
+                .begin_to_add_passkey(&by, &made)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::RemovePasskey(asked) => access
+                .begin_to_remove_passkey(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::ChangePassphrase(asked) => self
+                .to_its_end(async move { access.begin_to_change_passphrase(&by, asked).await })
+                .await
+                .map(GatewayReply::PassphraseTaken),
+            SessionRequest::ConfirmNewRecoverySecret(typed) => self
+                .to_its_end(async move { access.keep_new_recovery_secret(&by, &typed).await })
+                .await
+                .map(GatewayReply::ToConfirm),
             SessionRequest::Lock(scope) => {
                 self.to_its_end(async move {
                     access.lock(&by, &scope);

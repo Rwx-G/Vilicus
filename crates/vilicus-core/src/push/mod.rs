@@ -21,7 +21,7 @@
 //!
 //! A recipient has one destination, and may have a second one, tried at once when the first fails (E13). Since when a
 //! destination fails is kept with it ([`DestinationState`]). Without any, the alerts wait in the queue, and are listed
-//! in Vilicus all the same.
+//! in Vilicus all the same. One that another took the place of is told once more ([`former`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,8 +30,8 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use vilicus_crypto::os_random;
 use vilicus_storage::{
-    AlertId, AlertPushRow, AlertRecipient, CoreTables, Moment, PrivateDestinationRow,
-    PushDestinationRow, PushId, PushTimeRow, Result,
+    AlertId, AlertPushRow, AlertRecipient, CoreTables, FormerDestinationRow, Moment,
+    PrivateDestinationRow, PushDestinationRow, PushId, PushTimeRow, Result,
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, InstanceName, UtcMillis};
 
@@ -47,12 +47,14 @@ use crate::sockets::race::first;
 use destinations::Along;
 
 pub mod destinations;
+pub(crate) mod former;
 pub mod limits;
 mod ntfy;
 pub mod receipt;
 pub mod server;
 mod text;
 
+use former::Tries;
 use limits::{Past, may_push};
 use receipt::{NotConfirmed, Tests};
 use text::Reference;
@@ -134,10 +136,7 @@ fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
         .map(AlertRecipient::Member)
         .collect();
     queue::forget_gone(tables, &adults)?;
-    let mut household = adults.clone();
-    if queue::active_adults(tables)?.is_empty() {
-        household.push(AlertRecipient::InstanceAdmin);
-    }
+    let household = queue::household(tables)?;
     for one in queue::all(tables)? {
         let recipients: &[AlertRecipient] = match one.alert.audience() {
             AlertAudience::InstanceAdmin => &[AlertRecipient::InstanceAdmin],
@@ -495,6 +494,23 @@ struct Turn {
     held_told: Option<Instant>,
 }
 
+impl Turn {
+    fn is_busy(&self, now: Instant) -> bool {
+        self.is_pushing || self.next.is_some_and(|next| now < next)
+    }
+
+    /// A push ended at `now`, taken or not. The next one waits after a failure.
+    fn ended(&mut self, is_taken: bool, pace: &Pace, now: Instant) {
+        self.is_pushing = false;
+        self.failures = if is_taken {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
+        self.next = (!is_taken).then(|| now + pace.wait(self.failures));
+    }
+}
+
 /// The stage, which runs for as long as the Core does.
 pub struct Stage<T> {
     transport: T,
@@ -503,6 +519,7 @@ pub struct Stage<T> {
     trail: Trail,
     pace: Pace,
     turns: Mutex<HashMap<AlertRecipient, Turn>>,
+    former: Mutex<Tries>,
     tests: Mutex<Tests>,
     /// Held while the destinations are gathered and allowed, so that no older set takes the place of a newer one.
     allowing: tokio::sync::Mutex<()>,
@@ -533,6 +550,7 @@ impl<T: Transport> Stage<T> {
             trail,
             pace,
             turns: Mutex::default(),
+            former: Mutex::default(),
             tests: Mutex::default(),
             allowing: tokio::sync::Mutex::default(),
             stop,
@@ -541,6 +559,10 @@ impl<T: Transport> Stage<T> {
 
     fn turns(&self) -> MutexGuard<'_, HashMap<AlertRecipient, Turn>> {
         self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn former(&self) -> MutexGuard<'_, Tries> {
+        self.former.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn tests(&self) -> MutexGuard<'_, Tests> {
@@ -657,12 +679,12 @@ impl<T: Transport> Stage<T> {
             return;
         };
         self.allow(core_db).await;
+        self.look_at_former(core_db).await;
         let now = Instant::now();
-        let is_busy = |turn: &Turn| turn.is_pushing || turn.next.is_some_and(|next| now < next);
         let busy = self
             .turns()
             .iter()
-            .filter(|(_, turn)| is_busy(turn))
+            .filter(|(_, turn)| turn.is_busy(now))
             .map(|(recipient, _)| *recipient)
             .collect();
         // The writer says why when it cannot, and the next look tries again.
@@ -679,6 +701,37 @@ impl<T: Transport> Stage<T> {
         }
     }
 
+    /// Tells the destinations that were replaced, those that were not told yet.
+    async fn look_at_former(self: &Arc<Self>, core_db: &CoreDb) {
+        let Ok(waiting) = core_db.former_destinations().await else {
+            return;
+        };
+        let due = self.former().begin(waiting, Instant::now());
+        for one in due {
+            let stage = Arc::clone(self);
+            self.spawn(async move { stage.tell_former(one).await });
+        }
+    }
+
+    async fn tell_former(&self, former: FormerDestinationRow) {
+        let sent = match reference() {
+            Some(reference) => {
+                let body = text::body(Severity::Security, former.language, reference);
+                let destination = former::as_destination(&former);
+                self.transport.send(&destination, &body).await
+            }
+            None => Sent::Refused,
+        };
+        if sent == Sent::Taken
+            && let Some(core_db) = self.core_db.get()
+            && core_db.former_is_told(former.clone()).await.is_ok()
+        {
+            // The next look finds it no more.
+            return;
+        }
+        self.former().failed(&former, &self.pace, Instant::now());
+    }
+
     async fn push(&self, push: Push) {
         let recipient = push.recipient;
         let tried = self.send(&push).await;
@@ -688,13 +741,7 @@ impl<T: Transport> Stage<T> {
         }
         let mut turns = self.turns();
         let turn = turns.entry(recipient).or_default();
-        turn.is_pushing = false;
-        turn.failures = if is_taken {
-            0
-        } else {
-            turn.failures.saturating_add(1)
-        };
-        turn.next = (!is_taken).then(|| Instant::now() + self.pace.wait(turn.failures));
+        turn.ended(is_taken, &self.pace, Instant::now());
     }
 
     /// Tries the destinations of `push` one after the other until one takes it.

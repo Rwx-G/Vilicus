@@ -764,6 +764,16 @@ fn a_destination_is_kept_with_its_entry_or_not_at_all() {
     let kept = core.wait(destinations.confirm_with(admin, false, &reference, fails));
     assert_eq!(kept, Err(NotConfirmed::NotStored));
     assert_eq!(made.topics(), ["a-topic"]);
+    // Nor for a session that ended while the test was on its way.
+    let by = core.admitted(&secret).expect("let in");
+    core.logout(&secret);
+    let typed = TypedReference {
+        reference: reference.clone(),
+    };
+    let kept = core.wait(core.access.keep_destination(&by, &typed));
+    assert_eq!(kept.err(), Some(ApiError::SessionEnded));
+    assert_eq!(made.topics(), ["a-topic"]);
+    let secret = made.login();
     made.type_reference(&secret, &reference).expect("kept");
     assert_eq!(made.topics(), ["b-topic"]);
 }

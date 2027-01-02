@@ -152,7 +152,7 @@ fn the_right_passphrase_gives_a_token_for_the_page() {
     let said = host.said();
     assert!(!said.contains(PASSPHRASE) && !said.contains(&token));
     assert!(
-        said.starts_with("Noe is a member of the household"),
+        said.starts_with("Noe is a member: they signed in"),
         "{said}"
     );
     assert_eq!(ADD_COMMAND, format!("vilicus {ADD}"));
@@ -360,8 +360,9 @@ fn a_member_who_cannot_sign_in_may_be_somebody_else() {
     for words in [
         "MAY BE SOMEBODY ELSE THAN Noe",
         "gets none while nobody checked them",
+        "`sudo vilicus member veto`, with the passphrase of an adult",
+        "Noe can be added again",
         "`sudo vilicus member suspend`",
-        "under another name",
     ] {
         assert!(said.contains(words), "no {words} in {said}");
     }

@@ -3,7 +3,7 @@
 use vilicus_proto::changes::StreamId;
 use vilicus_proto::client::{MemberList, to_json};
 
-use super::super::super::finishing::Made;
+use super::super::super::finishing::{Made, copied};
 use super::*;
 use crate::member_list::list;
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
@@ -49,6 +49,20 @@ impl<'a> Administration<'a> {
         assert!(changed.records.iter().all(|record| record.id == admin));
         self.told = news.number;
         !changed.records.is_empty()
+    }
+
+    /// Takes the news until everything is to be read again. The list may be told of before that, or with it.
+    fn hears_of_everything(&mut self, admin: Id) {
+        loop {
+            let news = self.core.told(&[held(self.stream, self.told)]);
+            let news = news.first().expect("told");
+            let changed = news.changed.as_ref().expect("the stream lasts");
+            assert!(changed.records.iter().all(|record| record.id == admin));
+            self.told = news.number;
+            if changed.everything {
+                return;
+            }
+        }
     }
 }
 
@@ -157,6 +171,24 @@ fn the_instance_admin_hears_of_each_change_of_the_list_they_read() {
     assert_eq!(pages.shown(), [row("Ella", false, false), noe_is(true)]);
 }
 
+/// D207, point 4: whoever gets other keys is locked with it.
+#[test]
+fn the_instance_admin_hears_that_other_keys_lock_their_member() {
+    let _alone = alone();
+    let (home, _) = Home::of_two("list-keys");
+    let admin = home.wizard.made.row().member;
+    home.unlock(PASSPHRASE, HOUR).expect("unlocked");
+    home.wizard.has_partitions(home.ella.member, true);
+    let prompt = home.writes_down(&copied(&home.asks_with_keys()));
+    let prompt = prompt.expect("kept");
+    let mut pages = Administration::of(&home.wizard.made);
+    let noe_is = row("Noe", false, false);
+    assert_eq!(pages.shown(), [row("Ella", true, false), noe_is.clone()]);
+    home.confirms(&prompt).expect("changed");
+    assert!(pages.hears(admin), "locked");
+    assert_eq!(pages.shown(), [row("Ella", false, false), noe_is]);
+}
+
 /// Story 11.8, AC3: the instance admin triggers the kill switch beside the list, and the list hears that everybody is
 /// locked: every page reads everything again, which the list is part of.
 #[test]
@@ -227,7 +259,8 @@ fn an_instance_admin_who_came_back_hears_of_nothing_before_they_are_checked() {
     assert!(!pages.hears(admin));
 }
 
-/// Somebody becomes a member while the list is open.
+/// Somebody becomes a member while the list is open. The instance admin has an alert of it too (Story 9.16), for which
+/// their pages read everything again, which the list is part of.
 #[test]
 fn the_instance_admin_hears_of_a_new_member() {
     let _alone = alone();
@@ -238,6 +271,6 @@ fn the_instance_admin_hears_of_a_new_member() {
     let reference = wizard.made.reference();
     wizard.finish(&newcomer, &reference).expect("enrolled");
     wizard.has_partitions(newcomer.member, true);
-    assert!(pages.hears(wizard.made.row().member));
+    pages.hears_of_everything(wizard.made.row().member);
     assert_eq!(pages.shown(), [row("Ella", true, false)]);
 }

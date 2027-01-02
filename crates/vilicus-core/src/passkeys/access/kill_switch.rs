@@ -45,7 +45,7 @@ use vilicus_storage::KillSwitchRow;
 
 use super::*;
 use crate::audit::{Audited, Unrecorded};
-use crate::passkeys::step_up::Done;
+use crate::passkeys::step_up::{Done, Undone};
 use crate::suspension::Part;
 
 /// How long `core.db` has to say how the kill switch is kept, before whoever asks is told what memory knows.
@@ -138,6 +138,8 @@ impl Access {
             closings.len()
         ));
         for closing in closings {
+            // A change of the passphrase that waits to be confirmed holds keys of the member (D207).
+            self.state().changing.forget(closing.member());
             let (access, running) = (self.clone(), self.0.trail.begin());
             tokio::spawn(async move {
                 let _running = running;
@@ -283,7 +285,7 @@ impl Access {
     }
 
     /// Lifts the kill switch `switch`, which the adult `member` confirmed.
-    async fn resume(&self, member: Id, switch: Id) -> Result<(), NotDone> {
+    async fn resume(&self, member: Id, switch: Id) -> Result<(), Undone> {
         // Nothing takes what is stored into memory meanwhile.
         let known = self.known().await.map_err(|_| NotDone)?;
         let core_db = self.0.core_db.get().ok_or(NotDone)?;

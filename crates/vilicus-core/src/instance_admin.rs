@@ -8,7 +8,7 @@ use crate::alert::{AdultsAlert, Alert, queue};
 use crate::core_db::Opening;
 use crate::passkeys::access::finishing::is_unchecked;
 use crate::passkeys::access::{Access, Admitted};
-use crate::passkeys::step_up::NotDone;
+use crate::passkeys::step_up::{NotDone, Undone};
 use vilicus_proto::client::ApiError;
 
 /// What `read` gives, if it is the instance admin who asks.
@@ -57,7 +57,7 @@ pub(crate) async fn change(
     change: impl FnOnce(&CoreTables<'_>, UtcMillis) -> vilicus_storage::Result<Option<AdultsAlert>>
     + Send
     + 'static,
-) -> Result<(), NotDone> {
+) -> Result<(), Undone> {
     let core_db = core_db.get().ok_or(NotDone)?;
     let changed = core_db.transaction(move |tables, now| {
         // They may be the instance admin no more since they asked.

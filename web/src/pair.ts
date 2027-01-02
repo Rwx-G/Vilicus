@@ -7,6 +7,7 @@ import { controls } from "./controls.ts";
 import { keepsAnything, type NewDevice, newDevice, ownDevices } from "./device.ts";
 import { codeDigits, numberOf, sentDigits } from "./pair-number.ts";
 import { pairErrorKey } from "./setup.ts";
+import { forgetTest } from "./setup-destination.ts";
 import { steps } from "./setup-style.ts";
 import { type TextKey, text } from "./text.ts";
 
@@ -148,6 +149,8 @@ class Pair extends Component {
     if (asked.answer.kind === "over") {
       this.error = "pair.over";
     } else if (await this.keep(shown, asked.answer.value.user_handle)) {
+      // Whoever stopped at their alerts in this tab may be another member, whose phone has that topic.
+      forgetTest("member");
       this.dispatchEvent(new Event("made"));
       return;
     } else {

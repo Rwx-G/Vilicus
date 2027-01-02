@@ -13,7 +13,8 @@
 //!
 //! A member who was added and is not admitted yet has no key of the household (Story 9.5): `core.db` says so, and they
 //! unlock their own data alone. Of anybody else it is a change behind the back of the Core. The unlock of an adult who has
-//! that key takes away what additions left that enroll nobody any more.
+//! that key takes away what additions left that enroll nobody any more, and is the one at which a member who was added is
+//! admitted ([`admitting`]).
 //!
 //! The same with a member who is unlocked sets another end, which is no later than the longest window from now.
 //!
@@ -46,6 +47,7 @@ use vilicus_proto::client::{LockScope, UnlockRequest, normalized};
 use vilicus_storage::WipedText;
 use vilicus_types::UtcMillis;
 
+use super::admitting::Admission;
 use super::enrolling::{minutes_of, secret};
 use super::*;
 use crate::audit::outcome;
@@ -59,7 +61,7 @@ use crate::unlock::{FirstFactor, UnlockRefused, UnlockTicket, prepare};
 
 /// How often the household key is looked at while others write `wrappers.db`, which has it read again. `[ASSUMPTION]`:
 /// a write of that file is rare, and takes a moment.
-const LOOKS: usize = 4;
+pub(super) const LOOKS: usize = 4;
 
 /// From how many wrong passphrases in a row at the host on there is an alert. `[ASSUMPTION]`: as many as a browser takes
 /// before it asks for the passkey.
@@ -172,33 +174,7 @@ impl Access {
         length: UnlockWindowLength,
         since: Asked,
     ) -> Result<(), Failed> {
-        let now = self.now();
-        let factor = self.state().sessions.take_try(by.handle, now);
-        let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
-        let opened = self.open_dek(by.member, factor, passphrase).await;
-        let ended = match &opened {
-            Ok(_) => Tried::Right,
-            Err(refused) => tried(refused),
-        };
-        let is_last = {
-            let now = self.now();
-            let mut state = self.state();
-            let is_last = state.sessions.tried(by.handle, ended, now);
-            if is_last {
-                // The streams of the session end with its proof, and its pages ask for the passkey.
-                state.streams.wake();
-            }
-            is_last
-        };
-        let opened = opened.map_err(|refused| {
-            let failed = self.not_opened(refused);
-            let told = if is_last {
-                ApiError::PassphraseTriesUsed
-            } else {
-                failed.told
-            };
-            Failed { told, ..failed }
-        })?;
+        let opened = self.open_with_a_try(by, passphrase).await?;
         let lasts = || {
             let now = self.now();
             self.state().sessions.look(by.handle, now).is_some()
@@ -254,6 +230,7 @@ impl Access {
     ) -> Result<(), Failed> {
         let member = opened.dek().member();
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
+        let household_key = household_key.map(Arc::new);
         if !lasts() {
             return Err(Failed::new(ApiError::SessionEnded));
         }
@@ -264,8 +241,11 @@ impl Access {
         );
         let unlocked = self
             .household()
-            .unlock(Arc::new(dek), household_key, length, since);
-        let openings = unlocked.await.map_err(|refused| {
+            .unlock(Arc::new(dek), household_key.clone(), length, since);
+        let unlocked = unlocked.await;
+        // The window there was may have been over, and ended for this one.
+        self.forget_change_of_ended(member);
+        let openings = unlocked.map_err(|refused| {
             // One whose time was over ended for the unlock that failed after it.
             if had_window && !self.household().has_window(member) {
                 self.window_changed(member);
@@ -282,11 +262,50 @@ impl Access {
         }
         // Another end to a window may open files too, and changes nothing in the list.
         if was_unlocked {
-            self.end_of_window_changed(member);
+            self.account_changed(member);
         } else {
             self.window_changed(member);
         }
+        // Another end for a window is an unlock too: the passphrase was typed for it.
+        if let Some(household_key) = household_key {
+            self.settle_additions_in_the_background(member, since, household_key);
+        }
         Ok(())
+    }
+
+    /// Steps 1 to 3, up to the key of the member. Whatever asks for the passphrase spends one of the same tries.
+    pub(super) async fn open_with_a_try(
+        &self,
+        by: &Admitted,
+        passphrase: SecretText,
+    ) -> Result<OpenedKey, Failed> {
+        let now = self.now();
+        let factor = self.state().sessions.take_try(by.handle, now);
+        let factor = factor.ok_or_else(|| Failed::new(ApiError::PassphraseTriesUsed))?;
+        let opened = self.open_dek(by.member, factor, passphrase).await;
+        let ended = match &opened {
+            Ok(_) => Tried::Right,
+            Err(refused) => tried(refused),
+        };
+        let is_last = {
+            let now = self.now();
+            let mut state = self.state();
+            let is_last = state.sessions.tried(by.handle, ended, now);
+            if is_last {
+                // The streams of the session end with its proof, and its pages ask for the passkey.
+                state.streams.wake();
+            }
+            is_last
+        };
+        opened.map_err(|refused| {
+            let failed = self.not_opened(refused);
+            let told = if is_last {
+                ApiError::PassphraseTriesUsed
+            } else {
+                failed.told
+            };
+            Failed { told, ..failed }
+        })
     }
 
     /// How long a window is that nobody chose the length of, in minutes: the same at the host as in a browser.
@@ -298,7 +317,10 @@ impl Access {
     pub(crate) async fn members_named(&self, name: &str) -> Result<Vec<Named>, ApiError> {
         let name = normalized(name.trim());
         let known = self.known().await?;
-        let rows = known.members.iter().filter(|row| row.name == name);
+        let rows = known
+            .members
+            .iter()
+            .filter(|row| row.name == name && !known.is_refused(row.id));
         Ok(rows.map(|row| self.named(row)).collect())
     }
 
@@ -399,9 +421,15 @@ impl Access {
         let core_db = self.core_db().map_err(Failed::new)?;
         let read = core_db.passkeys(move |tables| {
             let is_theirs = |row: &AdditionRow| row.member == member && row.enrolled.is_some();
-            Ok(tables.additions()?.iter().any(is_theirs))
+            let row = tables.additions()?.into_iter().find(is_theirs);
+            Ok(row.map(|row| row.refused.is_some()))
         });
-        Ok(read.await?)
+        match read.await? {
+            None => Ok(false),
+            Some(false) => Ok(true),
+            // Their keys are still to go, and open nothing.
+            Some(true) => Err(Failed::new(ApiError::SessionEnded)),
+        }
     }
 
     /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it; none for a
@@ -441,6 +469,11 @@ impl Access {
                 Err(error) => return Err(error.into()),
             }
             let version = household_key.version();
+            match self.admit_as_wrapped(member).await? {
+                Admission::Stored => {}
+                Admission::Waits => return Ok((held.1.into_dek(), None)),
+                Admission::Refused => return Err(Failed::new(ApiError::SessionEnded)),
+            }
             core_db.raise_confirmed_version(member, version).await?;
             let left = self.left_in(&set);
             let (wrappers, opened) = held;
@@ -459,7 +492,7 @@ impl Access {
 
     /// What there is to say of a household key that was not received. Every adult is told of what only a change behind
     /// the back of the Core explains, a member without access to the household among it.
-    fn not_received(&self, member: Id, refused: MemberKeyRefused) -> Failed {
+    pub(super) fn not_received(&self, member: Id, refused: MemberKeyRefused) -> Failed {
         log::line(format_args!(
             "member {member} stays locked: the key of the household: {refused}"
         ));
@@ -489,6 +522,7 @@ impl Access {
         let access = self.clone();
         tokio::spawn(async move {
             if !access.household().open(openings).await {
+                access.forget_change_of_ended(member);
                 access.window_changed(member);
             }
         });
@@ -501,8 +535,17 @@ impl Access {
         }
     }
 
+    /// A change of their passphrase that waits to be confirmed holds keys of `member`: it goes if the window it was asked in
+    /// ended by itself (D207).
+    fn forget_change_of_ended(&self, member: Id) {
+        let is_as_asked = |since| self.household().is_as_asked(member, since);
+        self.state().changing.forget_unless(member, is_as_asked);
+    }
+
     /// Tells the pages of a member who was just locked, and closes what they had open.
     pub(super) fn end_window(&self, closing: Closing, how: Authentication) {
+        // A passphrase that waits to be confirmed holds keys of the member.
+        self.state().changing.forget(closing.member());
         self.window_changed(closing.member());
         let (household, running) = (self.household().clone(), self.0.trail.begin());
         tokio::spawn(async move {
@@ -524,13 +567,14 @@ impl Access {
     }
 
     /// The window of `member` began or ended.
-    fn window_changed(&self, member: Id) {
-        self.end_of_window_changed(member);
+    pub(super) fn window_changed(&self, member: Id) {
+        self.account_changed(member);
         self.member_list_changed();
     }
 
-    /// The window of `member` ends at another time, which the member list does not say.
-    fn end_of_window_changed(&self, member: Id) {
+    /// What the pages of `member` say of them is not what it was, which the member list does not say: they ask again who
+    /// they are.
+    pub(super) fn account_changed(&self, member: Id) {
         let own: Readers = Arc::new(move |reader| reader == member);
         self.announce(member, &own);
     }

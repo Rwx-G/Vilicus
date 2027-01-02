@@ -265,7 +265,9 @@ pub(crate) async fn unlock_anew(access: &Access, member: Id) {
     let key = key_of(&founded, &key_pairs, &dek);
     let length = UnlockWindowLength::new(UNLOCK_WINDOW_DEFAULT).expect("in bounds");
     let asked = household.asked(member);
-    let openings = household.unlock(dek, Some(key), length, asked).await;
+    let openings = household
+        .unlock(dek, Some(Arc::new(key)), length, asked)
+        .await;
     let openings = openings.expect("unlocked").expect("locked before");
     assert!(household.open(openings).await, "the files serve");
 }

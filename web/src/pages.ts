@@ -8,9 +8,12 @@ export const pages = {
   "/enroll": "enroll_from_host",
   "/pair": "pair",
   "/check": "check",
+  "/profile": "profile",
   "/members": "members",
   "/private-destinations": "private_destinations",
   "/audit-sink": "audit_sink",
+  "/additions": "additions",
+  "/alerts": "alerts",
   "/audit-log": "audit_log",
 } as const satisfies Record<`/${string}`, string>;
 

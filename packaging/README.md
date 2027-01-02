@@ -297,8 +297,21 @@ sudo vilicus member add
 
 Every adult gets a notification when somebody was added. It says that there is something, and not what: tell them yourself. Who was
 added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
-The new member has their own data at once, and nothing of what the household shares: this version cannot let them in yet. Whoever
-nobody checked at step 4 is to be let in by no version.
+The new member has their own data at once. They get what the household shares once three things are so: step 4 was done, 24 hours passed since they enrolled, and an adult of the household unlocked after
+that. If their own data is unlocked at that moment, they lock it and unlock it again. When the notifications of an adult do not arrive
+as the 24 hours are over, it goes on until they do, for 7 days at most. So it does while an adult is suspended, who cannot refuse
+them: 7 days, unless that suspension ends before.
+
+**Until then any adult can refuse them**, and the one who added them can take it back: on the page "Adults who were added", with a
+passkey, or at a terminal of the host, with their own passphrase:
+
+```
+sudo vilicus member veto
+```
+
+Whoever is refused is signed out at once and cannot sign in any more, and **what they stored since they enrolled is lost for good**.
+They can be added again from the beginning. If the adult who added them is suspended, they wait until another adult takes the addition over on that page, and the 24 hours begin again then.
+`vilicus status` lists who waits, for what, and whose keys are still to be deleted.
 
 | What happened | What to do |
 |---|---|
@@ -307,7 +320,7 @@ nobody checked at step 4 is to be let in by no version.
 | The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
 | The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
 | The command ended before step 4, and there is a new member | Run it again: it names them, goes straight to that step, and adds nobody else before. Nobody signs in as them meanwhile, and the page they were enrolled in is signed out after 15 minutes |
-| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household. Keep them out with `sudo vilicus member suspend` (below), and others can be added again. This version has no way to remove them, and their name stays taken: add the person under another name |
+| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household, and gets none. `sudo vilicus member veto` refuses them, and their name is free again. `sudo vilicus member suspend` (below) keeps them out at once and deletes nothing, until you know more |
 | The command says that the new member is suspended | Another adult did it meanwhile. Nobody checks them while they are |
 | A notification comes that nobody can explain, and the log of the Core says that an adult was added whom none of you added | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
 

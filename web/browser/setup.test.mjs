@@ -1106,14 +1106,13 @@ async function removeDevices(where) {
   assert.ok(!kept.includes("device_member") && !kept.includes("session"), String(kept));
   assert.equal((await where.context().cookies()).length, 0);
 
-  // A notice comes while the list is read for the first time, and what is read for that has no answer: the first one is
-  // shown all the same.
+  // A notice comes while the list is read for the first time, and nothing that is read for a notice has an answer: the
+  // first one is shown all the same.
   await page.goto(`${ORIGIN}/profile`);
   await page.evaluate((list) => {
     const real = globalThis.fetch;
     globalThis.fetch = async (path, options) => {
       if (path.startsWith(`${list}?`)) {
-        globalThis.fetch = real;
         globalThis.isLost = true;
         throw new TypeError("lost");
       }

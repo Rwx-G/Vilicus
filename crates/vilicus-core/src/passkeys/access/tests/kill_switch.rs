@@ -2,14 +2,16 @@
 
 use std::time::Instant;
 
+use tokio::time::timeout;
 use vilicus_proto::admin::{AdminReply, AdminRequest};
-use vilicus_proto::client::{KillSwitchInForce, KillSwitchToLift};
+use vilicus_proto::client::{KillSwitchInForce, KillSwitchScope, KillSwitchToLift};
 use vilicus_proto::health::InstanceHealth;
 use vilicus_storage::KillSwitchRow;
 
 use super::finishing::alone;
 use super::*;
 use crate::alert::Alert;
+use crate::audit::Audited;
 use crate::bootstrap::name::NameSetup;
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::sockets::admin::{AdminRefused, AdminService};
@@ -327,13 +329,26 @@ fn who_is_being_recovered_does_not_resume() {
 /// log.
 #[test]
 fn everything_stops_while_the_audit_log_takes_nothing() {
-    let core = Core::new("switch-no-log");
+    let mut core = Core::new("switch-no-log");
     let of_ella = core.register(ella(), 1);
+    core.again(SPOOLING);
     core.login(&of_ella);
     core.fill_the_spool(&of_ella);
     assert_ne!(core.triggers(by_member(ella())), Triggered::NotKept);
     assert_eq!(core.gives_tokens(), Err(NotIssued::KillSwitch));
     assert!(core.switch_kept().is_some());
+}
+
+/// Its entry is of the emergency set, whoever triggers it: it has the room that the spool keeps for that.
+#[test]
+fn what_was_triggered_has_an_entry_of_the_emergency_set() {
+    let action = ActionName::from_static(TRIGGER);
+    let audited = Audited::new(action, Tier::HumanOnly, &KillSwitchScope::Everything);
+    let audited = audited.expect("small");
+    for by in [by_member(ella()), TriggeredBy::Host] {
+        let standing = by.event(&audited, AuditOutcome::Done).standing();
+        assert_eq!(standing, Standing::Emergency, "{by:?}");
+    }
 }
 
 /// A session asks for no passkey to trigger it: it always stops everything, and fills neither the audit log nor the
@@ -420,6 +435,37 @@ fn the_status_says_that_it_holds() {
     access.tokens().stop_all(ella());
     let health = core.status_told(&access, Arc::default());
     assert!(health.is_stopped && health.kept.is_none());
+}
+
+/// What memory alone has is never shown as stored, though `core.db` answers.
+#[test]
+fn one_that_is_not_stored_is_shown_as_that() {
+    let core = Core::new("switch-not-stored");
+    let of_ella = core.register(ella(), 1);
+    core.login(&of_ella);
+    core.access.tokens().stop_all(id(20));
+    let shown = core.switch_shown(&of_ella).expect("it holds");
+    assert_eq!(shown.switch, id(20));
+    assert_eq!((shown.since, shown.is_kept), (None, false));
+}
+
+/// A read that does not end, for which no queue has a bound, keeps nobody from hearing that it holds.
+#[test]
+fn it_is_shown_while_a_read_does_not_end() {
+    let core = Core::new("switch-read-hangs");
+    let of_ella = core.register(ella(), 1);
+    let session = core.login(&of_ella);
+    let by = core.admitted(&session).expect("let in");
+    core.access.tokens().stop_all(id(20));
+    let held = core.wait(core.access.0.known.lock());
+    let shown = core.wait(async { timeout(LONG, core.access.kill_switch(&by)).await });
+    drop(held);
+    let shown = shown.expect("it waits for the read").expect("told");
+    assert!(
+        shown
+            .in_force
+            .is_some_and(|shown| shown.switch == id(20) && !shown.is_kept)
+    );
 }
 
 /// Without `core.db` everything stops too, and whoever asked hears that it lasts no longer than this Core.

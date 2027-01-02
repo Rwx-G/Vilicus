@@ -62,7 +62,7 @@ pub(crate) enum TriggeredBy {
 }
 
 impl TriggeredBy {
-    fn event(self, audited: &Audited, outcome: AuditOutcome) -> Event<'_> {
+    pub(super) fn event(self, audited: &Audited, outcome: AuditOutcome) -> Event<'_> {
         let standing = Standing::Emergency;
         match self {
             Self::Member(member) => Event::InSession {

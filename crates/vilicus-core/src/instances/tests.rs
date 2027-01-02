@@ -1009,9 +1009,47 @@ fn an_instance_that_is_being_started_does_not_outlive_the_kill_switch() {
         asked.any(|line| line.starts_with("start "))
     });
     host.core.tokens.stop_all(crate::tokens::tests::id(20));
-    let started = host.core.block_on(started).expect("ended");
+    let started = host.core.block_on(async { timeout(LONG, started).await });
+    let started = started.expect("it waits for systemd").expect("ended");
     assert!(matches!(started, Err(NotStarted::KillSwitch)));
     assert!(!host.core.sockets.is_listening(one.unit()));
+}
+
+/// Story 10.9: what is over, and not cut off yet, is given to nobody: a start that comes first has another process. So it
+/// is after a kill switch that was lifted, and after a lock that an unlock followed.
+#[test]
+fn a_start_that_comes_before_the_cut_has_another_process() {
+    let home = Home::new("instances-first");
+    home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    let host = Host::for_members_of(home.household.clone());
+    let switch = crate::tokens::tests::id(20);
+    let stopped_and_resumed = || {
+        host.core.tokens.stop_all(switch);
+        assert!(host.core.tokens.lift(switch));
+    };
+    let locked_and_unlocked = || {
+        assert!(home.lock(ella()));
+        home.unlock(&home.dek, UNLOCK_WINDOW_DEFAULT);
+    };
+    let cases: [(Instance, &dyn Fn()); 2] = [
+        (plugin(), &stopped_and_resumed),
+        (plugin_of_ella(), &locked_and_unlocked),
+    ];
+    for (one, ends_and_begins) in &cases {
+        host.start(one).expect("started");
+        let _ = host.verbs();
+        // Nobody cuts anything off while this is held.
+        let uncut = host.instances.changes.ends();
+        ends_and_begins();
+        let (changes, asked) = (Arc::clone(&host.instances.changes), one.clone());
+        let runtime = host.core.sockets.runtime();
+        let started = runtime.spawn(async move { changes.start(&asked).await.map(drop) });
+        until(|| host.verbs().contains(&"stop".to_owned()));
+        drop(uncut);
+        let started = host.core.block_on(async { timeout(LONG, started).await });
+        started.expect("in time").expect("ran").expect("started");
+        host.greeted(one);
+    }
 }
 
 /// Story 10.9: whenever it is triggered during a start, the instance is not served after.

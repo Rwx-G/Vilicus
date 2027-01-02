@@ -705,6 +705,19 @@ for (const browser of CHOSEN) {
       const passkeyIsDue = refusal("session.unproven", "not_retryable");
       const says = (key, ...given) => page.getByText(text(key, ...given), { exact: true });
       const lookAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+      /** The page is seen again, and asks again. */
+      const seeAgain = () => page.evaluate(() => {
+        for (const isHidden of [true, false]) {
+          Object.defineProperty(document, "hidden", { configurable: true, value: isHidden });
+          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+        }
+      });
+      /** A stream that says once that everything may have changed. Without one, a page waits for up to 30 seconds and more. */
+      const everythingChanged = {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+        body: `data: ${JSON.stringify({ everything: true, records: [] })}\n\n`,
+      };
       const press = (key) => page.getByRole("button", { name: text(key), exact: true }).click();
       /** The next answer to a request of `route`. */
       const answerOf = (route) => page.waitForResponse((response) => new URL(response.url()).pathname === route.path);
@@ -754,10 +767,13 @@ for (const browser of CHOSEN) {
         // It stays while the list is read again, which the admission itself has each page do.
         const readAgain = `${routes.pendingAdditions.path}?${byItself}`;
         ofAdministrator[readAgain] = json(200, { additions: [{ ...noah, name: "Lou", state: delay }] });
-        await lookAgain();
+        ofAdministrator[routes.changes.path] = everythingChanged;
+        await seeAgain();
         await page.getByText("Lou", { exact: true }).waitFor();
         assert.ok(await says("error.member_addition.admitted").isVisible());
         // What cannot be read is asked for again.
+        delete ofAdministrator[routes.changes.path];
+        delete ofAdministrator[readAgain];
         ofAdministrator[routes.pendingAdditions.path] = refusal("core.busy", "retryable");
         await page.goto(`${ANSWERED}/additions`);
         await says("error.core.busy").waitFor();
@@ -1749,21 +1765,13 @@ for (const browser of CHOSEN) {
       const asMember = json(200, {
         member: "b", account: { kind: "member", value: { name: "Ella", language: "en", window_minutes: 240, has_household: true } }, proof_minutes: 240, notices: [],
       });
-      /** The page is seen again, and asks again. */
-      const seeAgain = () => page.evaluate(() => {
-        for (const isHidden of [true, false]) {
-          Object.defineProperty(document, "hidden", { configurable: true, value: isHidden });
-          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-        }
-      });
       /** What a page that asks by itself and one that is asked are both answered. */
       const answerAlerts = (list, all) => {
         for (const path of [routes.alerts.path, `${routes.alerts.path}?${byItself}`]) {
           ofAdministrator[path] = list;
         }
         ofAdministrator[`${routes.unseenAlerts.path}?${byItself}`] = json(200, { all: `${all}`, security: `${all}` });
-        const body = `data: ${JSON.stringify({ everything: true, records: [] })}\n\n`;
-        ofAdministrator[routes.changes.path] = { status: 200, headers: { "content-type": "text/event-stream" }, body };
+        ofAdministrator[routes.changes.path] = everythingChanged;
       };
 
       test("Story 9.16: an alert that comes while others can be marked waits for a button, and is not marked with them", async () => {

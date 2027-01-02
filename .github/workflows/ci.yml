@@ -113,7 +113,7 @@ jobs:
           RUST_TEST_THREADS: 8
         run: |
           sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
-          cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking::
+          cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking:: --skip passkeys::access::tests::enrolling::
 
   # The tests of the unlock derive a key at its real cost one after the other, since a process has one limiter
   # (D128): half the time of all tests. This job runs what build-and-test leaves out, by the same words.
@@ -139,6 +139,31 @@ jobs:
         run: |
           sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
           cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking::
+
+  # The tests of an enrollment derive keys at their real cost as well: half of what build-and-test took once the tests of
+  # the unlock had left it. Left out there by the same words too.
+  enrolling-tests:
+    name: Build - tests of the enrollment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # D143: vilicus-storage compiles SQLCipher against the system OpenSSL headers and links its
+      # libcrypto; the runner image provides them, and this step makes that dependency explicit.
+      - name: Check the system OpenSSL that SQLCipher builds against (D143)
+        run: |
+          dpkg -s libssl-dev | grep -E '^(Status|Version):'
+          pkg-config --modversion openssl
+      # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
+      # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
+      - name: Test
+        run: |
+          sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
+          cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::enrolling::
 
   # Story 4.2 (AC2, AC6, AC7, AC9, AC10; D131, E16): the key memory regression harness of
   # crates/vilicus-crypto/examples/key_memory on the release build, each group in a container of

@@ -550,6 +550,8 @@ impl GatewayService {
             | SessionRequest::RefuseAddition(_)
             | SessionRequest::TakeOverAddition(_)
             | SessionRequest::Members
+            | SessionRequest::Devices
+            | SessionRequest::RemoveDevice(_)
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
             | SessionRequest::AuditSink
@@ -657,6 +659,15 @@ impl GatewayService {
                 .await
                 .map(GatewayReply::Members)
                 .map_err(|refused| refused.to_client_error()),
+            SessionRequest::Devices => access
+                .list_devices(&by)
+                .await
+                .map(GatewayReply::Devices)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::RemoveDevice(asked) => self
+                .to_its_end(async move { access.remove_listed_device(&by, &asked).await })
+                .await
+                .map(GatewayReply::DeviceRemoved),
             SessionRequest::AuditSink => audit_sink::status(&access, &by)
                 .await
                 .map(GatewayReply::AuditSink)

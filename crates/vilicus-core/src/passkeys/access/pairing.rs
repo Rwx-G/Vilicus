@@ -415,6 +415,7 @@ impl Access {
             member,
             public_key: *claim.key.as_bytes(),
             registered_at: read.wall,
+            signed_in_at: None,
         };
         let access = self.clone();
         let stored = core_db.passkeys(move |tables| {

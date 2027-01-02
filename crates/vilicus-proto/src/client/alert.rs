@@ -332,6 +332,8 @@ client_type! {
         PasskeyAdded => "passkey_added",
         /// They have one less.
         PasskeyRemoved => "passkey_removed",
+        /// They are paired with one browser less.
+        DeviceRemoved => "device_removed",
         /// Another passphrase opens their data.
         Passphrase => "passphrase",
         /// So does another, and their keys and their recovery secret are others too.

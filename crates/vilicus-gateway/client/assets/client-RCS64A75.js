@@ -757,6 +757,10 @@ var routes = {
   takeOverAddition: { method: "POST", path: "/api/v1/additions/take-over", takesId: false, changesState: true, inSession: true },
   /** The members, for the instance admin. */
   members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
+  /** The browsers and other devices that are paired with the member who asks. */
+  devices: { method: "GET", path: "/api/v1/devices", takesId: false, changesState: false, inSession: true },
+  /** Removes one of them, with its sessions. It is done at once: it takes access away alone. */
+  removeDevice: { method: "POST", path: "/api/v1/devices/remove", takesId: false, changesState: true, inSession: true },
   /** The remote audit sink, for the instance admin. */
   auditSink: { method: "GET", path: "/api/v1/audit-sink", takesId: false, changesState: false, inSession: true },
   /**
@@ -948,6 +952,7 @@ var kept = {
   keepDevice: (owner, device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
   forgetDevice: (owner) => inStore("readwrite", (store) => store.delete(DEVICES[owner])),
   keepSession: (session) => inStore("readwrite", (store) => store.put(session, "session")),
+  forgetSession: () => inStore("readwrite", (store) => store.delete("session")),
   /** The session with its next counter, which nobody else is given: {@link atOnce} waits for no turn. */
   countUp: async () => {
     const next = (session) => ({ ...session, counter: session.counter + 1n });
@@ -1077,6 +1082,21 @@ async function forgetMember() {
       if (session?.owner === "administrator" && member?.isUnsettled) {
         await kept.forgetDevice("member");
       }
+    });
+  } catch {
+  }
+}
+async function forgetRemoved(id) {
+  try {
+    await alone(async () => {
+      const [session, member] = [await kept.session(), await kept.device("member")];
+      if (member?.id !== id) {
+        return;
+      }
+      if (session?.owner === "member") {
+        await kept.forgetSession();
+      }
+      await kept.forgetDevice("member");
     });
   } catch {
   }
@@ -1469,6 +1489,13 @@ function isPendingAdditions(value) {
 function isMemberList(value) {
   const isOne = (one) => hasFields(one) && typeof one["name"] === "string" && typeof one["is_unlocked"] === "boolean" && typeof one["is_suspended"] === "boolean" && typeof one["is_waiting"] === "boolean";
   return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
+}
+function isDeviceList(value) {
+  const isOne = (one) => hasFields(one) && typeof one["id"] === "string" && typeof one["paired_at"] === "string" && ["undefined", "string"].includes(typeof one["signed_in_at"]) && typeof one["is_signed_in"] === "boolean" && typeof one["is_this"] === "boolean";
+  return hasFields(value) && Array.isArray(value["devices"]) && value["devices"].every(isOne);
+}
+function isRemovedDevice(value) {
+  return hasFields(value) && typeof value["was_this"] === "boolean";
 }
 function isSinkStatus(value) {
   const isInForce = (sink) => hasFields(sink) && typeof sink["host"] === "string" && typeof sink["port"] === "number" && typeof sink["set_at"] === "string" && ["undefined", "string"].includes(typeof sink["taken_at"]) && ["undefined", "string"].includes(typeof sink["failing_since"]);
@@ -2443,6 +2470,25 @@ var en = {
   "members.active": "Account active",
   "members.waiting": "Added, and not admitted to the household yet",
   "members.suspended": "Account suspended: nobody can sign in with it",
+  "devices.title": "Your browsers and devices",
+  "devices.explanation": "You can use Vilicus on each of these. Remove one that you do not know, no longer have, or give away.",
+  "devices.this": "The browser you are using",
+  "devices.paired": "Paired on {when:instant}.",
+  "devices.signed_in_at": "Last sign-in on {when:instant}.",
+  "devices.unused": "Nobody has signed in on it since it was paired.",
+  "devices.signed_in": "Somebody is signed in on it now.",
+  "devices.remove": "Remove",
+  "devices.confirm": "Remove this one?",
+  "devices.confirm.this": "It is the browser you are using. You are signed out at once, and it no longer opens Vilicus. Every adult of the household is told.",
+  "devices.confirm.other": "Any session on it ends at once, and it no longer opens Vilicus. Every adult of the household is told.",
+  "devices.confirm.again": "To use Vilicus on it again, you have to pair it at the server, with the command “sudo vilicus device pair” and your passphrase.",
+  "devices.confirm.last": "It is the only one you have. After that you cannot sign in anywhere, until you pair a browser at the server, with the command “sudo vilicus device pair” and your passphrase.",
+  "devices.confirm.stays": "Your passkeys are not removed with it. What is unlocked stays so until its time is over, or until you lock it. Tasks that an assistant is doing for you stop.",
+  "devices.confirm.remove": "Remove it",
+  "devices.confirm.keep": "Keep it",
+  "devices.removed": "It is removed.",
+  "devices.gone": "It was removed already.",
+  "devices.in_doubt": "Vilicus did not answer. What is no longer in the list is removed.",
   "private.title": "Servers on the household network",
   "private.explanation": "Vilicus reaches nothing on your own network, except the servers you name here. You need this if your notifications go to a server at home.",
   "private.none": "You have named none yet.",
@@ -2872,6 +2918,7 @@ var en = {
   "alert.cause.delay_disagreement": "The clock of the server and the time that Vilicus counted do not agree.",
   "alert.change.passkey_added": "A passkey was added.",
   "alert.change.passkey_removed": "A passkey was removed.",
+  "alert.change.device_removed": "A browser was removed, and no longer opens Vilicus.",
   "alert.change.passphrase": "The words that open the data were changed.",
   "alert.change.passphrase_and_keys": "The words that open the data, the keys and the recovery paper were changed, because somebody else may have known them.",
   "alert.change.destination": "The alerts go to another place.",
@@ -2938,7 +2985,7 @@ var en = {
   "alert.adults.device_paired": "A browser was paired with a member at the server",
   "alert.adults.device_paired.do": "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
   "alert.adults.account_changed": "An account was changed",
-  "alert.adults.account_changed.do": "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey that is not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
+  "alert.adults.account_changed.do": "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey and the browser that are not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
   "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
   "alert.adults.kill_switch_triggered.do": "What each of you had unlocked was locked with it: unlock it again as usual. They stay stopped until an adult lets them act again, from the notice on each page. Ask first why they were stopped.",
   "alert.adults.kill_switch_lifted": "An adult let the assistants and the plugins act again",
@@ -3720,6 +3767,25 @@ var fr = {
   "members.active": "Compte actif",
   "members.waiting": "Personne ajoutée, pas encore admise dans le foyer",
   "members.suspended": "Compte suspendu : personne ne peut s’y connecter",
+  "devices.title": "Tes navigateurs et appareils",
+  "devices.explanation": "Tu peux utiliser Vilicus sur chacun d’eux. Retire celui que tu ne connais pas, que tu n’as plus ou que tu donnes.",
+  "devices.this": "Le navigateur que tu utilises",
+  "devices.paired": "Associé le {when:instant}.",
+  "devices.signed_in_at": "Dernière connexion le {when:instant}.",
+  "devices.unused": "Personne ne s’y est connecté depuis qu’il est associé.",
+  "devices.signed_in": "Quelqu’un y est connecté en ce moment.",
+  "devices.remove": "Retirer",
+  "devices.confirm": "Retirer celui-ci ?",
+  "devices.confirm.this": "C’est le navigateur que tu utilises. Ta session s’y termine aussitôt, et il n’ouvre plus Vilicus. Chaque adulte du foyer en est averti.",
+  "devices.confirm.other": "Toute session s’y termine aussitôt, et il n’ouvre plus Vilicus. Chaque adulte du foyer en est averti.",
+  "devices.confirm.again": "Pour y utiliser Vilicus de nouveau, il faut l’associer sur le serveur, avec la commande « sudo vilicus device pair » et ta phrase secrète.",
+  "devices.confirm.last": "C’est le seul que tu as. Ensuite, tu ne peux plus te connecter nulle part, jusqu’à ce que tu associes un navigateur sur le serveur, avec la commande « sudo vilicus device pair » et ta phrase secrète.",
+  "devices.confirm.stays": "Tes clés d’accès ne sont pas retirées avec lui. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée, ou jusqu’à ce que tu le verrouilles. Ce qu’un assistant est en train de faire pour toi s’arrête.",
+  "devices.confirm.remove": "Le retirer",
+  "devices.confirm.keep": "Le garder",
+  "devices.removed": "Il est retiré.",
+  "devices.gone": "Il était déjà retiré.",
+  "devices.in_doubt": "Vilicus n’a pas répondu. Ce qui n’est plus dans la liste est retiré.",
   "private.title": "Serveurs du réseau de la maison",
   "private.explanation": "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",
   "private.none": "Aucun serveur nommé pour l’instant.",
@@ -4161,6 +4227,7 @@ var fr = {
   "alert.cause.delay_disagreement": "L’horloge du serveur et le temps que Vilicus a compté ne concordent pas.",
   "alert.change.passkey_added": "Une clé d’accès a été ajoutée.",
   "alert.change.passkey_removed": "Une clé d’accès a été retirée.",
+  "alert.change.device_removed": "Un navigateur a été retiré, et n’ouvre plus Vilicus.",
   "alert.change.passphrase": "Les mots qui ouvrent les données ont été changés.",
   "alert.change.passphrase_and_keys": "Les mots qui ouvrent les données, les clés et le papier de secours ont été changés, car quelqu’un d’autre les connaissait peut-être.",
   "alert.change.destination": "Les alertes vont ailleurs.",
@@ -4227,7 +4294,7 @@ var fr = {
   "alert.adults.device_paired": "Un navigateur a été associé à un membre sur le serveur",
   "alert.adults.device_paired.do": "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
   "alert.adults.account_changed": "Un compte a été changé",
-  "alert.adults.account_changed.do": "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place : regarde « Ton compte » et retire la clé d’accès qui n’est pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
+  "alert.adults.account_changed.do": "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place : regarde « Ton compte » et retire la clé d’accès et le navigateur qui ne sont pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
   "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
   "alert.adults.kill_switch_triggered.do": "Ce que chacun avait déverrouillé a été verrouillé en même temps : déverrouille-le comme d’habitude. Ils restent arrêtés jusqu’à ce qu’un adulte les laisse agir à nouveau, depuis l’avis sur chaque page. Demande d’abord pourquoi ils ont été arrêtés.",
   "alert.adults.kill_switch_lifted": "Un adulte a laissé les assistants et les plugins agir à nouveau",
@@ -5446,28 +5513,6 @@ function unavailable(outcome) {
   }
 }
 
-// src/pages.ts
-var pages = {
-  "/": "home",
-  "/admin-recovery": "admin_recovery",
-  "/enroll": "enroll_from_host",
-  "/pair": "pair",
-  "/check": "check",
-  "/profile": "profile",
-  "/members": "members",
-  "/private-destinations": "private_destinations",
-  "/audit-sink": "audit_sink",
-  "/additions": "additions",
-  "/alerts": "alerts",
-  "/audit-log": "audit_log"
-};
-function pageAt(path) {
-  return isPath(path) ? pages[path] : "not_found";
-}
-function isPath(path) {
-  return Object.hasOwn(pages, path);
-}
-
 // src/session.ts
 var signedOut = {
   title: "session.signed_out",
@@ -5588,7 +5633,7 @@ var triesUsed = { ...unproven, explanation: "error.unlock.tries_used" };
 function unsignedView({ why }) {
   switch (why) {
     case "not_paired":
-      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen" };
+      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen", language: "of_browser" };
     case "no_storage":
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
@@ -5633,7 +5678,7 @@ function signInView(outcome) {
         case "device.not_paired":
           return unsignedView({ kind: "unsigned", why: "not_paired" });
         case "device.refused":
-          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen" };
+          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen", language: "of_browser" };
         default:
           return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
       }
@@ -5856,6 +5901,230 @@ function refusedKey(outcome) {
   }
 }
 
+// src/devices.ts
+function reasonOf(outcome) {
+  switch (outcome.kind) {
+    case "refused":
+      return errorTextKey(outcome.error);
+    case "unsigned":
+      return unsignedTextKey(outcome);
+    case "no_answer":
+      return "error.retryable";
+  }
+}
+var Devices = class extends Component {
+  static properties = {
+    devices: { state: true },
+    asked: { state: true },
+    said: { state: true },
+    isWrong: { state: true },
+    isTrying: { state: true }
+  };
+  static styles = [
+    controls,
+    i`
+      :host {
+        display: block;
+      }
+      ul {
+        margin: 1.25rem 0;
+        padding: 0;
+        list-style: none;
+      }
+      li {
+        margin-bottom: 1.5rem;
+      }
+      li p {
+        margin: 0.25rem 0 0;
+      }
+      h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.25rem;
+      }
+      h2:focus {
+        outline: none;
+      }
+      .apart {
+        font-weight: 600;
+      }
+      .wrong {
+        margin: 0.75rem 0 0;
+        color: var(--accent-text);
+      }
+    `
+  ];
+  stopListening;
+  gone = new AbortController();
+  /** Counts the readings. An answer from before the last one that is `shown` is not shown any more. */
+  readings = 0;
+  shown = 0;
+  constructor() {
+    super();
+    this.devices = null;
+    this.asked = null;
+    this.said = null;
+    this.isWrong = false;
+    this.isTrying = false;
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.gone = new AbortController();
+    this.stopListening = whenChanged(({ everything }) => {
+      if (everything) {
+        void this.readByItself();
+      }
+    });
+    void this.readThem();
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopListening?.();
+    this.gone.abort();
+  }
+  readThem = async () => {
+    this.readings += 1;
+    const { readings } = this;
+    const outcome = await read(routes.devices, isDeviceList);
+    if (readings < this.shown) {
+      return;
+    }
+    if (outcome.kind === "answered") {
+      this.put(readings, outcome.answer);
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
+      this.dispatchEvent(new Event("unproven"));
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.ended") {
+      this.dispatchEvent(new Event("over"));
+    } else {
+      this.say(reasonOf(outcome));
+    }
+  };
+  tryAgain = async () => {
+    this.said = null;
+    await this.readThem();
+  };
+  /** Where no answer comes, what is on the screen stays. */
+  async readByItself() {
+    this.readings += 1;
+    const { readings } = this;
+    const outcome = await readAgain(this.gone.signal, routes.devices, isDeviceList);
+    if (outcome.kind === "answered" && readings > this.shown) {
+      this.put(readings, outcome.answer);
+    }
+  }
+  put(reading, { devices }) {
+    this.shown = reading;
+    if (this.devices === null) {
+      this.said = null;
+    }
+    this.devices = devices;
+  }
+  say(said, isWrong = true) {
+    this.said = said;
+    this.isWrong = isWrong;
+  }
+  ask = async (one) => {
+    this.said = null;
+    this.asked = one;
+    await this.updateComplete;
+    this.renderRoot.querySelector("h2")?.focus();
+  };
+  goBack = async () => {
+    this.asked = null;
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1")?.focus();
+  };
+  async takeAway({ id }) {
+    if (this.isTrying) {
+      return;
+    }
+    this.isTrying = true;
+    const outcome = await change(routes.removeDevice, { device: id }, isRemovedDevice);
+    if (outcome.kind === "answered" && outcome.answer.was_this) {
+      await forgetRemoved(id);
+      this.dispatchEvent(new Event("removed"));
+      return;
+    }
+    this.isTrying = false;
+    if (outcome.kind === "answered") {
+      this.say("devices.removed", false);
+    } else if (isInDoubt(outcome)) {
+      this.say("devices.in_doubt");
+    } else if (outcome.kind === "refused" && outcome.error.code === "gateway.not_found") {
+      this.say("devices.gone", false);
+    } else {
+      this.say(reasonOf(outcome));
+    }
+    await this.goBack();
+    await this.readThem();
+  }
+  render() {
+    return b2`
+      <h1 tabindex="-1">${text("devices.title")}</h1>
+      ${this.asked === null ? this.listed() : this.confirming(this.asked)}
+    `;
+  }
+  listed() {
+    return b2`
+      <p>${text("devices.explanation")}</p>
+      <div role="status">${this.said === null ? A : b2`<p class=${this.isWrong ? "wrong" : ""}>${text(this.said)}</p>`}</div>
+      ${this.devices === null ? A : b2`<ul>
+            ${this.devices.map(
+      (one) => b2`<li>
+                ${this.described(one)}
+                <button type="button" class="other" @click=${() => this.ask(one)}>${text("devices.remove")}</button>
+              </li>`
+    )}
+          </ul>`}
+      ${this.devices === null && this.said !== null ? b2`<button type="button" @click=${this.tryAgain}>${text("action.again")}</button>` : A}
+    `;
+  }
+  /** What there is to tell one from another. */
+  described(one) {
+    return b2`
+      ${one.is_this ? b2`<p class="apart">${text("devices.this")}</p>` : A}
+      <p>${text("devices.paired", { when: new Date(one.paired_at) })}</p>
+      <p>${one.signed_in_at === void 0 ? text("devices.unused") : text("devices.signed_in_at", { when: new Date(one.signed_in_at) })}</p>
+      ${one.is_signed_in && !one.is_this ? b2`<p>${text("devices.signed_in")}</p>` : A}
+    `;
+  }
+  confirming(one) {
+    const isLast = this.devices?.every(({ id }) => id === one.id);
+    return b2`
+      <h2 tabindex="-1">${text("devices.confirm")}</h2>
+      ${this.described(one)}
+      <p>${text(one.is_this ? "devices.confirm.this" : "devices.confirm.other")}</p>
+      <p>${text(isLast ? "devices.confirm.last" : "devices.confirm.again")}</p>
+      <p>${text("devices.confirm.stays")}</p>
+      <button type="button" ?disabled=${this.isTrying} @click=${() => this.takeAway(one)}>${text("devices.confirm.remove")}</button>
+      <button type="button" class="other" ?disabled=${this.isTrying} @click=${this.goBack}>${text("devices.confirm.keep")}</button>
+    `;
+  }
+};
+customElements.define("vilicus-devices", Devices);
+
+// src/pages.ts
+var pages = {
+  "/": "home",
+  "/admin-recovery": "admin_recovery",
+  "/enroll": "enroll_from_host",
+  "/pair": "pair",
+  "/check": "check",
+  "/profile": "profile",
+  "/members": "members",
+  "/private-destinations": "private_destinations",
+  "/audit-sink": "audit_sink",
+  "/additions": "additions",
+  "/alerts": "alerts",
+  "/audit-log": "audit_log",
+  "/devices": "devices"
+};
+function pageAt(path) {
+  return isPath(path) ? pages[path] : "not_found";
+}
+function isPath(path) {
+  return Object.hasOwn(pages, path);
+}
+
 // src/private-destinations.ts
 function portOf(value) {
   if (typeof value !== "bigint") {
@@ -5939,7 +6208,7 @@ var ConfirmRemoval = class extends ConfirmPlace {
   }
 };
 customElements.define("vilicus-confirm-private-destination-removal", ConfirmRemoval);
-function reasonOf(outcome) {
+function reasonOf2(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -6014,7 +6283,7 @@ var PrivateDestinations = class extends Component {
       this.named = outcome.answer.destinations;
       this.error = null;
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -6026,7 +6295,7 @@ var PrivateDestinations = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf(outcome);
+      this.error = reasonOf2(outcome);
     }
   }
   beginNaming = async (submit) => {
@@ -7224,7 +7493,7 @@ var ConfirmTakingOver = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-taking-over", ConfirmTakingOver);
-function reasonOf2(outcome) {
+function reasonOf3(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -7389,7 +7658,7 @@ var Additions = class extends WaitingAdditions {
     if (outcome.kind === "answered") {
       this.hasTold(outcome.answer.additions);
     } else {
-      this.unread = reasonOf2(outcome);
+      this.unread = reasonOf3(outcome);
       this.plan();
     }
   }
@@ -7410,7 +7679,7 @@ var Additions = class extends WaitingAdditions {
       await this.renderRoot.querySelector("vilicus-confirm-refusal, vilicus-confirm-taking-over")?.focusTitle();
     } else {
       await this.readAgain();
-      this.answer = reasonOf2(outcome);
+      this.answer = reasonOf3(outcome);
     }
     this.isTrying = false;
   };
@@ -7764,6 +8033,7 @@ var CAUSES = {
 var CHANGES = {
   passkey_added: "alert.change.passkey_added",
   passkey_removed: "alert.change.passkey_removed",
+  device_removed: "alert.change.device_removed",
   passphrase: "alert.change.passphrase",
   passphrase_and_keys: "alert.change.passphrase_and_keys",
   destination: "alert.change.destination"
@@ -7882,7 +8152,7 @@ var AlertParts = class extends Component {
 customElements.define("vilicus-alert-parts", AlertParts);
 
 // src/alerts.ts
-function reasonOf3(outcome) {
+function reasonOf4(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -8006,7 +8276,7 @@ var Alerts = class extends Component {
       this.error = null;
       this.isOld = false;
     } else {
-      this.error = reasonOf3(outcome);
+      this.error = reasonOf4(outcome);
       this.isOld = true;
     }
   }
@@ -8322,7 +8592,7 @@ var TIERS = {
   "2": "audit.tier.2",
   H: "audit.tier.H"
 };
-function reasonOf4(outcome) {
+function reasonOf5(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -8421,7 +8691,7 @@ var AuditLog = class extends Component {
       this.last = outcome.answer;
       this.error = null;
     } else {
-      this.error = reasonOf4(outcome);
+      this.error = reasonOf5(outcome);
     }
   }
   readLatest = () => this.readPage(() => read(routes.auditLog, isAuditView), false);
@@ -8546,7 +8816,7 @@ var ConfirmRemoval2 = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-audit-sink-removal", ConfirmRemoval2);
-function reasonOf5(outcome) {
+function reasonOf6(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -8617,7 +8887,7 @@ var AuditSink = class extends Component {
       this.sink = outcome.answer.sink;
       this.error = null;
     } else {
-      this.error = reasonOf5(outcome);
+      this.error = reasonOf6(outcome);
     }
   };
   /** Shows what there is to confirm, once the Core says what that is. */
@@ -8629,7 +8899,7 @@ var AuditSink = class extends Component {
       this.error = null;
       this.asked = { given: outcome.answer, isRemoval };
     } else {
-      this.error = reasonOf5(outcome);
+      this.error = reasonOf6(outcome);
     }
   }
   beginSetting = async (submit) => {
@@ -9857,7 +10127,7 @@ var ConfirmPasskeyRemoval = class extends Confirm {
   }
 };
 customElements.define("vilicus-confirm-passkey-removal", ConfirmPasskeyRemoval);
-function reasonOf6(outcome) {
+function reasonOf7(outcome) {
   switch (outcome.kind) {
     case "refused":
       return errorTextKey(outcome.error);
@@ -9880,6 +10150,7 @@ var OwnAccount = class extends Component {
     member: { attribute: false },
     own: { attribute: false },
     whenTold: { attribute: false },
+    follow: { attribute: false },
     profile: { state: true },
     doing: { state: true },
     error: { state: true },
@@ -9908,6 +10179,7 @@ var OwnAccount = class extends Component {
     this.member = void 0;
     this.own = void 0;
     this.whenTold = async () => void 0;
+    this.follow = void 0;
     this.profile = null;
     this.doing = null;
     this.error = null;
@@ -9938,7 +10210,7 @@ var OwnAccount = class extends Component {
     } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
       this.dispatchEvent(new Event("unproven"));
     } else {
-      this.error = reasonOf6(outcome);
+      this.error = reasonOf7(outcome);
     }
   }
   /** Another page changed something. What does not come leaves what is shown as it is. */
@@ -9966,7 +10238,7 @@ var OwnAccount = class extends Component {
       await this.turnTo(begun);
       return;
     }
-    this.error = reasonOf6(begun);
+    this.error = reasonOf7(begun);
     await this.updateComplete;
     this.renderRoot.querySelector(".said")?.focus();
   }
@@ -10038,7 +10310,7 @@ var OwnAccount = class extends Component {
     if (outcome.kind === "answered") {
       await this.whenTold(outcome.answer);
     } else {
-      this.error = reasonOf6(outcome);
+      this.error = reasonOf7(outcome);
       if (isInDoubt(outcome)) {
         this.hasChanged();
       }
@@ -10126,6 +10398,7 @@ var OwnAccount = class extends Component {
       <p>${text("profile.add.how")}</p>
       <button type="button" ?disabled=${this.isTrying} @click=${this.add}>${text("profile.add")}</button>
       <p class="quiet">${text("profile.devices", { devices })}</p>
+      ${this.member === void 0 ? A : b2`<p><a href="/devices" @click=${this.follow}>${text("devices.title")}</a></p>`}
     `;
   }
   passphrase({ unlocked_minutes, has_household }) {
@@ -11456,11 +11729,13 @@ var Shell = class extends Component {
     this.page = "home";
     return this.showSetup(async () => administratorBack);
   };
-  /** The passkey of a new member is made, or this browser is paired: what comes next, the instance says. */
-  memberIsHere = () => {
+  /**
+   * The passkey of a new member is made, this browser is paired, or it is no more: what comes next, the instance says.
+   */
+  startAgain = () => {
     history.pushState(null, "", "/");
     this.page = "home";
-    this.tryAgain();
+    void this.runSigning(() => this.viewNow(false));
   };
   replaceCode = () => this.showSetup(async () => replaceCode);
   changeDestination = () => this.showSetup(async () => otherDestination);
@@ -11494,7 +11769,7 @@ var Shell = class extends Component {
     await this.focusTitle();
   };
   async focusTitle() {
-    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions, vilicus-alerts, vilicus-profile";
+    const pages2 = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions, vilicus-alerts, vilicus-profile, vilicus-devices";
     const page = this.renderRoot.querySelector(pages2);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
@@ -11504,6 +11779,9 @@ var Shell = class extends Component {
    * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   get shown() {
+    if (this.page === "devices") {
+      return this.isAdmin ? "not_found" : this.isOfMember ? this.page : "home";
+    }
     if (this.page === "profile") {
       return this.isSignedIn ? "profile" : "home";
     }
@@ -11568,6 +11846,8 @@ var Shell = class extends Component {
         return "alerts.list.title";
       case "audit_log":
         return "audit.title";
+      case "devices":
+        return "devices.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -11647,7 +11927,7 @@ var Shell = class extends Component {
     return b2`
       <h1 tabindex="-1">${text("enroll_host.title")}</h1>
       <p>${text("enroll_host.explanation")}</p>
-      <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
+      <vilicus-enroll-from-host @made=${this.startAgain}></vilicus-enroll-from-host>
     `;
   }
   /** Nor this one: whether a pairing is under way is not said either. */
@@ -11655,7 +11935,7 @@ var Shell = class extends Component {
     return b2`
       <h1 tabindex="-1">${text("pair.title")}</h1>
       <p>${text("pair.explanation")}</p>
-      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+      <vilicus-pair @made=${this.startAgain}></vilicus-pair>
     `;
   }
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
@@ -11686,6 +11966,7 @@ var Shell = class extends Component {
             .member=${this.instance.member}
             .own=${this.instance.own}
             .whenTold=${this.hasTold}
+            .follow=${this.follow}
             @changed=${this.timeIsOver}
             @unproven=${this.passkeyIsDue}
             @exhausted=${this.triesAreUsed}
@@ -11721,6 +12002,11 @@ var Shell = class extends Component {
         `;
       case "audit_log":
         return this.auditLog();
+      case "devices":
+        return b2`
+          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue} @over=${this.timeIsOver}></vilicus-devices>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
     }
   }
   /** What a member did is locked with their data, and leaves the page with it. */

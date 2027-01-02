@@ -720,6 +720,29 @@ export const fr = {
   "members.active": "Compte actif",
   "members.waiting": "Personne ajoutée, pas encore admise dans le foyer",
   "members.suspended": "Compte suspendu\u202f: personne ne peut s’y connecter",
+  "devices.title": "Tes navigateurs et appareils",
+  "devices.explanation": "Tu peux utiliser Vilicus sur chacun d’eux. Retire celui que tu ne connais pas, que tu n’as plus ou que tu donnes.",
+  "devices.this": "Le navigateur que tu utilises",
+  "devices.paired": "Associé le {when:instant}.",
+  "devices.signed_in_at": "Dernière connexion le {when:instant}.",
+  "devices.unused": "Personne ne s’y est connecté depuis qu’il est associé.",
+  "devices.signed_in": "Quelqu’un y est connecté en ce moment.",
+  "devices.remove": "Retirer",
+  "devices.confirm": "Retirer celui-ci\u202f?",
+  "devices.confirm.this":
+    "C’est le navigateur que tu utilises. Ta session s’y termine aussitôt, et il n’ouvre plus Vilicus. Chaque adulte du foyer en est averti.",
+  "devices.confirm.other":
+    "Toute session s’y termine aussitôt, et il n’ouvre plus Vilicus. Chaque adulte du foyer en est averti.",
+  "devices.confirm.again":
+    "Pour y utiliser Vilicus de nouveau, il faut l’associer sur le serveur, avec la commande «\u202fsudo vilicus device pair\u202f» et ta phrase secrète.",
+  "devices.confirm.last":
+    "C’est le seul que tu as. Ensuite, tu ne peux plus te connecter nulle part, jusqu’à ce que tu associes un navigateur sur le serveur, avec la commande «\u202fsudo vilicus device pair\u202f» et ta phrase secrète.",
+  "devices.confirm.stays": "Tes clés d’accès ne sont pas retirées avec lui. Ce qui est déverrouillé le reste jusqu’à la fin de sa durée, ou jusqu’à ce que tu le verrouilles. Ce qu’un assistant est en train de faire pour toi s’arrête.",
+  "devices.confirm.remove": "Le retirer",
+  "devices.confirm.keep": "Le garder",
+  "devices.removed": "Il est retiré.",
+  "devices.gone": "Il était déjà retiré.",
+  "devices.in_doubt": "Vilicus n’a pas répondu. Ce qui n’est plus dans la liste est retiré.",
   "private.title": "Serveurs du réseau de la maison",
   "private.explanation":
     "Vilicus ne joint rien sur ton propre réseau, sauf les serveurs que tu nommes ici. Il en faut un si tes notifications passent par un serveur à la maison.",
@@ -1205,6 +1228,7 @@ export const fr = {
   "alert.cause.delay_disagreement": "L’horloge du serveur et le temps que Vilicus a compté ne concordent pas.",
   "alert.change.passkey_added": "Une clé d’accès a été ajoutée.",
   "alert.change.passkey_removed": "Une clé d’accès a été retirée.",
+  "alert.change.device_removed": "Un navigateur a été retiré, et n’ouvre plus Vilicus.",
   "alert.change.passphrase": "Les mots qui ouvrent les données ont été changés.",
   "alert.change.passphrase_and_keys":
     "Les mots qui ouvrent les données, les clés et le papier de secours ont été changés, car quelqu’un d’autre les connaissait peut-être.",
@@ -1303,7 +1327,7 @@ export const fr = {
     "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
   "alert.adults.account_changed": "Un compte a été changé",
   "alert.adults.account_changed.do":
-    "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place\u202f: regarde «\u202fTon compte\u202f» et retire la clé d’accès qui n’est pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
+    "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place\u202f: regarde «\u202fTon compte\u202f» et retire la clé d’accès et le navigateur qui ne sont pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
   "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
   "alert.adults.kill_switch_triggered.do":
     "Ce que chacun avait déverrouillé a été verrouillé en même temps\u202f: déverrouille-le comme d’habitude. Ils restent arrêtés jusqu’à ce qu’un adulte les laisse agir à nouveau, depuis l’avis sur chaque page. Demande d’abord pourquoi ils ont été arrêtés.",

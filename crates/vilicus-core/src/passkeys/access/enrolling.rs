@@ -889,6 +889,7 @@ impl Access {
                 member: one.member,
                 public_key: *bound.device().key.as_bytes(),
                 registered_at: at.wall,
+                signed_in_at: None,
             },
         );
         let mut state = self.state();

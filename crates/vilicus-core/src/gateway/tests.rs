@@ -528,6 +528,8 @@ fn session_requests() -> Vec<SessionRequest> {
         SessionRequest::Resume(sample::kill_switch_to_lift()),
         SessionRequest::PrivateDestinations,
         SessionRequest::Members,
+        SessionRequest::Devices,
+        SessionRequest::RemoveDevice(sample::device_to_remove()),
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),
             port,

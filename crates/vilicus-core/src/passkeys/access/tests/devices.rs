@@ -3,6 +3,8 @@
 use vilicus_types::DEVICE_NONCE_LIFETIME;
 
 use super::*;
+use crate::audit::Unrecorded;
+use crate::sockets::tests::until;
 
 /// AC8: a key is registered by whoever shows, in this pairing, that they hold its private half.
 #[test]
@@ -287,7 +289,7 @@ fn a_device_that_is_removed_is_out() {
     let access = core.access.clone();
     let mut login = Box::pin(async move { access.login(&under_way).await });
     let access = core.access.clone();
-    let mut removal = Box::pin(async move { access.remove_device(own.id).await });
+    let mut removal = Box::pin(async move { access.remove_device(ella(), own.id).await });
     {
         let _runtime = core.runtime.enter();
         assert!(is_waiting(login.as_mut()));
@@ -302,7 +304,10 @@ fn a_device_that_is_removed_is_out() {
     assert!(core.session(&of_second).is_ok());
     assert_eq!(core.access.state().requests.len(), 0);
     let removed = core.device_of(&soft);
-    assert_eq!(core.wait(core.access.remove_device(removed.id)), Ok(false));
+    assert_eq!(
+        core.wait(core.access.remove_device(ella(), removed.id)),
+        Ok(false)
+    );
     let refused = |core: &Core| {
         let login = Login {
             device: core.proof_of(&removed),
@@ -324,6 +329,64 @@ fn a_device_that_is_removed_is_out() {
         ..core.login_of(&soft)
     };
     assert!(core.wait(core.access.login(&login)).is_ok());
+}
+
+/// Story 9.8, AC3: a device is removed while the audit writer is away and its spool is full for all else. The entry takes a
+/// place of the reserve. Once the reserve is gone too it waits in `core.db` alone. Either way it reaches the log once, when
+/// the writer is back.
+#[test]
+fn a_device_is_removed_while_the_audit_log_takes_nothing() {
+    let mut core = Core::new("device-removed-away");
+    let soft = core.register(ella(), 1);
+    core.again(SPOOLING);
+    let own = core.login(&soft);
+    let device = core.device_of(&soft).id;
+    let others: Vec<_> = (0..SMALL.reserve)
+        .map(|_| core.pair(ella()).expect("paired").id)
+        .collect();
+    core.writer.set(Mode::Leaves);
+    core.writer.hang_up();
+    let trail = &core.access.0.trail;
+    let ordinary = || {
+        let entry = trail.made(Event::Authentication {
+            member: Some(noe()),
+            how: Authentication::PasskeyAdded,
+            outcome: AuditOutcome::Done,
+        });
+        core.wait(trail.append(&entry.expect("made"), Standing::Ordinary))
+    };
+    while ordinary() != Err(Unrecorded::SpoolFull) {}
+
+    let removes = |device| core.wait(core.access.remove_device(ella(), device));
+    let owed = || {
+        let core_db = core.core_db.get().expect("open");
+        let owed = core.wait(core_db.passkeys(|tables| tables.audit_entries()));
+        let action = b"member.remove_device";
+        let is_removal = |bytes: &[u8]| bytes.windows(action.len()).any(|text| text == action);
+        let owed = owed.expect("read");
+        owed.iter().filter(|(_, bytes)| is_removal(bytes)).count()
+    };
+    assert_eq!(removes(device), Ok(true));
+    assert!(core.session(&own).is_err());
+    assert_eq!(owed(), 0, "the reserve has it");
+    for other in &others {
+        assert_eq!(removes(*other), Ok(true));
+    }
+    assert_eq!(owed(), 1, "the last one found no place");
+
+    let recorded = || {
+        let entries = core.writer.entries();
+        let removals = entries
+            .iter()
+            .filter(|entry| entry.action.as_str() == "member.remove_device");
+        removals.map(|entry| entry.member).collect::<Vec<_>>()
+    };
+    assert_eq!(recorded(), []);
+    core.writer.set(Mode::Records);
+    // The Core runs this from its start.
+    core.runtime.spawn(trail.clone().send_core_entries());
+    until(|| recorded().len() > others.len() && owed() == 0);
+    assert_eq!(recorded(), vec![Some(ella()); others.len() + 1]);
 }
 
 /// Whoever is thrown out while they pair a device leaves none behind, and none is paired without its entry.

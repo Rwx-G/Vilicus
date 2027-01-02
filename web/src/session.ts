@@ -154,7 +154,7 @@ export const triesUsed: InstanceView = { ...unproven, explanation: "error.unlock
 export function unsignedView({ why }: Unsigned): InstanceView {
   switch (why) {
     case "not_paired":
-      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen" };
+      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen", language: "of_browser" };
     case "no_storage":
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
@@ -207,7 +207,7 @@ export function signInView(outcome: Outcome<SessionState> | NoAssertion | OtherA
         case "device.not_paired":
           return unsignedView({ kind: "unsigned", why: "not_paired" });
         case "device.refused":
-          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen" };
+          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen", language: "of_browser" };
         default:
           return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
       }

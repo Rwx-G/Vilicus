@@ -384,7 +384,8 @@ const SCHEMA: &str = "
         member BLOB NOT NULL CHECK (length(member) = 16),
         public_key BLOB NOT NULL CHECK (length(public_key) = 65),
         registered_at INTEGER NOT NULL,
-        unchecked INTEGER NOT NULL DEFAULT 0 CHECK (unchecked IN (0, 1))
+        unchecked INTEGER NOT NULL DEFAULT 0 CHECK (unchecked IN (0, 1)),
+        signed_in_at INTEGER
     ) STRICT;
     CREATE TABLE push_destinations (
         seq INTEGER PRIMARY KEY,
@@ -808,6 +809,8 @@ pub struct DeviceRow {
     pub public_key: [u8; 65],
     /// When it was paired, on the wall clock.
     pub registered_at: UtcMillis,
+    /// When a session was last opened on it, on the wall clock; `None` while none was.
+    pub signed_in_at: Option<UtcMillis>,
 }
 
 /// A member of the household (Story 9.1).
@@ -1598,6 +1601,10 @@ fn device_of(row: &Row<'_>) -> Result<DeviceRow> {
             .try_into()
             .map_err(|_| column("public_key"))?,
         registered_at: instant(row.get(3)?, column("registered_at"))?,
+        signed_in_at: row
+            .get::<_, Option<i64>>(4)?
+            .map(|at| instant(at, column("signed_in_at")))
+            .transpose()?,
     })
 }
 
@@ -1643,6 +1650,7 @@ fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
             .try_into()
             .map_err(|_| column("device_key"))?,
         registered_at: at,
+        signed_in_at: None,
     };
     let destination = PushDestinationRow {
         recipient: AlertRecipient::Member(id),
@@ -2516,7 +2524,7 @@ impl CoreTables<'_> {
     /// Every device, in the order they were paired.
     pub fn devices(&self) -> Result<Vec<DeviceRow>> {
         self.rows(
-            "SELECT id, member, public_key, registered_at FROM devices ORDER BY seq",
+            "SELECT id, member, public_key, registered_at, signed_in_at FROM devices ORDER BY seq",
             [],
             device_of,
         )
@@ -2529,15 +2537,28 @@ impl CoreTables<'_> {
             return Ok(false);
         }
         self.change_one(
-            "INSERT INTO devices (id, member, public_key, registered_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO devices (id, member, public_key, registered_at, signed_in_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 device.id.to_bytes(),
                 device.member.to_bytes(),
                 device.public_key,
                 device.registered_at.as_millis(),
+                device.signed_in_at.map(UtcMillis::as_millis),
             ],
         )?;
         Ok(true)
+    }
+
+    /// Stores that a session is opened on the device `id` at `at`. One that was removed meanwhile is passed over: its
+    /// removal ends the login.
+    pub fn device_signed_in(&self, id: Id, at: UtcMillis) -> Result<()> {
+        if !self.devices()?.iter().any(|row| row.id == id) {
+            return Ok(());
+        }
+        self.change_one(
+            "UPDATE devices SET signed_in_at = ?2 WHERE id = ?1",
+            rusqlite::params![id.to_bytes(), at.as_millis()],
+        )
     }
 
     /// Removes the device `id`; false when there is none.
@@ -2553,7 +2574,7 @@ impl CoreTables<'_> {
     /// is one (Story 9.7).
     pub fn unchecked_devices(&self) -> Result<Vec<DeviceRow>> {
         self.rows(
-            "SELECT id, member, public_key, registered_at FROM devices WHERE unchecked = 1 ORDER BY seq",
+            "SELECT id, member, public_key, registered_at, signed_in_at FROM devices WHERE unchecked = 1 ORDER BY seq",
             [],
             device_of,
         )

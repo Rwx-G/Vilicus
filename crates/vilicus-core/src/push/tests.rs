@@ -151,6 +151,7 @@ fn a_member_sees_their_alerts_and_their_ways_in() {
         member,
         public_key: [number; 65],
         registered_at: noon(),
+        signed_in_at: None,
     };
     within(&mut store, |tables| {
         tables.insert_passkey(&passkey(ella()))?;

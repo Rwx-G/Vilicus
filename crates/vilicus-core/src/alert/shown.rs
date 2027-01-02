@@ -116,6 +116,7 @@ const fn shown_change(change: AccountChange) -> ShownAccountChange {
     match change {
         AccountChange::PasskeyAdded => ShownAccountChange::PasskeyAdded,
         AccountChange::PasskeyRemoved => ShownAccountChange::PasskeyRemoved,
+        AccountChange::DeviceRemoved => ShownAccountChange::DeviceRemoved,
         AccountChange::Passphrase => ShownAccountChange::Passphrase,
         AccountChange::PassphraseAndKeys => ShownAccountChange::PassphraseAndKeys,
         AccountChange::Destination => ShownAccountChange::Destination,

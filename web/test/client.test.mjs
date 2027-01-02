@@ -13,6 +13,8 @@ import {
   isLoginChallenge,
   isLogoutScope,
   isMemberList,
+  isDeviceList,
+  isRemovedDevice,
   isNamedDestinations,
   isPassphraseNext,
   isPendingAdditions,
@@ -35,7 +37,7 @@ import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { checkErrorKey } from "../src/check.ts";
 import { hostErrorKey, isRecoveryCode, isToken, isTooLong, keptShut, recoveryErrorKey } from "../src/recovery.ts";
-import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
+import { proofView, sessionView, signedOut, signInView, unproven, unsignedView } from "../src/session.ts";
 import {
   administratorErrorKey,
   codeErrorKey,
@@ -107,6 +109,8 @@ test("the answers of a login are taken for ones only when they are of their type
     [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
     [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
     [isMemberList, { members: [{ name: "a", is_unlocked: true, is_suspended: false, is_waiting: false }] }],
+    [isDeviceList, { devices: [{ id: "a", paired_at: "a", is_signed_in: true, is_this: true }] }],
+    [isRemovedDevice, { was_this: false }],
     [isStepUpResult, { kind: "done" }],
   ];
   for (const [isAnswer, answer] of cases) {
@@ -158,6 +162,15 @@ test("a member list is taken for one only when each member is whole", () => {
   for (const field of Object.keys(whole)) {
     assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
   }
+});
+
+test("a device list is taken for one only when each device is whole, and one may never have been used", () => {
+  const whole = { id: "a", paired_at: "a", signed_in_at: "a", is_signed_in: true, is_this: false };
+  for (const field of Object.keys(whole)) {
+    const isTaken = isDeviceList({ devices: [whole, { ...whole, [field]: undefined }] });
+    assert.equal(isTaken, field === "signed_in_at", field);
+  }
+  assert.ok(!isDeviceList({ devices: [{ ...whole, signed_in_at: null }] }));
 });
 
 test("the additions are taken for ones only when each is whole, in a state that is known", () => {
@@ -396,6 +409,12 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
   assert.equal(viewOfIt({ account: account({ language: "de" }) }).language, "of_browser");
   assert.equal(viewOfIt({ account: { kind: "administrator" } }).language, "of_browser");
   assert.equal(signedOut.language, "of_browser");
+  // Nor does a browser that was removed go on in the language of its member.
+  assert.equal(unsignedView({ kind: "unsigned", why: "not_paired" }).language, "of_browser");
+  for (const code of ["device.not_paired", "device.refused"]) {
+    const error = { code, message_key: `error.${code}`, retry_class: "not_retryable" };
+    assert.equal(signInView({ kind: "refused", error }).language, "of_browser");
+  }
   for (const other of [
     { account: undefined },
     { account: { kind: "newer" } },

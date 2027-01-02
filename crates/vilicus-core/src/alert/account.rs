@@ -1,6 +1,6 @@
-//! What is told of a change of somebody's own way in, or of where they are alerted (FR-56; Story 9.9). Whoever has a
-//! session and a passkey of theirs can make one, and it is seen by the numbers: a passkey or a browser more than they
-//! know of is that of somebody else.
+//! What is told of a change of somebody's own way in, or of where they are alerted (FR-56; Stories 9.8 and 9.9). Whoever has a
+//! session and a passkey of theirs can make one, and the session alone is enough to remove a browser. It is seen by the
+//! numbers: a passkey or a browser more than they know of is that of somebody else.
 
 use core::fmt;
 
@@ -16,6 +16,8 @@ pub enum AccountChange {
     PasskeyAdded,
     /// They have one less.
     PasskeyRemoved,
+    /// They are paired with one browser less.
+    DeviceRemoved,
     /// Another passphrase opens their data.
     Passphrase,
     /// So does another, and their key and their recovery secret are others too.
@@ -27,9 +29,10 @@ pub enum AccountChange {
 impl AccountChange {
     /// Every one.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::PasskeyAdded,
         Self::PasskeyRemoved,
+        Self::DeviceRemoved,
         Self::Passphrase,
         Self::PassphraseAndKeys,
         Self::Destination,
@@ -41,6 +44,7 @@ impl fmt::Display for AccountChange {
         formatter.write_str(match self {
             Self::PasskeyAdded => "added a passkey",
             Self::PasskeyRemoved => "removed a passkey",
+            Self::DeviceRemoved => "removed a paired device",
             Self::Passphrase => "changed their passphrase",
             Self::PassphraseAndKeys => {
                 "changed their passphrase, their key and their recovery secret, since somebody may know them"

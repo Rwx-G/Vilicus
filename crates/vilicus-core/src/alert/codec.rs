@@ -99,6 +99,7 @@ named! {
     AccountChange {
         PasskeyAdded => "passkey_added",
         PasskeyRemoved => "passkey_removed",
+        DeviceRemoved => "device_removed",
         Passphrase => "passphrase",
         PassphraseAndKeys => "passphrase_and_keys",
         Destination => "destination",

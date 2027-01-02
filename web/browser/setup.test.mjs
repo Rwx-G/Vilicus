@@ -593,6 +593,21 @@ test(`Story 9.2: the first member makes their passkey with a token of the server
   assert.deepEqual(faults, []);
 });
 
+/**
+ * Has `give` bring a token to the Gateway from the page `where` until it is looked at. The tokens of the tests before count
+ * too: an address has so many tries at once, and one more in each while. The page says to wait, and that the token stays good.
+ */
+async function giveOnceItMay(where, give) {
+  const answer = where.waitForResponse((response) => new URL(response.url()).pathname === routes.openHostEnrollment.path);
+  await give();
+  if ((await (await answer).json()).code !== "setup.too_many_tries") {
+    return;
+  }
+  await where.getByRole("status").getByText(text("recovery.too_many_tries"), { exact: true }).waitFor();
+  await new Promise((resolve) => setTimeout(resolve, 30_000));
+  await giveOnceItMay(where, give);
+}
+
 /** Story 9.2, in the page `where` of a browser that has nothing of the instance. */
 async function enrollFromHost(where, own) {
   await own.plug();
@@ -615,6 +630,7 @@ async function enrollFromHost(where, own) {
     await field.fill(typed);
     await pressed("recovery.token.give").click();
   };
+  const gives = (typed) => giveOnceItMay(where, () => give(typed));
   const named = text("enroll_host.passkey", { name: "Ella" });
   const isOpen = () => where.getByRole("heading", { level: 2, name: named, exact: true }).waitFor();
   // The recovery code does not leave this page either.
@@ -622,7 +638,7 @@ async function enrollFromHost(where, own) {
   await told("recovery.token.is_code");
   assert.equal(await field.inputValue(), "");
   assert.ok(!sent.some((body) => body.includes(recoveryCode.slice(2, 12))), "it left the page");
-  await give("000G-40R4-0M30-E209-185G-R38E-1XHC");
+  await gives("000G-40R4-0M30-E209-185G-R38E-1XHC");
   await told("enroll_host.token.refused");
   await shootThere("token");
 
@@ -635,14 +651,16 @@ async function enrollFromHost(where, own) {
   // A page that is loaded again asks for the token, and this browser may type the same one.
   await where.reload();
   await where.getByText(text("recovery.token.hint"), { exact: true }).waitFor();
-  await give(first);
+  await gives(first);
   await isOpen();
   const elsewhere = await launched.newContext({ locale: language });
   try {
     const stranger = await elsewhere.newPage();
     await stranger.goto(`${ORIGIN}/enroll`);
-    await stranger.getByRole("textbox").fill(first);
-    await stranger.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+    await giveOnceItMay(stranger, async () => {
+      await stranger.getByRole("textbox").fill(first);
+      await stranger.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+    });
     await stranger.getByRole("status").getByText(text("enroll_host.token.used"), { exact: true }).waitFor();
   } finally {
     await elsewhere.close();
@@ -665,18 +683,20 @@ async function enrollFromHost(where, own) {
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
   await where.locator("input:focus").waitFor();
-  await give(first);
+  await gives(first);
   await told("enroll_host.token.used");
   await shootThere("ended");
 
   // Root names somebody else, and another tab brings that token. The page that shows Ella makes no passkey for them.
-  await give(next);
+  await gives(next);
   await isOpen();
   const ofBob = await token("Bob");
   const beside = await where.context().newPage();
   await beside.goto(`${ORIGIN}/enroll`);
-  await beside.getByRole("textbox").fill(ofBob);
-  await beside.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+  await giveOnceItMay(beside, async () => {
+    await beside.getByRole("textbox").fill(ofBob);
+    await beside.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+  });
   const bob = { level: 2, name: text("enroll_host.passkey", { name: "Bob" }), exact: true };
   await beside.getByRole("heading", bob).waitFor();
   await beside.close();
@@ -689,7 +709,7 @@ async function enrollFromHost(where, own) {
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
 
-  await give(last);
+  await gives(last);
   await isOpen();
   // The authenticator of Chrome has room for three.
   await own.plug();
@@ -729,6 +749,7 @@ test(`Story 9.7: a member pairs a further browser from the server, in ${browser?
     const where = await other.newPage();
     const goOn = await held.shareWith(where);
     await pairFurtherBrowser(where);
+    await removeDevices(where);
     await goOn();
   } finally {
     await other.close();
@@ -774,19 +795,7 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
     const where = await other.newPage();
     const own = await authenticators(browser.engine, where);
     await own.plug();
-    // The tokens of the tests before count too: the Gateway gives an address so many tries at once, and one more in each
-    // while. The page says to wait, and that the token stays good.
-    const gives = async (typed) => {
-      const answer = where.waitForResponse((response) => new URL(response.url()).pathname === routes.openHostEnrollment.path);
-      await give(where, typed);
-      if ((await (await answer).json()).code !== "setup.too_many_tries") {
-        return;
-      }
-      await where.getByRole("status").getByText(text("recovery.too_many_tries"), { exact: true }).waitFor();
-      await new Promise((resolve) => setTimeout(resolve, 30_000));
-      await gives(typed);
-    };
-    await addAdult(where, gives, given);
+    await addAdult(where, (typed) => giveOnceItMay(where, () => give(where, typed)), given);
     await own.unplug();
   } finally {
     await other.close();
@@ -939,6 +948,268 @@ async function pairFurtherBrowser(where) {
   const log = String(await host({ audited: {} }));
   assert.ok(log.includes("member.open_pairing Done") && log.includes("device.confirm_pairing Done"), log);
   assert.ok(!log.includes(first), log);
+}
+
+/**
+ * Story 9.8: {@link pairFurtherBrowser} left the member signed in in the browser of `where`, as they are in the first one. It
+ * ends with that first one alone, as it began.
+ */
+async function removeDevices(where) {
+  const spoken = language === "fr" ? "en" : "fr";
+  const said = (key, at = page) => at.getByText(textIn(spoken, key), { exact: true });
+  const pressed = (key, at = page) => at.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const shown = (key, at = page) => at.getByRole("heading", { level: 1, name: textIn(spoken, key), exact: true });
+  const rows = (at = page) => at.getByRole("listitem");
+  const own = (at = page) => rows(at).filter({ hasText: textIn(spoken, "devices.this") });
+  const other = (at = page) => rows(at).filter({ hasNotText: textIn(spoken, "devices.this") });
+  const shootThere = (name, at = page) =>
+    at.screenshot({ path: `/tmp/shots/devices-${browser.name}-${language}-${name}.png`, fullPage: true });
+  const open = async (at) => {
+    await at.goto(`${ORIGIN}/profile`);
+    await at.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true }).click();
+    await shown("devices.title", at).waitFor();
+    await own(at).waitFor();
+  };
+
+  // AC1: both are there, and which one this is. The way there comes with the account that stands above it: a link that
+  // moves as it is pressed is not followed.
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate((profile) => {
+    const real = globalThis.fetch;
+    const mayAnswer = new Promise((goOn) => {
+      globalThis.answerProfile = goOn;
+    });
+    globalThis.fetch = async (path, options) => {
+      const answer = await real(path, options);
+      if (path.split("?")[0] === profile) {
+        const json = answer.json.bind(answer);
+        answer.json = async () => {
+          globalThis.isHeld = true;
+          await mayAnswer;
+          return json();
+        };
+      }
+      return answer;
+    };
+  }, routes.profile.path);
+  await page.getByRole("link", { name: textIn(spoken, "profile.title"), exact: true }).click();
+  await shown("profile.title").waitFor();
+  await page.waitForFunction(() => globalThis.isHeld === true);
+  const toDevices = page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true });
+  assert.equal(await toDevices.count(), 0);
+  await page.evaluate(() => globalThis.answerProfile());
+  await toDevices.click();
+  await shown("devices.title").waitFor();
+  await own().waitFor();
+  // The other browser is in front, and Firefox has `:focus` for the one in front alone.
+  const isActive = await shown("devices.title").evaluate((one) => one === one.getRootNode().activeElement);
+  assert.ok(isActive, "a reader starts at the title");
+  assert.deepEqual([await rows().count(), await own().count()], [2, 1]);
+  await said("devices.signed_in", other()).waitFor();
+  await shootThere("list");
+  // Nothing is done before the member said it twice.
+  await pressed("devices.remove", other()).click();
+  await said("devices.confirm.other").waitFor();
+  await said("devices.confirm.again").waitFor();
+  await shootThere("other");
+  await pressed("devices.confirm.keep").click();
+  assert.equal(await rows().count(), 2);
+
+  // AC2: the other browser is signed out without being looked at, also when the answer is lost, and signs in no more.
+  await where.goto(`${ORIGIN}/`);
+  await shown("member.locked", where).waitFor();
+  await pressed("devices.remove", other()).click();
+  await lose(routes.removeDevice.path);
+  await pressed("devices.confirm.remove").click();
+  await said("devices.in_doubt").waitFor();
+  await other().waitFor({ state: "detached" });
+  await title("session.signed_out", where).waitFor(BY_ITSELF);
+  await where.getByRole("button", { name: text("action.sign_in"), exact: true }).click();
+  await title("device.not_paired", where).waitFor();
+
+  // It is paired anew, and the list of the first one is read again.
+  let code;
+  do {
+    code = await host({ pair_begin: { name: "Ella", passphrase: ella.passphrase } });
+  } while (code.refused === "admin.passphrase_too_soon" && (await new Promise((resolve) => setTimeout(resolve, 300))) === undefined);
+  await where.goto(`${ORIGIN}/pair`);
+  const number = where.locator(".number");
+  const noneLeft = where.getByText(text("pair.too_many_tries"), { exact: true });
+  while (!(await number.isVisible())) {
+    await where.getByRole("textbox", { name: text("pair.code"), exact: true }).fill(code);
+    await where.getByRole("button", { name: text("pair.give"), exact: true }).click();
+    await number.or(noneLeft).waitFor();
+    if (await noneLeft.isVisible()) {
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
+  }
+  assert.equal((await host({ pair_number: { number: await number.textContent() } })).devices, 2);
+  const signIn = where.getByRole("button", { name: text("action.sign_in"), exact: true });
+  await signIn.waitFor();
+  assert.equal(await host({ pair_sign_out: {} }), "done");
+  await signIn.click();
+  await shown("member.locked", where).waitFor();
+  assert.equal(await host({ pair_signed_in: {} }), true);
+
+  // AC4: removed in itself, it is a browser that Vilicus does not know, and keeps nothing of the member.
+  await open(where);
+  await pressed("devices.remove", own(where)).click();
+  await said("devices.confirm.this", where).waitFor();
+  await shootThere("this", where);
+  await where.waitForFunction(() => !document.querySelector("vilicus-shell").isAsking);
+  // The page looks at its session by itself as the browser is removed: it is asked before the key is forgotten, and its
+  // answer is read after that.
+  await where.evaluate(
+    ([removal, instance, session]) => {
+      let isOfInstance = false;
+      const real = globalThis.fetch;
+      globalThis.fetch = async (path, options) => {
+        const answer = await real(path, options);
+        if (path === instance) {
+          const json = answer.json.bind(answer);
+          answer.json = async () => {
+            const told = await json();
+            // By then the shell has asked for the turn of the next request.
+            setTimeout(() => {
+              isOfInstance = true;
+            });
+            return told;
+          };
+        } else if (path === removal) {
+          isOfInstance = false;
+          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+          while (!isOfInstance) {
+            await new Promise((next) => setTimeout(next));
+          }
+        } else if (path === session && globalThis.answerLate === undefined) {
+          const json = answer.json.bind(answer);
+          answer.json = async () => {
+            await new Promise((goOn) => {
+              globalThis.answerLate = goOn;
+            });
+            return json();
+          };
+        }
+        return answer;
+      };
+    },
+    [routes.removeDevice.path, routes.instance.path, routes.session.path],
+  );
+  await pressed("devices.confirm.remove", where).click();
+  await where.waitForFunction(() => globalThis.answerLate !== undefined && location.pathname === "/");
+  await where.evaluate(() => globalThis.answerLate());
+  // Nobody is signed in there any more, so the page speaks the language of the browser again.
+  await title("device.not_paired", where).waitFor();
+  assert.equal(new URL(where.url()).pathname, "/");
+  await where.evaluate(withAnotherTab);
+  const kept = await where.evaluate(() => globalThis.inKept((store, done) => done(store.getAllKeys())));
+  assert.ok(!kept.includes("device_member") && !kept.includes("session"), String(kept));
+  assert.equal((await where.context().cookies()).length, 0);
+
+  // A notice comes while the list is read for the first time, and nothing that is read for a notice has an answer: the
+  // first one is shown all the same.
+  await page.goto(`${ORIGIN}/profile`);
+  await page.evaluate((list) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (path, options) => {
+      if (path.startsWith(`${list}?`)) {
+        globalThis.isLost = true;
+        throw new TypeError("lost");
+      }
+      const answer = await real(path, options);
+      if (path === list) {
+        const json = answer.json.bind(answer);
+        answer.json = async () => {
+          await new Promise((goOn) => {
+            globalThis.answerList = goOn;
+          });
+          return json();
+        };
+      }
+      return answer;
+    };
+  }, routes.devices.path);
+  await page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true }).click();
+  await page.waitForFunction(() => globalThis.answerList !== undefined);
+  await page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }
+  });
+  await page.waitForFunction(() => globalThis.isLost === true);
+  await page.evaluate(() => globalThis.answerList());
+  await own().waitFor();
+  // The other way round: the first one is lost while another is under way, whose answer leaves nothing of the error.
+  await page.goto(`${ORIGIN}/profile`);
+  await page.evaluate((list) => {
+    const real = globalThis.fetch;
+    const mayFail = new Promise((goOn) => {
+      globalThis.loseFirst = goOn;
+    });
+    const mayAnswer = new Promise((goOn) => {
+      globalThis.answerNext = goOn;
+    });
+    globalThis.fetch = async (path, options) => {
+      const answer = await real(path, options);
+      const json = answer.json.bind(answer);
+      if (path === list) {
+        answer.json = async () => {
+          globalThis.isFirstHeld = true;
+          await mayFail;
+          throw new TypeError("lost");
+        };
+      } else if (path.startsWith(`${list}?`)) {
+        answer.json = async () => {
+          globalThis.isNextHeld = true;
+          await mayAnswer;
+          return json();
+        };
+      }
+      return answer;
+    };
+  }, routes.devices.path);
+  await page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true }).click();
+  await page.waitForFunction(() => globalThis.isFirstHeld === true);
+  await page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }
+  });
+  await page.waitForFunction(() => globalThis.isNextHeld === true);
+  await page.evaluate(() => globalThis.loseFirst());
+  const saidOfIt = page.locator("vilicus-devices").getByRole("status");
+  await saidOfIt.getByText(/\S/).waitFor();
+  await page.evaluate(() => globalThis.answerNext());
+  await own().waitFor();
+  assert.equal((await saidOfIt.textContent()).trim(), "");
+  // The session ended, and the list is the first to hear of it.
+  const ended = { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" };
+  let isHeard = false;
+  const isOver = ({ pathname, search }) => {
+    isHeard ||= pathname === routes.devices.path;
+    return pathname === routes.devices.path || (isHeard && pathname === routes.session.path && search !== "");
+  };
+  await page.goto(`${ORIGIN}/profile`);
+  const link = page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true });
+  await link.waitFor();
+  await page.route(isOver, (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(ended) }));
+  await link.click();
+  await title("session.signed_out").waitFor();
+  await page.unroute(isOver);
+
+  // The last one has words of its own, and may be kept.
+  await open(page);
+  assert.equal(await rows().count(), 1);
+  await pressed("devices.remove", own()).click();
+  await said("devices.confirm.last").waitFor();
+  await shootThere("last");
+  await pressed("devices.confirm.keep").click();
+  await page.goto(`${ORIGIN}/`);
+  await shown("member.locked").waitFor();
+  const log = String(await host({ audited: {} }));
+  assert.equal(log.split("member.remove_device Done").length, 3, log);
 }
 
 /** Story 9.5, in the page `where` of a browser that has nothing of the instance. `token` is the one that root was given. */
@@ -1194,6 +1465,8 @@ async function changeAccount() {
     await shown("profile.title").waitFor();
   };
   const passkeys = page.locator("ul.passkeys > li");
+  /** What the page reads by itself has more behind the path. */
+  const isOfSession = (url) => url.pathname === routes.session.path;
 
   const [administrates] = await held.passkeys();
   await page.goto(`${ORIGIN}/`);
@@ -1221,13 +1494,13 @@ async function changeAccount() {
   const answer = await (await read).json();
   assert.equal(answer.account.value.has_household, true);
   answer.account.value.has_household = false;
-  await page.route(`**${routes.session.path}`, (route) => route.fulfill({ json: answer }));
+  await page.route(isOfSession, (route) => route.fulfill({ json: answer }));
   await goToProfile();
   await page.getByText(said("profile.passphrase.not_admitted"), { exact: true }).waitFor();
   await page.getByText(said("profile.passphrase.not_admitted.meanwhile"), { exact: true }).waitFor();
   assert.equal(await page.getByText(said("profile.passphrase.locked"), { exact: true }).count(), 0);
   await shoot("profile-not-admitted");
-  await page.unroute(`**${routes.session.path}`);
+  await page.unroute(isOfSession);
   await goToProfile();
   await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
 
@@ -1309,7 +1582,7 @@ async function changeAccount() {
   // Nor does a passkey that is due take it away before they give it: then it is asked for.
   const due = { code: "session.unproven", message_key: "error.session.unproven", retry_class: "not_retryable" };
   const isDue = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(due) });
-  await page.route(`**${routes.session.path}`, isDue);
+  await page.route(isOfSession, isDue);
   await page.route(`**${routes.changePassphrase.path}`, isDue);
   const told403 = page.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
@@ -1318,7 +1591,7 @@ async function changeAccount() {
   assert.equal(await page.getByLabel(said("passphrase.chosen"), { exact: true }).inputValue(), next);
   await pressed("enroll.passphrase.give").click();
   await shown("session.unproven").waitFor();
-  await page.unroute(`**${routes.session.path}`);
+  await page.unroute(isOfSession);
   await page.unroute(`**${routes.changePassphrase.path}`);
   await goToProfile();
   await fill(ella.passphrase, next, "passphrase.known.no");

@@ -13,15 +13,15 @@ use crate::changes::{HeldStream, MAX_STREAMS, OpenedStream, StreamNews};
 use crate::client::{
     AdditionToSettle, AlertList, AnotherPasskey, AuditView, CertificateFinding, CheckNumber,
     ChosenLanguage, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceToPair, InstanceState, KillSwitchScope,
-    KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
-    NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange,
-    PassphraseNext, PendingAdditions, PendingDevice, Profile, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SeenAlerts, SessionId, SessionProof, SessionState, SetupCode,
-    SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp,
-    StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, base64url,
-    from_base64url,
+    DestinationToRemove, DeviceList, DeviceNonce, DeviceToPair, DeviceToRemove, InstanceState,
+    KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAdditions, PendingDevice, Profile,
+    PushDestination, ReachedName, RecoveryStep, RemovedDevice, RetypedGroups, SeenAlerts,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    UnlockRequest, UnseenAlerts, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
 use crate::session::SessionSecret;
@@ -208,6 +208,10 @@ pub enum SessionRequest {
     PrivateDestinations,
     /// The members and how their accounts stand, for the instance admin.
     Members,
+    /// The devices of the member who asks.
+    Devices,
+    /// The removal of one of them, which is done at once.
+    RemoveDevice(DeviceToRemove),
     /// The naming of a private destination, which waits for its confirmation then.
     NameDestination(DestinationToName),
     /// The removal of one, which waits in the same way.
@@ -276,6 +280,7 @@ impl RequestBody for SessionRequest {
             | Self::Profile
             | Self::BeginPasskey
             | Self::Members
+            | Self::Devices
             | Self::Clock
             | Self::Alerts
             | Self::UnseenAlerts
@@ -287,6 +292,7 @@ impl RequestBody for SessionRequest {
             | Self::StepUp(_)
             | Self::NameDestination(_)
             | Self::RemoveDestination(_)
+            | Self::RemoveDevice(_)
             | Self::RefuseAddition(_)
             | Self::TakeOverAddition(_)
             | Self::SetAuditSink(_)
@@ -355,6 +361,8 @@ impl Wire for SessionRequest {
             Self::RefuseAddition(asked) => wire::tagged("refuse_addition", asked.to_cbor()),
             Self::TakeOverAddition(asked) => wire::tagged("take_over_addition", asked.to_cbor()),
             Self::Members => Cbor::from("members"),
+            Self::Devices => Cbor::from("devices"),
+            Self::RemoveDevice(asked) => wire::tagged("remove_device", asked.to_cbor()),
             Self::AuditSink => Cbor::from("audit_sink"),
             Self::SetAuditSink(asked) => wire::tagged("set_audit_sink", asked.to_cbor()),
             Self::RemoveAuditSink(asked) => wire::tagged("remove_audit_sink", asked.to_cbor()),
@@ -443,6 +451,10 @@ impl Wire for SessionRequest {
                 AdditionToSettle::from_cbor(read.payload(TYPE)?).map(Self::TakeOverAddition)
             }
             "members" => read.no_payload(TYPE).map(|()| Self::Members),
+            "devices" => read.no_payload(TYPE).map(|()| Self::Devices),
+            "remove_device" => {
+                DeviceToRemove::from_cbor(read.payload(TYPE)?).map(Self::RemoveDevice)
+            }
             "audit_sink" => read.no_payload(TYPE).map(|()| Self::AuditSink),
             "set_audit_sink" => SinkToSet::from_cbor(read.payload(TYPE)?).map(Self::SetAuditSink),
             "profile" => read.no_payload(TYPE).map(|()| Self::Profile),
@@ -955,6 +967,10 @@ pub enum GatewayReply {
     PendingAdditions(PendingAdditions),
     /// To [`SessionRequest::Members`].
     Members(MemberList),
+    /// To [`SessionRequest::Devices`].
+    Devices(DeviceList),
+    /// To [`SessionRequest::RemoveDevice`].
+    DeviceRemoved(RemovedDevice),
     /// To [`SessionRequest::AuditSink`].
     AuditSink(SinkStatus),
     /// To [`SessionRequest::AuditLog`].
@@ -1081,7 +1097,9 @@ impl GatewayReply {
             Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
             Self::RecoveryOpened(secret) => SessionChange::OpensSetup(secret),
             Self::HostEnrollmentOpened(opened) => SessionChange::OpensSetup(&opened.secret),
-            Self::LoggedOut(_) => SessionChange::Ends,
+            Self::LoggedOut(_) | Self::DeviceRemoved(RemovedDevice { was_this: true }) => {
+                SessionChange::Ends
+            }
             Self::AdministratorMade(_) => SessionChange::EndsSetup,
             // It is kept: a browser that lost this answer asks again with it, and it opens nothing else any more.
             Self::Recovered(_)
@@ -1119,6 +1137,8 @@ impl GatewayReply {
             | Self::PrivateDestinations(_)
             | Self::PendingAdditions(_)
             | Self::Members(_)
+            | Self::Devices(_)
+            | Self::DeviceRemoved(_)
             | Self::AuditSink(_)
             | Self::AuditLog(_)
             | Self::Clock(_)
@@ -1185,6 +1205,8 @@ impl Wire for GatewayReply {
                 wire::tagged("private_destinations", named.to_cbor())
             }
             Self::Members(list) => wire::tagged("members", list.to_cbor()),
+            Self::Devices(list) => wire::tagged("devices", list.to_cbor()),
+            Self::DeviceRemoved(removed) => wire::tagged("device_removed", removed.to_cbor()),
             Self::AuditSink(status) => wire::tagged("audit_sink", status.to_cbor()),
             Self::AuditLog(view) => wire::tagged("audit_log", view.to_cbor()),
             Self::Clock(status) => wire::tagged("clock", status.to_cbor()),
@@ -1252,6 +1274,8 @@ impl Wire for GatewayReply {
             }
             "pending_additions" => PendingAdditions::from_cbor(payload).map(Self::PendingAdditions),
             "members" => MemberList::from_cbor(payload).map(Self::Members),
+            "devices" => DeviceList::from_cbor(payload).map(Self::Devices),
+            "device_removed" => RemovedDevice::from_cbor(payload).map(Self::DeviceRemoved),
             "audit_sink" => SinkStatus::from_cbor(payload).map(Self::AuditSink),
             "audit_log" => AuditView::from_cbor(payload).map(Self::AuditLog),
             "clock" => ClockStatus::from_cbor(payload).map(Self::Clock),
@@ -1459,9 +1483,9 @@ mod tests {
     use crate::client::{
         AboutMember, Account, AccountNotice, AlertSubject, AlertToAdults, AuditedAction,
         AuditedFor, AuditedOutcome, AuditedServer, Changed, ChangedRecord, DelaysSuspended,
-        DestinationStep, EnrollmentStep, KillSwitchInForce, ListedMember, MemberAccount,
-        NamedDestination, PairedDevice, PushServer, ServerStep, SetupName, SetupStep, ShownAlert,
-        ShownMember, SinkInForce, SinkTaking, sample,
+        DestinationStep, EnrollmentStep, KillSwitchInForce, ListedDevice, ListedMember,
+        MemberAccount, NamedDestination, PairedDevice, PushServer, ServerStep, SetupName,
+        SetupStep, ShownAlert, ShownMember, SinkInForce, SinkTaking, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1614,6 +1638,8 @@ mod tests {
             SessionRequest::ExternalContent(sample::id()),
             SessionRequest::PrivateDestinations,
             SessionRequest::Members,
+            SessionRequest::Devices,
+            SessionRequest::RemoveDevice(sample::device_to_remove()),
             SessionRequest::NameDestination(sample::destination_to_name()),
             SessionRequest::RemoveDestination(sample::destination_to_remove()),
             SessionRequest::PendingAdditions,
@@ -1691,6 +1717,7 @@ mod tests {
                     | SessionRequest::Profile
                     | SessionRequest::BeginPasskey
                     | SessionRequest::Members
+                    | SessionRequest::Devices
                     | SessionRequest::Clock
                     | SessionRequest::Alerts
                     | SessionRequest::UnseenAlerts
@@ -1718,6 +1745,7 @@ mod tests {
                     | SessionRequest::StepUp(_)
                     | SessionRequest::NameDestination(_)
                     | SessionRequest::RemoveDestination(_)
+                    | SessionRequest::RemoveDevice(_)
                     | SessionRequest::RefuseAddition(_)
                     | SessionRequest::TakeOverAddition(_)
                     | SessionRequest::SetAuditSink(_)
@@ -2032,6 +2060,26 @@ mod tests {
                     is_waiting: true,
                 }],
             }),
+            GatewayReply::Devices(DeviceList {
+                devices: vec![
+                    ListedDevice {
+                        id: sample::id(),
+                        paired_at: UtcMillis::UNIX_EPOCH,
+                        signed_in_at: Some(UtcMillis::UNIX_EPOCH),
+                        is_signed_in: true,
+                        is_this: true,
+                    },
+                    ListedDevice {
+                        id: sample::id(),
+                        paired_at: UtcMillis::UNIX_EPOCH,
+                        signed_in_at: None,
+                        is_signed_in: false,
+                        is_this: false,
+                    },
+                ],
+            }),
+            GatewayReply::DeviceRemoved(RemovedDevice { was_this: true }),
+            GatewayReply::DeviceRemoved(RemovedDevice { was_this: false }),
             GatewayReply::AuditSink(SinkStatus { sink: None }),
             GatewayReply::KillSwitch(KillSwitchStatus { in_force: None }),
             GatewayReply::KillSwitch(KillSwitchStatus {
@@ -2159,7 +2207,10 @@ mod tests {
             let expected = match reply {
                 GatewayReply::LoggedIn(_) => SessionChange::Opens(&secret()),
                 GatewayReply::SetupOpened(_) => SessionChange::OpensSetup(&secret()),
-                GatewayReply::LoggedOut(_) => SessionChange::Ends,
+                GatewayReply::LoggedOut(_)
+                | GatewayReply::DeviceRemoved(RemovedDevice { was_this: true }) => {
+                    SessionChange::Ends
+                }
                 GatewayReply::RecoveryOpened(_) | GatewayReply::HostEnrollmentOpened(_) => {
                     SessionChange::OpensSetup(&secret())
                 }

@@ -26,6 +26,8 @@ import type {
   NewMember,
   NewPasskey,
   MemberList,
+  DeviceList,
+  RemovedDevice,
   NamedDestinations,
   AlertList,
   UnseenAlerts,
@@ -734,6 +736,21 @@ export function isMemberList(value: unknown): value is MemberList {
     typeof one["is_suspended"] === "boolean" &&
     typeof one["is_waiting"] === "boolean";
   return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
+}
+
+export function isDeviceList(value: unknown): value is DeviceList {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["id"] === "string" &&
+    typeof one["paired_at"] === "string" &&
+    ["undefined", "string"].includes(typeof one["signed_in_at"]) &&
+    typeof one["is_signed_in"] === "boolean" &&
+    typeof one["is_this"] === "boolean";
+  return hasFields(value) && Array.isArray(value["devices"]) && value["devices"].every(isOne);
+}
+
+export function isRemovedDevice(value: unknown): value is RemovedDevice {
+  return hasFields(value) && typeof value["was_this"] === "boolean";
 }
 
 export function isSinkStatus(value: unknown): value is SinkStatus {

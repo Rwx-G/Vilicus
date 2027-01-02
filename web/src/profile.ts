@@ -182,6 +182,7 @@ export class OwnAccount extends Component {
     member: { attribute: false },
     own: { attribute: false },
     whenTold: { attribute: false },
+    follow: { attribute: false },
     profile: { state: true },
     doing: { state: true },
     error: { state: true },
@@ -211,6 +212,8 @@ export class OwnAccount extends Component {
   declare own: Id | undefined;
   /** Is given what the Core says of the session after a change of the language. */
   declare whenTold: (answer: SessionState) => Promise<void>;
+  /** Follows a link within the client. */
+  declare follow: ((click: MouseEvent) => void) | undefined;
   /** `null` until it was told. */
   declare private profile: Profile | null;
   declare private doing: Doing | null;
@@ -230,6 +233,7 @@ export class OwnAccount extends Component {
     this.member = undefined;
     this.own = undefined;
     this.whenTold = async () => undefined;
+    this.follow = undefined;
     this.profile = null;
     this.doing = null;
     this.error = null;
@@ -481,6 +485,7 @@ export class OwnAccount extends Component {
       <p>${text("profile.add.how")}</p>
       <button type="button" ?disabled=${this.isTrying} @click=${this.add}>${text("profile.add")}</button>
       <p class="quiet">${text("profile.devices", { devices })}</p>
+      ${this.member === undefined ? nothing : html`<p><a href="/devices" @click=${this.follow}>${text("devices.title")}</a></p>`}
     `;
   }
 

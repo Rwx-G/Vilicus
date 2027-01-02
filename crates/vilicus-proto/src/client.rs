@@ -1131,6 +1131,46 @@ client_type! {
 }
 
 client_type! {
+    /// A browser or another device that is paired with the member who asks (D220).
+    ListedDevice {
+        /// Its id, to remove it by.
+        id: Id,
+        /// When it was paired.
+        paired_at: UtcMillis,
+        /// When somebody last signed in on it, unless nobody did since it was paired.
+        signed_in_at: Option<UtcMillis>,
+        /// Whether somebody is signed in on it now.
+        is_signed_in: bool,
+        /// Whether it is the one that asks.
+        is_this: bool,
+    }
+}
+
+client_type! {
+    /// Every device of the member who asks.
+    DeviceList {
+        /// They are in the order they were paired.
+        devices: Vec<ListedDevice>,
+    }
+}
+
+client_type! {
+    /// A device of the member who asks that is to be theirs no more.
+    DeviceToRemove {
+        /// Its id.
+        device: Id,
+    }
+}
+
+client_type! {
+    /// A device was removed, with its sessions.
+    RemovedDevice {
+        /// Whether it is the one that asked: nobody is signed in on it any more, and its key is good for nothing.
+        was_this: bool,
+    }
+}
+
+client_type! {
     /// A remote audit sink that is to be set, in the place of the one there is.
     SinkToSet {
         /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.

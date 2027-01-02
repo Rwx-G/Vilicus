@@ -19,8 +19,7 @@
 //! # A request of a session
 //!
 //! [`Access::admit`] alone lets one in, and gives an [`Admitted`], which all that a session does here takes: the
-//! cookie by itself does nothing (`requests`). How a device is paired and removed is in `devices`; as for a passkey,
-//! no route leads there.
+//! cookie by itself does nothing (`requests`). How a device is paired, listed and removed is in `devices`.
 //!
 //! # A registration
 //!
@@ -54,8 +53,9 @@ use tokio::sync::MappedMutexGuard;
 use vilicus_crypto::{CryptoError, LOGIN_NONCE_LEN, LoginChallengeKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{
-    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, MadePasskey,
-    PasskeyAssertion, SessionState, StepUp, StepUpPrompt,
+    ApiError, DeviceList, DeviceNonce, DeviceProof, DeviceToRemove, ListedDevice, LoggedIn, Login,
+    LoginChallenge, MadePasskey, PasskeyAssertion, RemovedDevice, SessionState, StepUp,
+    StepUpPrompt,
 };
 use vilicus_proto::gateway::NewSession;
 use vilicus_proto::session::SessionSecret;
@@ -80,13 +80,15 @@ use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
 use super::step_up::{NotDone, NotTaken, Requests, StepUpAction, Undone};
 use super::tickets::Tickets;
-use crate::alert::{AdultsAlert, Alert, Alerts, queue};
+use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert, queue};
 use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
 use crate::bootstrap::administrator::{FINISH_COMMAND, new_id};
 use crate::bootstrap::redemption::Redemption;
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
-use crate::core_db::{AlertMarks, CoreDb, CoreDbError, Opening, keep_entry, record_owed};
+use crate::core_db::{
+    AlertMarks, CoreDb, CoreDbError, Opening, keep_entry, record_owed, record_owed_as,
+};
 use crate::execution::{BlockingPool, DeriveError};
 use crate::household::{Closing, Household, Openings};
 use crate::log;
@@ -962,6 +964,7 @@ impl Access {
                 })?;
                 if verified.is_ok() {
                     tables.passkey_signed_in(&assertion.credential_id.0, at_wall)?;
+                    tables.device_signed_in(device.id, at_wall)?;
                 }
                 Ok(verified)
             })
@@ -1461,6 +1464,7 @@ impl Access {
                 member: begun.member,
                 public_key: *key.as_bytes(),
                 registered_at: at,
+                signed_in_at: None,
             },
             owed: owed.map_err(Failed::new)?,
         })

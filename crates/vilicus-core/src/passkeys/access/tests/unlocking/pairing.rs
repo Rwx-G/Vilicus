@@ -2,7 +2,9 @@
 //! page of that browser asks.
 
 use vilicus_proto::admin::{AdminReply, AdminRequest, MemberToSuspend, PairedCounts};
-use vilicus_proto::client::{DestinationNext, DeviceToPair, PairingState};
+use vilicus_proto::client::{
+    DestinationNext, DeviceToPair, DeviceToRemove, PairingState, RemovedDevice,
+};
 use vilicus_proto::pairing::{PairingCode, PairingNumber, SentCode, number_bytes};
 use vilicus_types::{ErrorCode, PAIRING_CODE_LIFETIME, PAIRING_NUMBER_WAIT, UtcMillis};
 
@@ -422,9 +424,14 @@ fn what_was_paired_waits_to_be_checked_or_is_taken_away() {
     assert_eq!(refused, Err(AdminRefused::DeviceUnchecked));
     home.is_signed_out();
     let taken = home.sign_in_on(&stranger);
+    let tokens = home.core().access.tokens();
+    let _acting = [member, other].map(|one| acting_for(tokens, one));
     let removed = home.root(AdminRequest::RemovePaired { member }, None);
     assert_eq!(removed, Ok(AdminReply::PairedRemoved));
     assert!(home.core().session(&taken).is_err());
+    // Whoever was there may have begun what acts for the member (D220).
+    assert_eq!(tokens.revoke_all_of(member), 0);
+    assert_eq!(tokens.revoke_all_of(other), 1);
     assert!(!home.devices().iter().any(|row| row.id == stranger.id));
     assert_eq!(home.state(stranger.id), PairingState::Over);
     assert_eq!(home.to_check(), None);
@@ -518,6 +525,30 @@ fn a_browser_that_nobody_checked_changes_nothing_that_stays() {
     assert!(home.opens(PASSPHRASE));
 }
 
+/// D220: nor does a browser that root has yet to see remove another one of the member, which would stay away after the no of
+/// root. The others remove it meanwhile.
+#[test]
+fn a_browser_that_nobody_checked_removes_no_other() {
+    let _alone = alone();
+    let home = Home::locked("pair-removes");
+    let (core, own) = (home.core(), home.ella.device.id);
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.is_signed_out();
+    let there = home.sign_in_on(&device);
+    let removes = |session: &SessionSecret, device| {
+        let by = core.admitted(session).expect("let in");
+        let asked = DeviceToRemove { device };
+        core.wait(core.access.remove_listed_device(&by, &asked))
+    };
+    assert_eq!(removes(&there, own), Err(ApiError::AccountBeingChecked));
+    assert!(home.devices().iter().any(|row| row.id == own));
+    assert!(core.session(&home.session).is_ok());
+    assert_eq!(home.is_seen(), Ok(true));
+    let removed = RemovedDevice { was_this: false };
+    assert_eq!(removes(&there, own), Ok(removed));
+}
+
 /// Story 11.10: whose browser it is reads in the audit log what root did for it, done or refused, and nobody else does. That
 /// it was taken away is not said to be their doing.
 #[test]
@@ -597,6 +628,33 @@ fn what_root_does_to_pair_is_read_by_whose_browser_it_is() {
             .iter()
             .any(|one| one.action.as_str() == "member.remove_device")
     );
+}
+
+/// Story 9.8: the member sees a browser that waits for its check in their list, and may remove it from another one. The
+/// command finds nothing to check then, and another browser can be paired.
+#[test]
+fn a_browser_that_waits_for_its_check_is_removed_by_its_member() {
+    let _alone = alone();
+    let home = Home::locked("pair-removed-meanwhile");
+    let (core, member) = (home.core(), home.ella.member);
+    let (device, number) = home.claimed();
+    home.types(number).expect("paired");
+    home.is_signed_out();
+    let by = core.admitted(&home.session).expect("let in");
+    let list = core.wait(core.access.list_devices(&by)).expect("told");
+    let waits = list.devices.iter().find(|one| one.id == device.id);
+    assert_eq!(waits.expect("listed").signed_in_at, None);
+    let asked = DeviceToRemove { device: device.id };
+    let removed = core.wait(core.access.remove_listed_device(&by, &asked));
+    assert_eq!(removed, Ok(RemovedDevice { was_this: false }));
+    let refused = home.signs_in_with(&core.begin_login(), &device);
+    assert_eq!(refused.map(drop), Err(ApiError::DeviceNotPaired));
+    let none = Err(AdminRefused::NothingToCheck);
+    assert_eq!(home.is_seen(), none);
+    let taken = home.root(AdminRequest::RemovePaired { member }, None);
+    assert_eq!(taken.map(drop), none.map(drop));
+    assert_eq!(home.to_check(), None);
+    home.code();
 }
 
 /// Section 17: a browser is taken away while the audit writer is, and its entry waits.

@@ -638,6 +638,7 @@ fn the_list_has_the_ways_in_of_its_account() {
         member: noe(),
         public_key: [4; 65],
         registered_at: noon(),
+        signed_in_at: None,
     };
     within(&mut store, |tables| tables.insert_device(&of_noe));
     let own = listed(&mut store, ella());

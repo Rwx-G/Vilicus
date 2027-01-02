@@ -272,6 +272,7 @@ const CAUSES = {
 const CHANGES = {
   passkey_added: "alert.change.passkey_added",
   passkey_removed: "alert.change.passkey_removed",
+  device_removed: "alert.change.device_removed",
   passphrase: "alert.change.passphrase",
   passphrase_and_keys: "alert.change.passphrase_and_keys",
   destination: "alert.change.destination",

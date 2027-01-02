@@ -18,6 +18,7 @@ import "./clock-notice.ts";
 import "./account-notice.ts";
 import { Component } from "./component.ts";
 import { controls } from "./controls.ts";
+import "./devices.ts";
 import { AGAIN_MS, asking, type InstanceView, notSetUp, SILENCE_MS, viewOf } from "./instance.ts";
 import { type Page, pageAt, type pages } from "./pages.ts";
 import { forgetMember, memberIsEnrolled, type OwnDevices, type Owner, ownDevices, ownSession } from "./device.ts";
@@ -546,11 +547,14 @@ class Shell extends Component {
     return this.showSetup(async () => administratorBack);
   };
 
-  /** The passkey of a new member is made, or this browser is paired: what comes next, the instance says. */
-  private readonly memberIsHere = (): void => {
+  /**
+   * The passkey of a new member is made, this browser is paired, or it is no more: what comes next, the instance says.
+   */
+  private readonly startAgain = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
-    this.tryAgain();
+    // What was asked before says what is no longer so, and a question that is under way would be the last one.
+    void this.runSigning(() => this.viewNow(false));
   };
 
   private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
@@ -593,7 +597,7 @@ class Shell extends Component {
 
   private async focusTitle(): Promise<void> {
     const pages =
-      "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions, vilicus-alerts, vilicus-profile";
+      "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions, vilicus-alerts, vilicus-profile, vilicus-devices";
     const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
@@ -604,6 +608,9 @@ class Shell extends Component {
    * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
+    if (this.page === "devices") {
+      return this.isAdmin ? "not_found" : this.isOfMember ? this.page : "home";
+    }
     if (this.page === "profile") {
       return this.isSignedIn ? "profile" : "home";
     }
@@ -681,6 +688,8 @@ class Shell extends Component {
         return "alerts.list.title";
       case "audit_log":
         return "audit.title";
+      case "devices":
+        return "devices.title";
       default:
         return ADMIN_PAGES[this.shown];
     }
@@ -776,7 +785,7 @@ class Shell extends Component {
     return html`
       <h1 tabindex="-1">${text("enroll_host.title")}</h1>
       <p>${text("enroll_host.explanation")}</p>
-      <vilicus-enroll-from-host @made=${this.memberIsHere}></vilicus-enroll-from-host>
+      <vilicus-enroll-from-host @made=${this.startAgain}></vilicus-enroll-from-host>
     `;
   }
 
@@ -785,7 +794,7 @@ class Shell extends Component {
     return html`
       <h1 tabindex="-1">${text("pair.title")}</h1>
       <p>${text("pair.explanation")}</p>
-      <vilicus-pair @made=${this.memberIsHere}></vilicus-pair>
+      <vilicus-pair @made=${this.startAgain}></vilicus-pair>
     `;
   }
 
@@ -818,6 +827,7 @@ class Shell extends Component {
             .member=${this.instance.member}
             .own=${this.instance.own}
             .whenTold=${this.hasTold}
+            .follow=${this.follow}
             @changed=${this.timeIsOver}
             @unproven=${this.passkeyIsDue}
             @exhausted=${this.triesAreUsed}
@@ -853,6 +863,11 @@ class Shell extends Component {
         `;
       case "audit_log":
         return this.auditLog();
+      case "devices":
+        return html`
+          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue} @over=${this.timeIsOver}></vilicus-devices>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
     }
   }
 

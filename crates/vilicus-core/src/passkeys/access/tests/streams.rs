@@ -259,7 +259,7 @@ fn a_stream_ends_with_its_session() {
             core.access.end_sessions_of(ella());
         }),
         ("the device", |core, _, page| {
-            let removed = core.wait(core.access.remove_device(page.device.id));
+            let removed = core.wait(core.access.remove_device(ella(), page.device.id));
             assert_eq!(removed, Ok(true));
         }),
         ("another login on the device", |core, soft, page| {

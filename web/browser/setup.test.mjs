@@ -39,7 +39,7 @@ let held;
 const faults = [];
 /** Before a screenshot of Firefox, Playwright writes this style into the page, whose policy refuses it. */
 const OF_PLAYWRIGHT = createHash("sha256").update("body {}").digest("base64");
-const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check"].includes(pages[path]));
+const ADMIN_PAGES = Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "reenroll", "check"].includes(pages[path]));
 /** What the browser was answered, whole. */
 const answers = [];
 /** The requests that have no answer yet. */
@@ -757,6 +757,11 @@ test(`Story 9.7: a member pairs a further browser from the server, in ${browser?
   assert.deepEqual(faults, []);
 });
 
+test(`Story 9.12: a member who lost every passkey comes back with their passphrase, in ${browser?.name}`, async () => {
+  await comeBack();
+  assert.deepEqual(faults, []);
+});
+
 test(`Story 9.5: an adult is added with a token of the server, in ${browser?.name}`, async () => {
   // This browser is Ella's: it takes nobody else's token, and spends none.
   const [here] = await held.passkeys();
@@ -1210,6 +1215,147 @@ async function removeDevices(where) {
   await shown("member.locked").waitFor();
   const log = String(await host({ audited: {} }));
   assert.equal(log.split("member.remove_device Done").length, 3, log);
+}
+
+/**
+ * Story 9.12: Ella, whom {@link removeDevices} left signed in here with their one passkey and their one browser. They have
+ * another of each at the end, in this browser, and are signed in again.
+ */
+async function comeBack() {
+  const shown = (key, ...given) => page.getByRole("heading", { level: 2, name: text(key, ...given), exact: true }).waitFor();
+  const shootThis = (name) => page.screenshot({ path: `/tmp/shots/reenroll-${browser.name}-${language}-${name}.png`, fullPage: true });
+  const keyOfMember = async () => {
+    await page.evaluate(withAnotherTab);
+    return (await page.evaluate(memberKey)).id;
+  };
+  const begin = async () => {
+    for (;;) {
+      const given = await host({ reenroll: { name: "Ella", passphrase: ella.passphrase } });
+      if (given.refused !== "admin.passphrase_too_soon") {
+        return given;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+  const token = await begin();
+  assert.match(token, /^(\w{4}-){6}\w{4}$/);
+  const open = async () => {
+    await page.goto(`${ORIGIN}/reenroll`);
+    await title("reenroll.title").waitFor();
+  };
+  const field = page.getByRole("textbox", { name: text("reenroll.token"), exact: true });
+  await open();
+  await page.getByText(text("reenroll.paired_already"), { exact: true }).waitFor();
+  const before = await keyOfMember();
+  await shootThis("token");
+  // AC2: the token and then the passphrase. The answer to the token is lost, and the page still has it.
+  const isAnswer = (response) => new URL(response.url()).pathname === routes.openReenrollment.path;
+  for (;;) {
+    const answer = page.waitForResponse(isAnswer);
+    await lose(routes.openReenrollment.path);
+    await field.fill(token);
+    await button("recovery.token.give").click();
+    if ((await answer).status() !== 429) {
+      break;
+    }
+    // As in giveOnceItMay, but the page did not see that answer, and a browser keeps no body that nobody read.
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+  }
+  await shown("reenroll.passphrase", { name: "Ella" });
+  const secret = page.getByLabel(text("enroll.passphrase.field"), { exact: true });
+  const prove = async (typed) => {
+    await secret.fill(typed);
+    await button("recovery.token.give").click();
+  };
+  await prove("quartz umbrella ninety candle");
+  await says("reenroll.passphrase.wrong");
+  assert.equal(await secret.inputValue(), "", "it does not stay on the screen");
+  await shootThis("passphrase");
+  const passkeyNext = page.getByRole("heading", { level: 2, name: text("reenroll.passkey", { name: "Ella" }), exact: true });
+  const tooSoon = page.getByRole("status").getByText(text("error.unlock.too_soon"), { exact: true });
+  while (!(await passkeyNext.isVisible())) {
+    await prove(ella.passphrase);
+    await passkeyNext.or(tooSoon).waitFor();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+
+  // The authenticator that has their passkey makes no other. A new one does.
+  await button("reenroll.passkey.make").click();
+  await says("reenroll.passkey.held");
+  await shootThis("passkey");
+  await held.plug();
+  // An answer that is lost leaves a browser that has no key for what the Core took: both are made again.
+  await lose(routes.takeReenrollmentPasskey.path);
+  await button("reenroll.passkey.make").click();
+  await page.getByText(text("reenroll.passkey.again"), { exact: true }).waitFor();
+  await held.plug();
+  await button("reenroll.passkey.make").click();
+  await shown("reenroll.destination");
+  assert.equal(await keyOfMember(), before, "what signs them in is as it was");
+
+  // AC3: the page comes back to where it was when a phone dropped it, before the test and after.
+  await open();
+  await shown("reenroll.destination");
+  await shootThis("destination");
+  await button("alerts.there.send").click();
+  const reference = page.getByRole("textbox", { name: text("alerts.reference"), exact: true });
+  await reference.waitFor();
+  await open();
+  await reference.waitFor();
+  const isTest = (one) => /\(\w{8}\)$/.test(one.text);
+  const last = (await host({ pushed: {} })).findLast(isTest);
+  await reference.fill("22222222");
+  await button("alerts.check").click();
+  await says("error.push.reference");
+  await reference.fill(last.text.match(/\((\w{8})\)$/)[1]);
+  await button("alerts.check").click();
+
+  // AC4: nothing is ticked, also after a try that did not arrive. What is ticked is what is sent.
+  await shown("reenroll.keep");
+  const ticks = page.getByRole("checkbox");
+  const ticked = page.locator("input:checked");
+  assert.deepEqual([await ticks.count(), await ticked.count()], [1, 0]);
+  await page.getByText(text("reenroll.keep.this"), { exact: true }).waitFor();
+  await shootThis("keep");
+  await ticks.check();
+  await page.evaluate((path) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (asked, options) => {
+      if (asked !== path) {
+        return real(asked, options);
+      }
+      globalThis.fetch = real;
+      globalThis.wouldKeep = JSON.parse(options.body).body;
+      throw new TypeError("cut");
+    };
+  }, routes.completeReenrollment.path);
+  await button("reenroll.finish").click();
+  await says("recovery.in_doubt");
+  const wouldKeep = await page.evaluate(() => globalThis.wouldKeep);
+  assert.deepEqual([wouldKeep.passkeys.length, wouldKeep.devices], [1, []]);
+  assert.equal(await ticked.count(), 0);
+  // The answer is lost, and the page learns that it is done.
+  await lose(routes.completeReenrollment.path);
+  await button("reenroll.finish").click();
+  await shown("reenroll.done");
+  await shootThis("done");
+  const after = await keyOfMember();
+  assert.notEqual(after, before);
+
+  // The browser is checked at the host, as one that was paired there.
+  await button("reenroll.done.sign_in").click();
+  await button("action.sign_in").click();
+  await page.getByText(text("error.login.unchecked"), { exact: true }).waitFor();
+  assert.equal(await host({ pair_sign_out: {} }), "done");
+  await button("action.sign_in").click();
+  const spoken = language === "fr" ? "en" : "fr";
+  await page.getByRole("heading", { level: 1, name: textIn(spoken, "member.locked"), exact: true }).waitFor();
+  assert.equal(await host({ pair_signed_in: {} }), true);
+  const log = String(await host({ audited: {} }));
+  for (const action of ["member.begin_reenrollment", "member.open_reenrollment", "member.reenroll"]) {
+    assert.ok(log.includes(`${action} Done`), `${action} in ${log}`);
+  }
+  assert.ok(!log.includes(token) && !log.includes(ella.passphrase), log);
 }
 
 /** Story 9.5, in the page `where` of a browser that has nothing of the instance. `token` is the one that root was given. */

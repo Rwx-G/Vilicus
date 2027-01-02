@@ -991,7 +991,8 @@ async function removeDevices(where) {
   await said("devices.confirm.this", where).waitFor();
   await shootThere("this", where);
   await pressed("devices.confirm.remove", where).click();
-  await shown("device.not_paired", where).waitFor();
+  // Nobody is signed in there any more, so the page speaks the language of the browser again.
+  await title("device.not_paired", where).waitFor();
   assert.equal(new URL(where.url()).pathname, "/");
   await where.evaluate(withAnotherTab);
   const kept = await where.evaluate(() => globalThis.inKept((store, done) => done(store.getAllKeys())));

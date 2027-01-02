@@ -222,6 +222,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 | D206 | A further browser, paired from the host | Proposed; that pairing goes through the host alone for now is decided |
 | D220 | A member lists their devices and removes any of them | Proposed |
+| D221 | A member who lost every passkey comes back with their passphrase | Proposed |
 | D218 | The kill switch: stopped in memory first, stored next, lifted by an adult alone | Proposed |
 
 ## D1. Rust, single binary, no container requirement
@@ -2109,6 +2110,38 @@ Consequences: no migration is needed. SQLCipher 5 is announced as imminent, with
 Not in this version: pending requests (Story 10.6), and rules, playbooks, scheduled tasks and connector units, which do not exist yet. `vilicus status` says that it holds (D195, point 22).
 
 Risks R274 to R277 and threats T273 to T276.
+
+## D221. A member who lost every passkey comes back with their passphrase
+
+Made by Story 9.12. **Proposed.** Carries out FR-108 and D77, builds on D105, D135, D188, D204, D206 to D208, D218 and D220. What is settled: the passphrase of the member at the host, a token for 15 minutes, a test that arrives before the end, and that all is revoked that the member does not keep.
+
+**1. Nothing is stored before the last step, and that step is one transaction.** Context: a member may stop half way, and the Core may end at any moment. Decision: the token, what the browser proved, its passkey, its key and the destination that was tested are in the memory of the Core alone. The last step writes the passkey, the device, what goes, the destination, the alert and the entry at once, and in the same job ends the sessions and the window. Before it all works as it did, after it nothing does that was not kept. The new passkey is stored before the others go, so that no look of the push stage finds the member without one (D188). What it gives up: after a start of the Core the command is run again, and a passkey that was made is left on the device. If the commit itself fails, the sessions are over all the same and the ways in are as before. Alternative: to store each step as the enrollment of a member does, which then needs a state of its own for a member who has two sets of passkeys.
+
+**2. One re-enrollment at a time in the instance.** Decision: the next token ends the one before, whosever it was, with what its browser did. It needs root and a right passphrase, so nobody ends it from outside. Alternative: one for each member, for a case that a household does not have.
+
+**3. The passphrase is typed twice.** Decision: at the terminal, which gives the token, and in the browser after the token. Whoever reads the token off the screen has not got it. In the browser a few wrong ones end the token, each with an entry, and the next try waits longer each time. That wait is of this attempt alone: it holds up no unlock, and none holds it up. Alternative: to count them with those of the unlock, by which somebody with the token could keep the member from unlocking.
+
+**4. Who comes back has 15 minutes from the moment their browser brings the token, which nothing makes longer.** It is the time of an idle session, an assumption. Alternative: to begin anew with each step, by which a browser that somebody left open stays a way in.
+
+**5. The passkey is of the same account, and can be made again until the end.** Decision: the authenticator is told the passkeys that are known still, and makes none beside one of them; the page says so and asks for another device (R288). A page that was loaded again goes on, as its key waits beside the one that signs the member in there, which stays good until the end. If that key is lost, both are made again. Alternative: to let one device have both, of which one stops working a moment later and looks the same.
+
+**6. The destination of the member is tested, or another one.** Decision: they say whether the place there is still theirs, as the administrator does who comes back (D189). Another one is stored with the last step, and the place from before is told as for any change (D207). The reference counts only for the test that this browser asked for. A member without a place that reaches them does not come back this way. Alternative: to let the last step through without a test, which D105 refuses.
+
+**7. What may stay is shown, and nothing is ticked.** Decision: the page lists the passkeys and browsers with their dates, as D207 and D220 do. A browser that nobody checked yet is not offered. The one that the page is in gets a new key, so its former one is not offered either and goes. What is ticked and is gone by then is refused, and the list is shown anew. Alternative: everything ticked, by which a stranger's browser stays when the member does not read.
+
+**8. Sessions end everywhere, also where the browser stays.** With them go the step-ups, logins and streams under way, the capability tokens, the unlock window and an unlock that is under way. Each alert is shown as unread again, since somebody else may have read it. Alternative: to keep the sessions of what is kept, of which nobody knows who sits there.
+
+**9. The browser is checked at the host, as after a pairing.** Context: a page that is false from the beginning sees the token and the passphrase and can bring a key of its own (R285). Decision: the Gateway is started again before the page, and once more before the member signs in, and the operator says that they saw it, with the same requests as D206. After two times no the browser goes. The passkey stays, since the member would have none and would lose the alerts that wait for them (R286); the next run revokes it. No session is opened by the last step itself. What it gives up: a second restart, and one step more at the end. Alternative: to sign the member in at once, as an enrollment does, which shows nobody that another browser came back in their place.
+
+**10. What ends it.** Decision: whatever ends every session of the member, which a suspension and a refusal do; another passphrase; a wrong one too often; root, the next token, the time. A suspension is asked about before the passphrase, in the job that lets the token wait and in the last transaction (D208). The removal of a passkey or a browser in a session does not end it: somebody at a lost browser could keep the member out with it. The kill switch does not either, and what it stopped stays stopped (D218). Alternative: to end it with any change of the account, which gives that stranger the last word.
+
+**11. Who cannot use it.** The instance admin, who has their own way (FR-5), a member who is suspended, and one whom root has yet to check or whom an adult added and nobody checked: their account does not change before (D207). No token is given while a browser of any member waits for its check; the command begins with that one.
+
+**12. The entries and the alert.** `member.begin_reenrollment` (the command, with `member.authorize_reenrollment` for each refused passphrase), `member.open_reenrollment` (the token and the passphrase in the browser) and `member.reenroll` are told to the member as theirs, with every failure. Every adult gets one alert with how many passkeys and browsers were revoked and how many there are now. Alternative: a list of each, which an alert has no words for, as neither has a name (D220).
+
+**13. Nothing is done for channel bindings.** Context: FR-108 names them, and there are none yet. The story that stores the first one removes them in `replace_ways_in`, and in a suspension as well.
+
+Risks R285 to R288 and threats T284 to T288.
 
 ## D220. A member lists their devices and removes any of them
 

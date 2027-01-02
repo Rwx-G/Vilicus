@@ -104,7 +104,7 @@ stores it.
   could keep the command out.
 - **AC1, "the passphrase of an adult":** of one who is not suspended themselves.
 - **AC2, channel bindings (FR-107):** there are none yet. The story that brings them revokes them in the job of `store_suspension`.
-- **AC3, re-enroll:** the command does not exist yet (Story 9.12). The unlock from the host is that of Story 9.4, and root is told that
+- **AC3, re-enroll:** the command did not exist yet; Story 9.12 refuses a suspended member before the passphrase, before the token and at the last step (D221). The unlock from the host is that of Story 9.4, and root is told that
   the member is suspended.
 - **AC3, a login after the suspension:** the devices are gone, so it is refused as one of a browser that is not paired, before the
   passkey is looked at. The check of the passkey refuses it as well, which a test shows with a device that was put back.

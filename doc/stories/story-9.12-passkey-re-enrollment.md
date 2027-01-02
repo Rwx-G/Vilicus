@@ -2,7 +2,7 @@
 title: 'Passkey re-enrollment'
 epic: 9
 story: 12
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-108, D77, D105, FR-3, FR-56, D135]

@@ -137,7 +137,7 @@ development_status:
   9-9-manage-passkeys-passphrase-and-own-destination: done
   9-10-suspend-a-member-from-the-cli: done
   9-11-lift-a-suspension-in-the-app: ready-for-dev
-  9-12-passkey-re-enrollment: ready-for-dev
+  9-12-passkey-re-enrollment: done
   9-13-start-recovery-from-the-host-with-a-waiting-period: ready-for-dev
   9-14-complete-recovery-in-the-browser: ready-for-dev
   9-16-alerts-on-the-page: done

@@ -106,7 +106,8 @@ Decision: D212. New risks: R260 to R264 (`doc/architecture.md`). New threats: T2
 - An enrollment made under another version of the household key is refused and logged, and waits until somebody refuses it: there is no rotation yet that makes one.
 - The name in an alert about somebody who was refused is gone with them once their keys are deleted; Story 9.16 shows that they are no member any more.
 - **Story 9.11, the lift of a suspension.** In the transaction in which a lift takes effect (`CoreDb::with_delays`) it calls `Delays::answer_for_addition`, with the adult who added them, for each addition that is of the member who comes back or was added by them, unless the other of the two is suspended still, and tells every adult that the delay runs again. A lift without it admits nobody either: `waits_since` is empty, and `standing` waits for an adult to take the addition over. It sets no `is_checked`: the suspension took that back, and root checks them again. Its test: suspend, wait for the delay, lift, say yes, unlock, and nobody is admitted.
-- Guest runs, and a real day on a real clock, were not done. The tests move both clocks.
+- A real day on a real clock was not tried: the tests move both clocks. In the guest, the gate of the administrator adds an adult and declines `member veto`; an admission and a refusal were not tried there.
+- Two guards have no test that fails without them, as nothing reaches them yet: `is_one_suspended` asks that whoever is suspended is an adult, and every member is one; `remove_refused` asks once more that the addition is refused, and nothing takes a refusal back.
 
 ## Result
 

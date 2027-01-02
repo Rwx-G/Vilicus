@@ -1126,6 +1126,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::sink_to_set())),
             to_json(&call_of(sample::sink_to_remove())),
             to_json(&call_of(sample::clock_to_acknowledge())),
+            to_json(&call_of(sample::addition_to_settle())),
             to_json(&call_of(sample::seen_alerts())),
             to_json(&call_of(sample::session_proof())),
             to_json(&call_of(sample::retyped_groups())),

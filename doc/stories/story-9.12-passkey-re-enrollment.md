@@ -88,6 +88,8 @@ So that I regain access without the waiting period of a recovery.
 ## Open points
 
 - D221 is proposed, with the choices that were made alone and the alternative to each.
+- When the answer to the last step is lost and the Core is not reached again before the 15 minutes are over, the browser forgets the key that the Core did store. The member cannot sign in there then. The way out is the one for that: no at the host, twice, and the command again.
+- The one removal of a member there is so far is that of somebody who was refused before they were admitted. A removal of an adult (FR-9) has to end a re-enrollment too, which it does with `Access::end_sessions_of`.
 - Real devices: an authenticator that has the former passkey still, as after a restore, was tried with the virtual ones of the browsers alone.
 
 ## Result
@@ -103,4 +105,5 @@ Tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/unlockin
 | AC5 | `a_member_comes_back_and_what_they_had_is_over`, `what_the_member_keeps_stays_and_nothing_else_does` |
 | AC6 | `only_their_own_passphrase_gives_a_token` |
 | AC7 | `alerts_that_wait_for_the_member_are_not_forgotten`, `a_core_that_ends_leaves_them_before_or_after_it` |
+| A refusal or a removal of the member | `who_is_refused_meanwhile_does_not_come_back`, `a_refusal_beside_the_last_step_wins` and `who_is_removed_meanwhile_does_not_come_back`, in `tests/enrolling/adding/admitting.rs` |
 | Suspension, and what ends it | `a_suspended_member_does_not_come_back`, `what_core_db_says_as_it_is_stored_wins`, `a_suspension_beside_the_last_step_wins`, `a_suspension_while_the_token_is_made_leaves_none`, `what_ends_before_it_is_stored_is_not_stored`, `another_passphrase_ends_it`, `a_removal_in_a_session_of_theirs_does_not_end_it`, `a_member_comes_back_while_the_kill_switch_holds`, `nobody_comes_back_while_nothing_is_recorded` |

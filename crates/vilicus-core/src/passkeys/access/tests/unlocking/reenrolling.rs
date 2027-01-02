@@ -20,14 +20,14 @@ use crate::push::tests::at_once;
 use crate::sockets::admin::AdminRefused;
 
 /// What a browser is told that has no token, or none any more.
-const ENDED: ApiError = ApiError::SetupSessionEnded;
+pub(in crate::passkeys::access::tests) const ENDED: ApiError = ApiError::SetupSessionEnded;
 
 /// The passkey that they make, beside the one of the enrollment.
 const NEW: u8 = 5;
 
 /// A browser that brought a token, and what it made.
-struct Back {
-    session: SessionSecret,
+pub(in crate::passkeys::access::tests) struct Back {
+    pub(in crate::passkeys::access::tests) session: SessionSecret,
     soft: SoftPasskey,
     device: SoftDevice,
 }
@@ -35,11 +35,75 @@ struct Back {
 /// The credentials of the passkeys and the ids of the devices of a member.
 type Ways = (Vec<Vec<u8>>, Vec<Id>);
 
-const fn nothing() -> KeptWaysIn {
+pub(in crate::passkeys::access::tests) const fn nothing() -> KeptWaysIn {
     KeptWaysIn {
         passkeys: Vec::new(),
         devices: Vec::new(),
     }
+}
+
+fn makes(
+    core: &Core,
+    session: &SessionSecret,
+    number: u8,
+) -> Result<(MadePasskey, Back), ApiError> {
+    let access = &core.access;
+    let begun = core.wait(access.begin_reenrollment_passkey(session))?;
+    let asked = begun.asked;
+    let mut soft = SoftPasskey::new(&asked.rp_id, number);
+    soft.user_handle = asked.user_handle.0.as_slice().try_into().expect("a handle");
+    let device = SoftDevice {
+        id: begun.device,
+        ..SoftDevice::new()
+    };
+    let created = soft.create(&challenge_in(&asked.challenge));
+    let key = device.public_key().to_vec();
+    let made = MadePasskey {
+        client_data: ByteString(created.client_data),
+        attestation_object: ByteString(created.attestation_object),
+        device_proof: ByteString(device.sign(&possession_bytes(&asked.registration.0, &key))),
+        device_key: ByteString(key),
+        registration: asked.registration,
+    };
+    let session = session.clone();
+    Ok((
+        made,
+        Back {
+            session,
+            soft,
+            device,
+        },
+    ))
+}
+
+/// A browser that brought `token` and the right `passphrase`, and did all but say what is to stay. Its test went out through
+/// `wizard`.
+pub(in crate::passkeys::access::tests) fn nearly_back_with(
+    wizard: &Wizard,
+    core: &Core,
+    token: &SetupCode,
+    passphrase: &str,
+) -> Back {
+    let access = &core.access;
+    let session = core.wait(access.open_reenrollment(token));
+    let session = session.expect("opened").secret;
+    let typed = TypedPassphrase {
+        passphrase: passphrase.to_owned(),
+    };
+    core.wait(access.prove_reenrollment(&session, typed))
+        .expect("theirs");
+    let (made, back) = makes(core, &session, NEW).expect("begun");
+    core.wait(access.take_reenrollment_passkey(&session, made))
+        .expect("taken");
+    core.wait(access.test_reenrollment_destination(&session, ReenrollmentTest::Stored))
+        .expect("sent");
+    let typed = TypedReference {
+        reference: wizard.made.reference(),
+    };
+    let confirmed = core.wait(access.confirm_reenrollment_destination(&session, &typed));
+    let step = confirmed.expect("confirmed").step;
+    assert!(matches!(step, ReenrollmentStep::Keep(_)), "{step:?}");
+    back
 }
 
 impl Home {
@@ -91,35 +155,7 @@ impl Home {
     }
 
     fn makes(&self, session: &SessionSecret, number: u8) -> Result<(MadePasskey, Back), ApiError> {
-        let access = &self.core().access;
-        let begun = self
-            .core()
-            .wait(access.begin_reenrollment_passkey(session))?;
-        let asked = begun.asked;
-        let mut soft = SoftPasskey::new(&asked.rp_id, number);
-        soft.user_handle = asked.user_handle.0.as_slice().try_into().expect("a handle");
-        let device = SoftDevice {
-            id: begun.device,
-            ..SoftDevice::new()
-        };
-        let created = soft.create(&challenge_in(&asked.challenge));
-        let key = device.public_key().to_vec();
-        let made = MadePasskey {
-            client_data: ByteString(created.client_data),
-            attestation_object: ByteString(created.attestation_object),
-            device_proof: ByteString(device.sign(&possession_bytes(&asked.registration.0, &key))),
-            device_key: ByteString(key),
-            registration: asked.registration,
-        };
-        let session = session.clone();
-        Ok((
-            made,
-            Back {
-                session,
-                soft,
-                device,
-            },
-        ))
+        makes(self.core(), session, number)
     }
 
     fn sends(
@@ -756,7 +792,7 @@ fn a_suspended_member_does_not_come_back() {
 fn what_core_db_says_as_it_is_stored_wins() {
     let _alone = alone();
     type Change = fn(&CoreTables<'_>, Id) -> vilicus_storage::Result<()>;
-    let changes: [(&str, Change, AdminRefused); 4] = [
+    let changes: [(&str, Change, AdminRefused); 5] = [
         (
             "suspended",
             |tables, member| tables.suspend_member(member, noon()).map(drop),
@@ -782,6 +818,17 @@ fn what_core_db_says_as_it_is_stored_wins() {
                 tables.set_addition_enrolled(member, at_once(noon()), at_once(noon()))?;
                 let by = noe();
                 tables.refuse_addition(member, Refused { by, at: noon() })
+            },
+            AdminRefused::NoSuchMember,
+        ),
+        (
+            "removed",
+            |tables, member| {
+                assert!(tables.insert_addition(member, noe(), noon())?);
+                tables.set_addition_enrolled(member, at_once(noon()), at_once(noon()))?;
+                let by = noe();
+                tables.refuse_addition(member, Refused { by, at: noon() })?;
+                tables.remove_refused_member(member)
             },
             AdminRefused::NoSuchMember,
         ),

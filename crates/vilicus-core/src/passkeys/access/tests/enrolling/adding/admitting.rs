@@ -17,6 +17,8 @@ use crate::passkeys::access::admitting::{
     Admission, CannotRefuse, RefusedFrom, Standing, standing,
 };
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
+use crate::passkeys::access::reenrolling::CannotReenroll;
+use crate::passkeys::access::tests::unlocking::reenrolling::{ENDED, nearly_back_with, nothing};
 use crate::passkeys::access::unlocking::NotUnlocked;
 use crate::sockets::{Connection, Peer};
 use crate::tokens::tests::grant;
@@ -206,6 +208,23 @@ impl Waiting {
         let access = &self.core().access;
         self.core()
             .wait(access.refuse_at_host(by, member, secret_text(passphrase), owed))
+    }
+
+    /// Noah types their passphrase at the host, to come back.
+    fn begins_to_come_back(&self) -> Result<AdminToken, CannotReenroll> {
+        let owed = self.home.wizard.made.entry();
+        let access = &self.core().access;
+        self.core()
+            .wait(access.begin_reenrollment(self.noah.member, secret_text(THEIRS), owed))
+    }
+
+    /// The token that they get for it, once they have no session any more.
+    fn comes_back_with(&self) -> SetupCode {
+        self.core().access.end_sessions_of(self.noah.member);
+        let token = self.begins_to_come_back().expect("theirs").token;
+        SetupCode {
+            code: token.to_text(),
+        }
     }
 
     fn handle(&self, session: &SessionSecret) -> SessionHandle {
@@ -774,6 +793,117 @@ fn who_was_refused_is_not_unlocked_at_the_host() {
     let refused = matches!(paired, Err(NotUnlocked::Other(ApiError::NotFound)));
     assert!(refused, "nor is a browser paired for them");
     assert!(!waiting.home.wizard.rooms.are_open(noah.member)[1]);
+}
+
+/// Story 9.12: a token to come back with that waits, or that a browser did all but the last step with, is over as its member
+/// is refused. They have no session by then that could end, and nothing under way but that.
+#[test]
+fn who_is_refused_meanwhile_does_not_come_back() {
+    let _alone = alone();
+    for is_brought in [false, true] {
+        let waiting = Waiting::new("refusing-token");
+        waiting.check();
+        let (core, ella, noah) = (waiting.core(), &waiting.home.ella, &waiting.noah);
+        let token = waiting.comes_back_with();
+        let back = is_brought.then(|| nearly_back_with(&waiting.home.wizard, core, &token, THEIRS));
+        assert!(core.session(&noah.session).is_err());
+        assert_eq!(core.access.reenrollment_under_way(), Some(noah.member));
+
+        waiting.refuse(ella, &ella.session, noah.member);
+        assert_eq!(core.access.reenrollment_under_way(), None);
+        let ended = match &back {
+            Some(back) => core
+                .wait(core.access.complete_reenrollment(&back.session, nothing()))
+                .map(drop),
+            None => core.wait(core.access.open_reenrollment(&token)).map(drop),
+        };
+        let told = if is_brought {
+            ENDED
+        } else {
+            ApiError::SetupCodeExpired
+        };
+        assert_eq!(ended, Err(told));
+        waiting.is_shut_out(noah);
+        assert!(matches!(
+            waiting.begins_to_come_back(),
+            Err(CannotReenroll::NotUnlocked(NotUnlocked::Other(
+                ApiError::NotFound
+            )))
+        ));
+    }
+}
+
+/// The same beside the last step, in either order: whoever came back just before is refused with what they came back with.
+#[test]
+fn a_refusal_beside_the_last_step_wins() {
+    let _alone = alone();
+    for is_first in [true, false] {
+        let waiting = Waiting::new("refusing-last-step");
+        waiting.check();
+        let (core, ella, noah) = (waiting.core(), &waiting.home.ella, &waiting.noah);
+        let token = waiting.comes_back_with();
+        let back = nearly_back_with(&waiting.home.wizard, core, &token, THEIRS);
+        let from = RefusedFrom::Page(waiting.handle(&ella.session));
+        let (access, by, member) = (core.access.clone(), ella.member, noah.member);
+        let refusal = async move { access.refuse(by, member, from).await };
+        let (access, session) = (core.access.clone(), back.session.clone());
+        let completion = async move {
+            access
+                .complete_reenrollment(&session, nothing())
+                .await
+                .map(drop)
+        };
+        let holds_what_is_known = || core.access.0.known.try_lock().is_err();
+        // Each has what is known to itself up to its end, so whoever has it first is stored first.
+        let release = core.hold_the_writer();
+        let (refused, completed) = if is_first {
+            let refusing = core.runtime.spawn(refusal);
+            waiting.home.turns_until(holds_what_is_known);
+            let completing = core.runtime.spawn(completion);
+            drop(release);
+            core.wait(async { (refusing.await.expect("ran"), completing.await.expect("ran")) })
+        } else {
+            let completing = core.runtime.spawn(completion);
+            waiting.home.turns_until(holds_what_is_known);
+            let refusing = core.runtime.spawn(refusal);
+            drop(release);
+            core.wait(async { (refusing.await.expect("ran"), completing.await.expect("ran")) })
+        };
+        assert_eq!(refused, Ok(()));
+        assert_eq!(completed, if is_first { Err(ENDED) } else { Ok(()) });
+        waiting.is_shut_out(noah);
+        let unchecked = waiting
+            .home
+            .wizard
+            .read(|tables| tables.unchecked_devices());
+        assert!(unchecked.is_empty());
+    }
+}
+
+/// The one removal of a member there is: that of somebody who was refused, at the next unlock of an adult. What a browser
+/// began before brings nobody back.
+#[test]
+fn who_is_removed_meanwhile_does_not_come_back() {
+    let _alone = alone();
+    let waiting = Waiting::new("removing-reenrolling");
+    waiting.check();
+    let (core, ella, noah) = (waiting.core(), &waiting.home.ella, &waiting.noah);
+    let token = waiting.comes_back_with();
+    let back = nearly_back_with(&waiting.home.wizard, core, &token, THEIRS);
+    waiting.refuse(ella, &ella.session, noah.member);
+    waiting.ella_unlocks();
+    waiting
+        .home
+        .turns_until(|| waiting.home.additions().is_empty());
+    let completed = core.wait(core.access.complete_reenrollment(&back.session, nothing()));
+    assert_eq!(completed.map(drop), Err(ENDED));
+    waiting.home.has_nothing_of(noah.member, false);
+    assert!(matches!(
+        waiting.begins_to_come_back(),
+        Err(CannotReenroll::NotUnlocked(NotUnlocked::Other(
+            ApiError::NotFound
+        )))
+    ));
 }
 
 /// A refusal that was asked for is none once the session of the adult is over, nor once the one it is about was admitted:

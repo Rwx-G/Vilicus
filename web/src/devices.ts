@@ -1,6 +1,6 @@
 import { css, html, nothing, type TemplateResult } from "lit";
 
-import { type ListedDevice, routes } from "./api/client-api.generated.ts";
+import { type DeviceList, type ListedDevice, routes } from "./api/client-api.generated.ts";
 import { change, isDeviceList, isRemovedDevice, type Outcome, read, readAgain } from "./api/request.ts";
 import { whenChanged } from "./changes.ts";
 import { Component } from "./component.ts";
@@ -23,7 +23,8 @@ function reasonOf(outcome: Exclude<Outcome<never>, { kind: "answered" }>): TextK
 
 /**
  * The browsers and devices a member is paired with, any of which they remove (Story 9.8). It dispatches `removed` when it was
- * this one: nobody is signed in here any more, and its key is gone. It sends `unproven` when a passkey is due first.
+ * this one: nobody is signed in here any more, and its key is gone. It sends `unproven` when a passkey is due first,
+ * and `over` once its session is.
  */
 class Devices extends Component {
   static override properties = {
@@ -77,8 +78,9 @@ class Devices extends Component {
   declare private isTrying: boolean;
   private stopListening: (() => void) | undefined;
   private gone = new AbortController();
-  /** Counts the readings: an answer that another one overtook is not shown. */
+  /** Counts the readings. An answer from before the last one that is `shown` is not shown any more. */
   private readings = 0;
+  private shown = 0;
 
   constructor() {
     super();
@@ -110,13 +112,16 @@ class Devices extends Component {
     this.readings += 1;
     const { readings } = this;
     const outcome = await read(routes.devices, isDeviceList);
-    if (readings !== this.readings) {
+    // One that began later has an answer already. Without one, this is all that there is to say.
+    if (readings < this.shown) {
       return;
     }
     if (outcome.kind === "answered") {
-      this.devices = outcome.answer.devices;
+      this.put(readings, outcome.answer);
     } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
       this.dispatchEvent(new Event("unproven"));
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.ended") {
+      this.dispatchEvent(new Event("over"));
     } else {
       this.say(reasonOf(outcome));
     }
@@ -132,9 +137,14 @@ class Devices extends Component {
     this.readings += 1;
     const { readings } = this;
     const outcome = await readAgain(this.gone.signal, routes.devices, isDeviceList);
-    if (outcome.kind === "answered" && readings === this.readings) {
-      this.devices = outcome.answer.devices;
+    if (outcome.kind === "answered" && readings > this.shown) {
+      this.put(readings, outcome.answer);
     }
+  }
+
+  private put(reading: number, { devices }: DeviceList): void {
+    this.shown = reading;
+    this.devices = devices;
   }
 
   private say(said: TextKey, isWrong = true): void {

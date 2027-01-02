@@ -5500,7 +5500,7 @@ var triesUsed = { ...unproven, explanation: "error.unlock.tries_used" };
 function unsignedView({ why }) {
   switch (why) {
     case "not_paired":
-      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen" };
+      return { title: "device.not_paired", explanation: "device.not_paired.explanation", again: "when_seen", language: "of_browser" };
     case "no_storage":
       return { title: "device.no_storage", explanation: "device.no_storage.explanation", again: "when_seen" };
     case "no_session":
@@ -5545,7 +5545,7 @@ function signInView(outcome) {
         case "device.not_paired":
           return unsignedView({ kind: "unsigned", why: "not_paired" });
         case "device.refused":
-          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen" };
+          return { title: "device.not_paired", explanation: "error.device.refused", again: "when_seen", language: "of_browser" };
         default:
           return { ...failed, explanation: errorTextKey(outcome.error), offer: "sign_in" };
       }
@@ -5822,8 +5822,9 @@ var Devices = class extends Component {
   ];
   stopListening;
   gone = new AbortController();
-  /** Counts the readings: an answer that another one overtook is not shown. */
+  /** Counts the readings. An answer from before the last one that is `shown` is not shown any more. */
   readings = 0;
+  shown = 0;
   constructor() {
     super();
     this.devices = null;
@@ -5851,13 +5852,15 @@ var Devices = class extends Component {
     this.readings += 1;
     const { readings } = this;
     const outcome = await read(routes.devices, isDeviceList);
-    if (readings !== this.readings) {
+    if (readings < this.shown) {
       return;
     }
     if (outcome.kind === "answered") {
-      this.devices = outcome.answer.devices;
+      this.put(readings, outcome.answer);
     } else if (outcome.kind === "refused" && outcome.error.code === "session.unproven") {
       this.dispatchEvent(new Event("unproven"));
+    } else if (outcome.kind === "refused" && outcome.error.code === "session.ended") {
+      this.dispatchEvent(new Event("over"));
     } else {
       this.say(reasonOf(outcome));
     }
@@ -5871,9 +5874,13 @@ var Devices = class extends Component {
     this.readings += 1;
     const { readings } = this;
     const outcome = await readAgain(this.gone.signal, routes.devices, isDeviceList);
-    if (outcome.kind === "answered" && readings === this.readings) {
-      this.devices = outcome.answer.devices;
+    if (outcome.kind === "answered" && readings > this.shown) {
+      this.put(readings, outcome.answer);
     }
+  }
+  put(reading, { devices }) {
+    this.shown = reading;
+    this.devices = devices;
   }
   say(said, isWrong = true) {
     this.said = said;
@@ -9646,6 +9653,7 @@ var OwnAccount = class extends Component {
     member: { attribute: false },
     own: { attribute: false },
     whenTold: { attribute: false },
+    follow: { attribute: false },
     profile: { state: true },
     doing: { state: true },
     error: { state: true },
@@ -9674,6 +9682,7 @@ var OwnAccount = class extends Component {
     this.member = void 0;
     this.own = void 0;
     this.whenTold = async () => void 0;
+    this.follow = void 0;
     this.profile = null;
     this.doing = null;
     this.error = null;
@@ -9892,6 +9901,7 @@ var OwnAccount = class extends Component {
       <p>${text("profile.add.how")}</p>
       <button type="button" ?disabled=${this.isTrying} @click=${this.add}>${text("profile.add")}</button>
       <p class="quiet">${text("profile.devices", { devices })}</p>
+      ${this.member === void 0 ? A : b2`<p><a href="/devices" @click=${this.follow}>${text("devices.title")}</a></p>`}
     `;
   }
   passphrase({ unlocked_minutes, has_household }) {
@@ -11228,7 +11238,7 @@ var Shell = class extends Component {
   startAgain = () => {
     history.pushState(null, "", "/");
     this.page = "home";
-    this.tryAgain();
+    void this.runSigning(() => this.viewNow(false));
   };
   replaceCode = () => this.showSetup(async () => replaceCode);
   changeDestination = () => this.showSetup(async () => otherDestination);
@@ -11457,12 +11467,12 @@ var Shell = class extends Component {
             .member=${this.instance.member}
             .own=${this.instance.own}
             .whenTold=${this.hasTold}
+            .follow=${this.follow}
             @changed=${this.timeIsOver}
             @unproven=${this.passkeyIsDue}
             @exhausted=${this.triesAreUsed}
             @over=${this.timeIsOver}
           ></vilicus-profile>
-          ${this.isAdmin ? A : b2`<p>${this.linkTo("/devices", "devices.title")}</p>`}
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "members":
@@ -11490,7 +11500,7 @@ var Shell = class extends Component {
         return this.auditLog();
       case "devices":
         return b2`
-          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue}></vilicus-devices>
+          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue} @over=${this.timeIsOver}></vilicus-devices>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
     }

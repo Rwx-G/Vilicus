@@ -552,7 +552,8 @@ class Shell extends Component {
   private readonly startAgain = (): void => {
     history.pushState(null, "", "/");
     this.page = "home";
-    this.tryAgain();
+    // What was asked before says what is no longer so, and a question that is under way would be the last one.
+    void this.runSigning(() => this.viewNow(false));
   };
 
   private readonly replaceCode = (): Promise<void> => this.showSetup(async () => replaceCode);
@@ -819,12 +820,12 @@ class Shell extends Component {
             .member=${this.instance.member}
             .own=${this.instance.own}
             .whenTold=${this.hasTold}
+            .follow=${this.follow}
             @changed=${this.timeIsOver}
             @unproven=${this.passkeyIsDue}
             @exhausted=${this.triesAreUsed}
             @over=${this.timeIsOver}
           ></vilicus-profile>
-          ${this.isAdmin ? nothing : html`<p>${this.linkTo("/devices", "devices.title")}</p>`}
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "members":
@@ -852,7 +853,7 @@ class Shell extends Component {
         return this.auditLog();
       case "devices":
         return html`
-          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue}></vilicus-devices>
+          <vilicus-devices @removed=${this.startAgain} @unproven=${this.passkeyIsDue} @over=${this.timeIsOver}></vilicus-devices>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
     }

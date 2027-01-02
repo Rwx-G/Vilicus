@@ -933,8 +933,36 @@ async function removeDevices(where) {
     await own(at).waitFor();
   };
 
-  // AC1: both are there, and which one this is.
-  await open(page);
+  // AC1: both are there, and which one this is. The way there comes with the account that stands above it: a link that
+  // moves as it is pressed is not followed.
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate((profile) => {
+    const real = globalThis.fetch;
+    const mayAnswer = new Promise((goOn) => {
+      globalThis.answerProfile = goOn;
+    });
+    globalThis.fetch = async (path, options) => {
+      const answer = await real(path, options);
+      if (path.split("?")[0] === profile) {
+        const json = answer.json.bind(answer);
+        answer.json = async () => {
+          globalThis.isHeld = true;
+          await mayAnswer;
+          return json();
+        };
+      }
+      return answer;
+    };
+  }, routes.profile.path);
+  await page.getByRole("link", { name: textIn(spoken, "profile.title"), exact: true }).click();
+  await shown("profile.title").waitFor();
+  await page.waitForFunction(() => globalThis.isHeld === true);
+  const toDevices = page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true });
+  assert.equal(await toDevices.count(), 0);
+  await page.evaluate(() => globalThis.answerProfile());
+  await toDevices.click();
+  await shown("devices.title").waitFor();
+  await own().waitFor();
   // The other browser is in front, and Firefox has `:focus` for the one in front alone.
   const isActive = await shown("devices.title").evaluate((one) => one === one.getRootNode().activeElement);
   assert.ok(isActive, "a reader starts at the title");
@@ -990,7 +1018,48 @@ async function removeDevices(where) {
   await pressed("devices.remove", own(where)).click();
   await said("devices.confirm.this", where).waitFor();
   await shootThere("this", where);
+  await where.waitForFunction(() => !document.querySelector("vilicus-shell").isAsking);
+  // The page looks at its session by itself as the browser is removed: it is asked before the key is forgotten, and its
+  // answer is read after that.
+  await where.evaluate(
+    ([removal, instance, session]) => {
+      let isOfInstance = false;
+      const real = globalThis.fetch;
+      globalThis.fetch = async (path, options) => {
+        const answer = await real(path, options);
+        if (path === instance) {
+          const json = answer.json.bind(answer);
+          answer.json = async () => {
+            const told = await json();
+            // By then the shell has asked for the turn of the next request.
+            setTimeout(() => {
+              isOfInstance = true;
+            });
+            return told;
+          };
+        } else if (path === removal) {
+          isOfInstance = false;
+          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+          while (!isOfInstance) {
+            await new Promise((next) => setTimeout(next));
+          }
+        } else if (path === session && globalThis.answerLate === undefined) {
+          const json = answer.json.bind(answer);
+          answer.json = async () => {
+            await new Promise((goOn) => {
+              globalThis.answerLate = goOn;
+            });
+            return json();
+          };
+        }
+        return answer;
+      };
+    },
+    [routes.removeDevice.path, routes.instance.path, routes.session.path],
+  );
   await pressed("devices.confirm.remove", where).click();
+  await where.waitForFunction(() => globalThis.answerLate !== undefined && location.pathname === "/");
+  await where.evaluate(() => globalThis.answerLate());
   // Nobody is signed in there any more, so the page speaks the language of the browser again.
   await title("device.not_paired", where).waitFor();
   assert.equal(new URL(where.url()).pathname, "/");
@@ -998,6 +1067,56 @@ async function removeDevices(where) {
   const kept = await where.evaluate(() => globalThis.inKept((store, done) => done(store.getAllKeys())));
   assert.ok(!kept.includes("device_member") && !kept.includes("session"), String(kept));
   assert.equal((await where.context().cookies()).length, 0);
+
+  // A notice comes while the list is read for the first time, and what is read for that has no answer: the first one is
+  // shown all the same.
+  await page.goto(`${ORIGIN}/profile`);
+  await page.evaluate((list) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (path, options) => {
+      if (path.startsWith(`${list}?`)) {
+        globalThis.fetch = real;
+        globalThis.isLost = true;
+        throw new TypeError("lost");
+      }
+      const answer = await real(path, options);
+      if (path === list) {
+        const json = answer.json.bind(answer);
+        answer.json = async () => {
+          await new Promise((goOn) => {
+            globalThis.answerList = goOn;
+          });
+          return json();
+        };
+      }
+      return answer;
+    };
+  }, routes.devices.path);
+  await page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true }).click();
+  await page.waitForFunction(() => globalThis.answerList !== undefined);
+  await page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }
+  });
+  await page.waitForFunction(() => globalThis.isLost === true);
+  await page.evaluate(() => globalThis.answerList());
+  await own().waitFor();
+  // The session ended, and the list is the first to hear of it.
+  const ended = { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" };
+  let isHeard = false;
+  const isOver = ({ pathname, search }) => {
+    isHeard ||= pathname === routes.devices.path;
+    return pathname === routes.devices.path || (isHeard && pathname === routes.session.path && search !== "");
+  };
+  await page.goto(`${ORIGIN}/profile`);
+  const link = page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true });
+  await link.waitFor();
+  await page.route(isOver, (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(ended) }));
+  await link.click();
+  await title("session.signed_out").waitFor();
+  await page.unroute(isOver);
 
   // The last one has words of its own, and may be kept.
   await open(page);

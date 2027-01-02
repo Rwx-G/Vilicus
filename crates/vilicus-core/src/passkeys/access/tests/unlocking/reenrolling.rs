@@ -7,7 +7,7 @@ use vilicus_proto::client::{
     ReenrollmentStep, ReenrollmentTest, SetupCode, TypedPassphrase, TypedReference,
 };
 use vilicus_proto::gateway::NewReenrollment;
-use vilicus_storage::{AlertDeliveryRow, PushDestinationRow, Refused};
+use vilicus_storage::{AlertDeliveryRow, PrivateDestinationRow, PushDestinationRow, Refused};
 use vilicus_types::{AlertDeliveryState, ErrorCode, ONE_TIME_TOKEN_LIFETIME, SESSION_IDLE};
 
 use super::at_host::NOES;
@@ -197,6 +197,25 @@ impl Home {
     ) -> impl Future<Output = Result<Reenrollment, ApiError>> + Send + use<> {
         let (access, session) = (self.core().access.clone(), back.session.clone());
         async move { access.complete_reenrollment(&session, nothing()).await }
+    }
+
+    /// Has `back` complete up to its last transaction, which waits for the writer until what is given first is dropped.
+    fn completes_later(
+        &self,
+        back: &Back,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        tokio::task::JoinHandle<Result<Reenrollment, ApiError>>,
+    ) {
+        // It asks for the audit log first, so its turn at the writer comes later than its first look.
+        let release = self.core().hold_the_writer();
+        let completing = self.core().runtime.spawn(self.completion(back));
+        let deadline = std::time::Instant::now() + LONG;
+        while self.core().access.0.known.try_lock().is_ok() {
+            assert!(std::time::Instant::now() < deadline, "it asks for nothing");
+            std::thread::sleep(MOMENT);
+        }
+        (release, completing)
     }
 
     fn ways(&self) -> Ways {
@@ -808,18 +827,10 @@ fn a_suspension_beside_the_last_step_wins() {
             };
             access.store_suspension(asked, owed).await
         };
-        let completion = home.completion(&back);
         let (suspended, completed) = if is_first {
-            home.in_this_order(suspension, completion)
+            home.in_this_order(suspension, home.completion(&back))
         } else {
-            // It asks for the audit log first, so its turn at the writer comes later than its first look.
-            let release = home.core().hold_the_writer();
-            let completing = home.core().runtime.spawn(completion);
-            let deadline = std::time::Instant::now() + LONG;
-            while home.core().access.0.known.try_lock().is_ok() {
-                assert!(std::time::Instant::now() < deadline, "it asks for nothing");
-                std::thread::sleep(MOMENT);
-            }
+            let (release, completing) = home.completes_later(&back);
             let suspending = home.core().runtime.spawn(suspension);
             drop(release);
             let both = async {
@@ -848,19 +859,15 @@ fn what_ends_before_it_is_stored_is_not_stored() {
     let before = home.ways();
     for is_root in [true, false] {
         let (back, _) = home.nearly_back();
-        let release = home.core().hold_the_writer();
-        let mut completion = Box::pin(home.completion(&back));
-        {
-            let _runtime = home.core().runtime.enter();
-            assert!(is_waiting(completion.as_mut()));
-        }
+        let (release, completing) = home.completes_later(&back);
         if is_root {
             home.core().access.end_reenrollment();
         } else {
             home.core().access.end_sessions_of(home.ella.member);
         }
         drop(release);
-        assert_eq!(home.core().wait(completion).map(drop), Err(ENDED));
+        let completed = home.core().wait(completing).expect("ran");
+        assert_eq!(completed.map(drop), Err(ENDED));
         assert_eq!(home.ways(), before);
         assert_eq!(home.stands(), HostEnrollment::Nothing);
     }
@@ -1179,6 +1186,49 @@ fn another_destination_is_taken_once_its_test_arrived() {
     home.completes(&back, nothing()).expect("back");
     assert_eq!(home.destination().topic, "new-phone");
     home.has_only(&back);
+    // The place from before is told too: a stranger who came back instead cannot lead the alerts away in silence.
+    let former = home.wizard.read(|tables| tables.former_destinations());
+    let topics: Vec<_> = former.iter().map(|row| row.topic.as_str()).collect();
+    assert_eq!(topics, ["of-ella"]);
+}
+
+/// AC3: a server that is no private one any more as the member comes back is not stored. They have another test sent.
+#[test]
+fn a_destination_that_nothing_goes_to_any_more_is_not_stored() {
+    let _alone = alone();
+    let home = Home::locked("reenroll-private");
+    let asked = PushDestination {
+        topic: "new-phone".to_owned(),
+        token: None,
+        ..push_destination()
+    };
+    let (host, port) = (asked.host.clone(), asked.port);
+    let named = host.clone();
+    home.wizard.read(move |tables| {
+        tables.set_private_destination(&PrivateDestinationRow {
+            host: named,
+            port,
+            range: "10.0.0.0/24".to_owned(),
+            named_at: noon(),
+        })
+    });
+    let (before, back) = (home.ways(), home.made());
+    home.has_a_test_sent(&back.session, ReenrollmentTest::Another(asked))
+        .expect("sent");
+    let reference = home.wizard.made.reference();
+    home.types_the_reference(&back.session, &reference)
+        .expect("confirmed");
+    let removed = move |tables: &CoreTables<'_>| tables.remove_private_destination(&host, port);
+    assert!(home.wizard.read(removed));
+    let refused = home.completes(&back, nothing());
+    assert_eq!(refused, Err(ApiError::PushTopicGuessable));
+    assert_eq!(home.ways(), before);
+    assert_eq!(home.destination().topic, "of-ella");
+    let next = home.step(&back.session);
+    assert!(
+        matches!(next, Ok(ReenrollmentStep::Destination(_))),
+        "{next:?}"
+    );
 }
 
 /// What the browser sends for a passkey is looked at as in any other registration, and the next one takes the place of one

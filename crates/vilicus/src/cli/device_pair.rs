@@ -36,6 +36,30 @@ pub(crate) const PAIR: HostCommand = HostCommand {
     run: pair,
 };
 
+/// What is different where a browser was paired by another command than this one.
+pub(super) struct Way {
+    /// The command, which is run again for a check that was cut off.
+    pub command: &'static str,
+    /// Where the README of the package tells of it.
+    pub section: &'static str,
+    /// What is said to the first no of the check.
+    pub once_more: &'static str,
+    /// What to do once the browser was taken away.
+    pub anew: &'static str,
+}
+
+const PAIRED: Way = Way {
+    command: PAIR_COMMAND,
+    section: "One more browser",
+    once_more: "\
+First make sure that it is the browser that showed the number, that it is no private window, and that the passkey can be used \
+there: the page /pair says how. Then let them try once more. If the page says that Vilicus does not know this browser, another \
+one was paired in its place: type no again.",
+    anew: "\
+If their passkey cannot be used there, or the browser kept nothing, that was all: run the command again once it can. If that \
+browser came from `sudo vilicus member reenroll`, run that command again in its place, and keep nothing that is not theirs.",
+};
+
 /// What may stand after the name of the command.
 pub(super) const WORDS: &str = "[<member>]";
 
@@ -56,10 +80,10 @@ fn pair(host: &mut dyn Host) -> Result<(), Failure> {
     // Before the terminal: root may look for what to do from a script.
     let name = instance(host)?;
     if let Some(member) = to_check(host)? {
-        return check_again(host, &name, &member);
+        return check_again(host, &PAIRED, &name, &member);
     }
     host.hold_finish()?;
-    let member = member(host)?;
+    let member = member(host, NEEDED)?;
     let who = shown_at_terminal(&member.name);
     host.restart_gateway().map_err(|_| {
         Failure::NotPaired(
@@ -90,12 +114,12 @@ fn pair(host: &mut dyn Host) -> Result<(), Failure> {
          yet, and nobody types a passphrase into it before this command has ended well.\n\
          Press Enter once the page went on: "
     ));
-    waited.map_err(|failure| unchecked(&who, &failure))?;
-    check(host, &name, &member)
+    waited.map_err(|failure| unchecked(&PAIRED, &who, &failure))?;
+    check(host, &PAIRED, &name, &member)
 }
 
 /// Whose browser was paired by a command that was cut off before the check, if one was.
-fn to_check(host: &mut dyn Host) -> Result<Option<FoundMember>, Failure> {
+pub(super) fn to_check(host: &mut dyn Host) -> Result<Option<FoundMember>, Failure> {
     match host.ask(AdminRequest::DeviceToCheck)? {
         AdminReply::DeviceToCheck { member } => Ok(member),
         _ => Err(Failure::OtherAnswer(Server::Core)),
@@ -103,8 +127,9 @@ fn to_check(host: &mut dyn Host) -> Result<Option<FoundMember>, Failure> {
 }
 
 /// The check that a command before was cut off from, once the operator says so.
-fn check_again(
+pub(super) fn check_again(
     host: &mut dyn Host,
+    way: &Way,
     name: &InstanceName,
     member: &FoundMember,
 ) -> Result<(), Failure> {
@@ -112,34 +137,43 @@ fn check_again(
     let typed = host.answer(&format!(
         "A browser was paired with {who}, and nobody checked yet that it is theirs. No other one is paired before. It is \
          done now, with {who} and that browser beside you: Vilicus restarts, and they sign in there.\n\
-         If that browser is not at hand, type yes, and then no when you are asked: it is taken away, and can be paired anew.\n\
+         If that browser is not at hand, type yes, and then no when you are asked: it is taken away, and you can begin anew.\n\
          Type yes to go on: "
     ));
     match typed {
         Ok(typed) if typed.trim().eq_ignore_ascii_case("yes") => {}
         Ok(_) => {
             return Err(Failure::NotPaired(format!(
-                "the browser that was paired with {who} is still not checked. Run `sudo {PAIR_COMMAND}` again for it."
+                "the browser that was paired with {who} is still not checked. Run `sudo {}` again for it.",
+                way.command
             )));
         }
-        Err(failure) => return Err(unchecked(&who, &failure)),
+        Err(failure) => return Err(unchecked(way, &who, &failure)),
     }
     host.hold_finish()?;
-    check(host, name, member)
+    check(host, way, name, member)
 }
 
 /// What is left when the check of the browser of `who` did not come to its end.
-fn unchecked(who: &str, failure: &Failure) -> Failure {
+pub(super) fn unchecked(way: &Way, who: &str, failure: &Failure) -> Failure {
+    let Way {
+        command, section, ..
+    } = way;
     Failure::NotPaired(format!(
         "a browser was paired with {who}, and nobody checked that it is theirs: {failure}\n\
-         Run `sudo {PAIR_COMMAND}` again, which goes straight to that check. Until then {who} types no passphrase into that \
-         browser. See \"One more browser\" in /usr/share/doc/vilicus/README.md."
+         Run `sudo {command}` again, which goes straight to that check. Until then {who} types no passphrase into that \
+         browser. See \"{section}\" in /usr/share/doc/vilicus/README.md."
     ))
 }
 
 /// Has `who` sign in in the browser that was paired, through a Gateway that is started again, and takes the browser back
 /// if they cannot.
-fn check(host: &mut dyn Host, name: &InstanceName, member: &FoundMember) -> Result<(), Failure> {
+pub(super) fn check(
+    host: &mut dyn Host,
+    way: &Way,
+    name: &InstanceName,
+    member: &FoundMember,
+) -> Result<(), Failure> {
     let (who, member) = (shown_at_terminal(&member.name), member.id);
     let told = format!(
         "\nNow check that it is the browser of {who}: a false page could have paired one of somebody else, and shown the \
@@ -161,16 +195,13 @@ fn check(host: &mut dyn Host, name: &InstanceName, member: &FoundMember) -> Resu
         signed_in: AdminRequest::PairedSignedIn { member },
         told,
         unseen,
-        once_more: "\
-First make sure that it is the browser that showed the number, that it is no private window, and that the passkey can be used \
-there: the page /pair says how. Then let them try once more. If the page says that Vilicus does not know this browser, another \
-one was paired in its place: type no again.",
+        once_more: way.once_more,
     };
     let checked = sign_in
         .ask(host)
-        .map_err(|failure| unchecked(&who, &failure))?;
+        .map_err(|failure| unchecked(way, &who, &failure))?;
     let Some(entry) = checked else {
-        return Err(taken_back(host, member, &who));
+        return Err(taken_back(host, way, member, &who));
     };
     host.say(&format!(
         "The browser of {who} is paired: they signed in there.\n{entry}"
@@ -182,28 +213,29 @@ one was paired in its place: type no again.",
 }
 
 /// Takes the browser of `member` back, with which `who` cannot sign in, and says what it may have been.
-fn taken_back(host: &mut dyn Host, member: Id, who: &str) -> Failure {
+fn taken_back(host: &mut dyn Host, way: &Way, member: Id, who: &str) -> Failure {
+    let Way { section, anew, .. } = way;
     let entry = match host.ask(AdminRequest::RemovePaired { member }) {
         Ok(AdminReply::PairedRemoved) => String::new(),
-        Ok(_) => return unchecked(who, &Failure::OtherAnswer(Server::Core)),
+        Ok(_) => return unchecked(way, who, &Failure::OtherAnswer(Server::Core)),
         // It is done, and only its entry is not there.
         Err(failure) if DONE.iter().any(|done| is_refused(&failure, done)) => {
             format!("\n{failure}")
         }
-        Err(failure) => return unchecked(who, &failure),
+        Err(failure) => return unchecked(way, who, &failure),
     };
     Failure::NotPaired(format!(
         "the browser that was paired is taken away again, and whoever has it cannot sign in any more. {who} could not sign in \
          with the one in front of them.\n\
-         If their passkey cannot be used there, or the browser kept nothing, that was all: run the command again once it can. \
+         {anew} \
          If their page said that Vilicus does not know this browser, take it that somebody is between it and Vilicus: do not \
-         use that browser, and if {who} typed their passphrase into it, they change it. See \"One more browser\" in \
+         use that browser, and if {who} typed their passphrase into it, they change it. See \"{section}\" in \
          /usr/share/doc/vilicus/README.md.{entry}"
     ))
 }
 
 /// The name of the instance, under which a browser opens it.
-fn instance(host: &mut dyn Host) -> Result<InstanceName, Failure> {
+pub(super) fn instance(host: &mut dyn Host) -> Result<InstanceName, Failure> {
     let name = match host.ask(AdminRequest::Status)? {
         AdminReply::Status(SetupStatus::Done(administrator)) => administrator.name,
         AdminReply::Status(SetupStatus::Pending(_) | SetupStatus::Closed) => None,
@@ -222,17 +254,17 @@ This pairs one more browser with a member of the household. You need:
 Vilicus restarts for it: whoever uses it now waits a moment.
 ";
 
-/// The member whom the operator names, on the command line or when asked.
-fn member(host: &mut dyn Host) -> Result<FoundMember, Failure> {
+/// The member whom the operator names, on the command line or when asked. `needed` is said before.
+pub(super) fn member(host: &mut dyn Host, needed: &str) -> Result<FoundMember, Failure> {
     if let Some(name) = unlock::member(host.words()) {
         let name = name.to_owned();
         let AdminReply::MemberFound(member) = host.ask(AdminRequest::FindMember { name })? else {
             return Err(Failure::OtherAnswer(Server::Core));
         };
-        host.answer(&format!("{NEEDED}\nPress Enter to go on. "))?;
+        host.answer(&format!("{needed}\nPress Enter to go on. "))?;
         return Ok(member);
     }
-    let mut question = format!("{NEEDED}\nThe name of the member, as the household sees it: ");
+    let mut question = format!("{needed}\nThe name of the member, as the household sees it: ");
     for _ in 0..TRIES {
         let name = host.answer(&question)?;
         match host.ask(AdminRequest::FindMember { name }) {
@@ -255,22 +287,34 @@ fn member(host: &mut dyn Host) -> Result<FoundMember, Failure> {
 /// The code that the passphrase of `member` gives.
 fn code(host: &mut dyn Host, member: &FoundMember, who: &str) -> Result<PendingPairing, Failure> {
     let request = AdminRequest::BeginPairing { member: member.id };
-    let mut question = format!(
+    let question = format!(
         "\nNow {who} types their own passphrase, the one they unlock with. It is not shown, and it goes into no page: the \
          page asks for the code alone. The code comes next, and is good for {} minutes: have the page ready.\n\
          Passphrase, or Enter alone to stop: ",
         PAIRING_CODE_LIFETIME.as_secs() / 60
     );
+    let none = ("No browser was paired.", PAIR_COMMAND);
+    match own_passphrase(host, &request, (who, question), none)? {
+        AdminReply::PairingBegun(pending) => Ok(pending),
+        _ => Err(Failure::OtherAnswer(Server::Core)),
+    }
+}
+
+/// What the Core answers to `request` with the passphrase that `who` types at `question`, in a few tries. Without one the
+/// command ends, which says that `nothing` was done, and which command begins anew.
+pub(super) fn own_passphrase(
+    host: &mut dyn Host,
+    request: &AdminRequest,
+    (who, mut question): (&str, String),
+    (nothing, command): (&str, &str),
+) -> Result<AdminReply, Failure> {
     for _ in 0..TRIES {
         let typed = host.secret(&question)?;
         if typed.as_ref().is_empty() {
-            return Err(Failure::NotPaired(
-                "nothing was typed. No browser was paired.".to_owned(),
-            ));
+            return Err(Failure::NotPaired(format!("nothing was typed. {nothing}")));
         }
         match host.ask_with_secret(request.clone(), &typed) {
-            Ok(AdminReply::PairingBegun(pending)) => return Ok(pending),
-            Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
+            Ok(reply) => return Ok(reply),
             Err(failure) if is_refused(&failure, "admin.wrong_passphrase") => {
                 question = format!(
                     "That is not the passphrase of {who}. The next try waits a moment, longer each time.\nThe passphrase again: "
@@ -284,7 +328,7 @@ fn code(host: &mut dyn Host, member: &FoundMember, who: &str) -> Result<PendingP
         }
     }
     Err(Failure::NotPaired(format!(
-        "no right passphrase was given. No browser was paired. Run `sudo {PAIR_COMMAND}` again: nothing locks for good."
+        "no right passphrase was given. {nothing} Run `sudo {command}` again: nothing locks for good."
     )))
 }
 

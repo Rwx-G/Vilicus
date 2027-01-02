@@ -1140,6 +1140,50 @@ async function removeDevices(where) {
   await page.waitForFunction(() => globalThis.isLost === true);
   await page.evaluate(() => globalThis.answerList());
   await own().waitFor();
+  // The other way round: the first one is lost while another is under way, whose answer leaves nothing of the error.
+  await page.goto(`${ORIGIN}/profile`);
+  await page.evaluate((list) => {
+    const real = globalThis.fetch;
+    const mayFail = new Promise((goOn) => {
+      globalThis.loseFirst = goOn;
+    });
+    const mayAnswer = new Promise((goOn) => {
+      globalThis.answerNext = goOn;
+    });
+    globalThis.fetch = async (path, options) => {
+      const answer = await real(path, options);
+      const json = answer.json.bind(answer);
+      if (path === list) {
+        answer.json = async () => {
+          globalThis.isFirstHeld = true;
+          await mayFail;
+          throw new TypeError("lost");
+        };
+      } else if (path.startsWith(`${list}?`)) {
+        answer.json = async () => {
+          globalThis.isNextHeld = true;
+          await mayAnswer;
+          return json();
+        };
+      }
+      return answer;
+    };
+  }, routes.devices.path);
+  await page.getByRole("link", { name: textIn(spoken, "devices.title"), exact: true }).click();
+  await page.waitForFunction(() => globalThis.isFirstHeld === true);
+  await page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }
+  });
+  await page.waitForFunction(() => globalThis.isNextHeld === true);
+  await page.evaluate(() => globalThis.loseFirst());
+  const saidOfIt = page.locator("vilicus-devices").getByRole("status");
+  await saidOfIt.getByText(/\S/).waitFor();
+  await page.evaluate(() => globalThis.answerNext());
+  await own().waitFor();
+  assert.equal((await saidOfIt.textContent()).trim(), "");
   // The session ended, and the list is the first to hear of it.
   const ended = { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" };
   let isHeard = false;

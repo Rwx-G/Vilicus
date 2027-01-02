@@ -144,6 +144,10 @@ class Devices extends Component {
 
   private put(reading: number, { devices }: DeviceList): void {
     this.shown = reading;
+    if (this.devices === null) {
+      // That there was no list is no longer so. What became of a removal stays.
+      this.said = null;
+    }
     this.devices = devices;
   }
 
@@ -171,12 +175,12 @@ class Devices extends Component {
     }
     this.isTrying = true;
     const outcome = await change(routes.removeDevice, { device: id }, isRemovedDevice);
-    this.isTrying = false;
     if (outcome.kind === "answered" && outcome.answer.was_this) {
       await forgetRemoved(id);
       this.dispatchEvent(new Event("removed"));
       return;
     }
+    this.isTrying = false;
     if (outcome.kind === "answered") {
       this.say("devices.removed", false);
     } else if (isInDoubt(outcome)) {

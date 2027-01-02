@@ -100,7 +100,7 @@ The owner decided on 2026-12-31 that pairing goes through the host only for now,
 ## Open points
 
 - A false page that is there from the beginning shows the number of its own key. The sign-in at the end finds it when it paired another browser, unless the Gateway is taken over again after both starts. It does not find a page that made the key, kept a copy and put the same key into the browser (R238).
-- No release ships this command without Story 9.8: until then only the browser that was just paired can be removed. Stories 9.8 and 13.6 say so.
+- No release ships this command without Story 9.8, in which a member removes any of their browsers (D220). Story 13.6 says so.
 - For the trial on real devices (Story 14.4): the passkey of an old phone used in a new one, of an iPhone in an Android tablet, and Firefox on Linux, which may not offer a phone at all.
 - A member whose only passkey is bound to one computer can use no other until Story 9.9 (R240).
 - Two members of one name could not be told apart, and the command would refuse both. The Core stores no two of one name since Story 9.5, and `core.db` does not refuse them.

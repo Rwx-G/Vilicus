@@ -221,6 +221,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D215 | SQLCipher 4.22.0, for the fixes of SQLite 3.55.0 | Proposed |
 | D202 | Swap that is not encrypted, and hibernation | Point 5 accepted; the others proposed |
 | D206 | A further browser, paired from the host | Proposed; that pairing goes through the host alone for now is decided |
+| D220 | A member lists their devices and removes any of them | Proposed |
 | D218 | The kill switch: stopped in memory first, stored next, lifted by an adult alone | Proposed |
 
 ## D1. Rust, single binary, no container requirement
@@ -2107,6 +2108,30 @@ Not in this version: pending requests (Story 10.6), and rules, playbooks, schedu
 
 Risks R274 to R277 and threats T273 to T276.
 
+## D220. A member lists their devices and removes any of them
+
+Made by Story 9.8. **Proposed.** Carries out FR-16 and FR-50, builds on D52, D59, D184, D187, D200, D206 to D210. That a session is enough, with no step-up, was settled by FR-50.
+
+**1. The last use is the last sign-in.** Context: the criterion asks for the last use of each device, and a session sends a request every few seconds. Decision: `core.db` keeps for each device when somebody last signed in on it, written in the transaction of the sign-in, and the list says besides whether somebody is signed in there now. A device on which nobody signed in since it was paired says that. What it gives up: up to 12 hours of precision, the longest a session lasts. Alternative: a write at each request, or every few minutes, which has the disk of the host work for as long as a page is open.
+
+**2. Dates, and no names.** Decision: a device has no name in the list and no kind, and the one that the member looks at is marked. Alternative: what the browser says it is. It gives up that nothing in the list was chosen by whoever paired the device: a stranger would call theirs as the member's is called. Alternative: a name the member gives when they pair it. It gives up a pairing with one thing less to type, and can be added later. A member who removes the wrong one pairs it again (R283).
+
+**3. The browser one uses, and the last one, can be removed.** Decision: both go as any other. The session ends, the page forgets the key of the member and says that the browser is not paired, and what the administrator has in the same browser stays. Before it, the page says which of the two cases it is, and that only `vilicus device pair` at the server brings a browser back. Alternative: to refuse the last one, as the last passkey is refused. It gives up that a member who gives their only computer away can take its access back; a device is made anew with a passkey and a passphrase, which a passkey is not.
+
+**4. What ends with a device, and what does not.** Decision: its sessions end before the answer, with their streams, the step-ups that wait in them and every login that is under way, also those of others, who begin again. The capability tokens that act for the member are revoked, as when a passkey is removed (D207, point 2): whoever had a lost browser may have begun what they act for, and a token does not say in which browser it was. The same goes for a browser that root takes away at the check of `vilicus device pair` (D206). The other sessions, the unlock window, the passkeys and the alert destinations are not of the device and stay. The page says so of the passkeys, the window and the tasks. What it gives up: a task of an assistant ends each time an old browser is put away, and a passkey on a lost computer is still good in another browser of the member until they remove it under "Your account". Alternative: to lock the member as well, which stops everything else that is done for them too. Alternative: to leave the tokens, by which a stranger's task goes on.
+
+**5. Of two browsers that remove each other at once, one is left.** Decision: a removal asks whether its own session lasts once it is its turn, and not only when it comes in. Alternative: to let both go through, after which the member has none.
+
+**6. Every adult is told.** Context: FR-56 and the capability matrix want an alert for what adds a way in, and a removal takes one away. Decision: there is an alert all the same, in the transaction of the removal. It is the one for a change of an account (D207, point 7), with a kind of change of its own and how many passkeys and devices are left. Somebody at an open session can keep the member out by removing their browsers, and then no page is left to tell them (R282). What it gives up: an alert for each old browser that is put away. Alternative: the audit log alone, which the member reads in a browser.
+
+**7. The entry.** Decision: a removal is `member.remove_device`, told to the member as their own doing and to nobody else of the household. It is in the emergency set (D59): the entry is kept in `core.db` in the transaction and goes to the writer or to the reserve of the spool. If no entry can be made at all, the removal goes on and the instance admin is alerted. Alternative: to refuse it then, which leaves a stolen browser in.
+
+**8. The administrator has no list.** Decision: they have one browser, which their recovery replaces (D189), and the two requests are not found for them. Alternative: a list with one row, which can only lock them out.
+
+**9. A browser that root has yet to check removes none.** Context: a browser that `vilicus device pair` paired is used once before root says whether it is the right one, and a no takes it away (D206). Decision: until then it removes no device, itself included, by the rule of D207, point 9. Somebody who was let in by mistake could otherwise take away every other browser of the member, and the no would bring none back. The other browsers can remove it, and the command says then that there is nothing to check. What it gives up: a member who pairs a browser since they lost the one before removes that one a minute later. Alternative: to let it through, since a removal is urgent.
+
+Risks R282 to R284 and threats T281 to T283.
+
 ## D206. A further browser, paired from the host
 
 Made by Story 9.7. The owner decided on 2026-12-31 that pairing goes through the host only for now, without OPAQUE and without a new dependency; how, the points below, is **Proposed**, the choice of the author. Completes D77, D184, D200 and D204. Amends D122: a code of `vilicus device pair` is no OPAQUE password, and nothing of OPAQUE is registered on the host. What D122 and D123 say of OPAQUE is for the codes of a paired browser (Story 9.15), and none of its libraries is added before.
@@ -2133,4 +2158,4 @@ Who holds the request up has to choose a key before they learn anything of the f
 
 **6. What is told.** Decision: the terminal and an alert to every adult, the member among them, say how many passkeys and devices there are now. The opened pairing, the number and the device are entries of the audit log, each failed try too, and the alert, the device and its entries are stored in one transaction. The name that was typed is in no entry, since it may be the passphrase by mistake. The member whose browser it is reads each of these in their view of the log, done or refused, and nobody else does (D209): the commands that name the member, those about the pairing that is under way, and the question whose browser waits, once it found one. What came of the passphrase that was typed, the wrong one, the code that a browser brought and the device, is told as done by somebody at the server. A number or an end of a pairing while none is under way, and a code that is wrong, name nobody and are shown to nobody. A browser that root takes away has the entry of the command alone, since one of the member would say that they did it; the command is of the emergency set, as the removal of a device is (`architecture.md`, section 17).
 
-**7. The page keeps its key only once the Core paired it.** Decision: it asks every two seconds what became of it, by the random id the Core gave the key, and puts the key in the place of the one that is there for a member only then. It is told for a day after the pairing, an assumption. A page that is closed before has lost its key: the member cannot sign in there, and point 2 takes the device away. Any other device than the one that was just paired is removed with Story 9.8, and no release ships this command without that story.
+**7. The page keeps its key only once the Core paired it.** Decision: it asks every two seconds what became of it, by the random id the Core gave the key, and puts the key in the place of the one that is there for a member only then. It is told for a day after the pairing, an assumption. A page that is closed before has lost its key: the member cannot sign in there, and point 2 takes the device away. Any other device than the one that was just paired is removed in the list of Story 9.8 (D220), and no release ships this command without that story.

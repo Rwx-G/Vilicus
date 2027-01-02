@@ -2,7 +2,7 @@
 title: 'List and remove devices'
 epic: 9
 story: 8
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-16, FR-50, D52, D59]

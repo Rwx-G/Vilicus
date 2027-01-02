@@ -461,7 +461,7 @@ A member can pair another browser with a short-lived code issued by `vilicus dev
 - A code of `vilicus device pair` pairs nothing by itself: the new browser shows a number made from its key, which is typed at the host, and a key with another number is not stored. A code of a paired device is bound to the new browser's key exchange by a password-authenticated key exchange, so a party that observes or relays network traffic cannot use it. A compromised Gateway, which serves the page's code, can still show the number of its own key, or capture the code (section 8.2).
 - A newly paired browser cannot issue pairing codes for 24 hours.
 - A browser paired with `vilicus device pair` is told to the member and to every other adult on the out-of-browser notification channel, and in the client once it lists alerts.
-- A member can list and remove their devices; removal revokes the device's sessions immediately.
+- A member can list and remove their devices; removal revokes the device's sessions immediately. The list says when each was paired and last signed in on, and every adult is told of a removal on the out-of-browser notification channel (D220).
 
 #### FR-17: Web session hardening [V0.1]
 

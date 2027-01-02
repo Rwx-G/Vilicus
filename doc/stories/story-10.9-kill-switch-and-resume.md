@@ -103,4 +103,10 @@ Tests without a place are in `crates/vilicus-core/src/passkeys/access/tests/kill
 
 **Before that merge, on `923bf5ef`:** the browser tests of the client and of the passkeys in both browsers, the checks of `ci/`, and the gates `package-setup-makes-the-administrator` and `testbed-instances` in the VM. All passed. The time of AC3 and the comparison with `webauthn-rs` were taken on `4e8e02a8`.
 
-**What did not run:** the whole tests of the workspace in one run; the previous versions of the browsers; `administrator.sh` with the steps of Story 9.7 and of this one together; the mutations; the tests 100 times under load, but for some of `instances` and of the kill switch on an earlier state of the branch, where none failed.
+**Mutations, on `ff032b49` and then with the tests of `5f04d28e`:** 42 places of the Core were changed, one at a time, and each makes a test fail. The first run left five that none held, which have four new tests: `what_was_triggered_has_an_entry_of_the_emergency_set`, `one_that_is_not_stored_is_shown_as_that`, `it_is_shown_while_a_read_does_not_end` and `a_start_that_comes_before_the_cut_has_another_process` (`instances/tests.rs`). One more, a start that waits for systemd, left its test hanging, which has a limit now.
+
+**Under load, on `3dc18339`:** 43 tests of `vilicus-core`, those of the kill switch and of what ends with it, ran 100 times each, eight at once beside four loops that keep the processors busy. None failed.
+
+**`vilicus status`, on `e7231b64`:** clippy of the workspace, all tests of `vilicus-proto`, `vilicus-core`, `vilicus` and the fuzz crate, the checks of `ci/`, and the gate `package-setup-makes-the-administrator` with the steps of Story 9.7 and of this one together. All passed. Five mutations of it were caught.
+
+**What did not run:** the whole tests of the workspace in one run; the previous versions of the browsers.

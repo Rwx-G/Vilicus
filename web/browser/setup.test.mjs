@@ -1422,6 +1422,8 @@ async function changeAccount() {
     await shown("profile.title").waitFor();
   };
   const passkeys = page.locator("ul.passkeys > li");
+  /** What the page reads by itself has more behind the path. */
+  const isOfSession = (url) => url.pathname === routes.session.path;
 
   const [administrates] = await held.passkeys();
   await page.goto(`${ORIGIN}/`);
@@ -1449,13 +1451,13 @@ async function changeAccount() {
   const answer = await (await read).json();
   assert.equal(answer.account.value.has_household, true);
   answer.account.value.has_household = false;
-  await page.route(`**${routes.session.path}`, (route) => route.fulfill({ json: answer }));
+  await page.route(isOfSession, (route) => route.fulfill({ json: answer }));
   await goToProfile();
   await page.getByText(said("profile.passphrase.not_admitted"), { exact: true }).waitFor();
   await page.getByText(said("profile.passphrase.not_admitted.meanwhile"), { exact: true }).waitFor();
   assert.equal(await page.getByText(said("profile.passphrase.locked"), { exact: true }).count(), 0);
   await shoot("profile-not-admitted");
-  await page.unroute(`**${routes.session.path}`);
+  await page.unroute(isOfSession);
   await goToProfile();
   await page.getByText(said("profile.passphrase.locked"), { exact: true }).waitFor();
 
@@ -1537,7 +1539,7 @@ async function changeAccount() {
   // Nor does a passkey that is due take it away before they give it: then it is asked for.
   const due = { code: "session.unproven", message_key: "error.session.unproven", retry_class: "not_retryable" };
   const isDue = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(due) });
-  await page.route(`**${routes.session.path}`, isDue);
+  await page.route(isOfSession, isDue);
   await page.route(`**${routes.changePassphrase.path}`, isDue);
   const told403 = page.waitForResponse((response) => new URL(response.url()).pathname === routes.session.path);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
@@ -1546,7 +1548,7 @@ async function changeAccount() {
   assert.equal(await page.getByLabel(said("passphrase.chosen"), { exact: true }).inputValue(), next);
   await pressed("enroll.passphrase.give").click();
   await shown("session.unproven").waitFor();
-  await page.unroute(`**${routes.session.path}`);
+  await page.unroute(isOfSession);
   await page.unroute(`**${routes.changePassphrase.path}`);
   await goToProfile();
   await fill(ella.passphrase, next, "passphrase.known.no");

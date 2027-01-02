@@ -606,6 +606,9 @@ gets "and unlocks" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlo
 # --- Story 10.9, AC1, AC4 and AC5: root stops everything, which holds over a restart, and the adult resumes with their passkey
 root_runs "everything is stopped" 0 killswitch
 shows "Root cannot"
+root_runs "vilicus status says so" 5 status
+shows "The kill switch holds since"
+shows "Root cannot"
 does signed GET /api/v1/session
 case $came in "200 "*unlocked_minutes*) failed "what they unlocked is open" ;; "200 "*) echo "ok: signed in, and locked" ;; *) failed "got '$came'" ;; esac
 sudo systemctl restart vilicus.target
@@ -613,6 +616,8 @@ wait_for "the name answers" answers
 gets "the member signs in again" 200 '"name":"Ella"' sign-in
 gets "the switch holds over a restart" 200 '"is_kept":true' signed GET /api/v1/kill-switch
 switch=$(value switch)
+root_runs "and so does vilicus status" 5 status
+shows "The kill switch holds since"
 gets "and they unlock as before" 200 '"unlocked_minutes":60' signed POST /api/v1/unlock "$unlocks"
 gets "they ask to resume" 200 request_id signed POST /api/v1/kill-switch/resume "{\"switch\":\"$switch\"}"
 gets "it holds until they confirm" 200 "$switch" signed GET /api/v1/kill-switch
@@ -620,6 +625,8 @@ gets "they ask again" 200 request_id signed POST /api/v1/kill-switch/resume "{\"
 gets "and confirm with their passkey" 200 done confirm "${came#* }"
 does signed GET /api/v1/kill-switch
 is "nothing is stopped any more" "$came" '200 {}'
+shown=$(sudo /usr/bin/vilicus status </dev/null 2>&1) || true
+is "vilicus status answers, and says nothing of it" "$(echo "$shown" | grep -ciE '^Processes|kill switch')" 1
 suspend="-- /usr/bin/vilicus member suspend"
 root_runs "without a terminal nobody is suspended" 1 member suspend
 at_a_terminal "nobody is without a yes" 1 expect "1. Ella" send '1\n' expect "NOBODY COULD LIFT IT" send 'no\n' $suspend

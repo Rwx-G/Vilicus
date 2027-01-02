@@ -9,7 +9,7 @@ use vilicus_proto::health::{
 };
 use vilicus_storage::{
     AdministratorRow, AlertRecipient, AuditCheckRow, AuditDifferenceRow, AuditLossRow,
-    AuditSinkRow, AuditWatchRow, CoreStore, CoreTables, create_core,
+    AuditSinkRow, AuditWatchRow, CoreStore, CoreTables, KillSwitchRow, create_core,
 };
 use vilicus_types::{AvailabilityState, ModuleName, Partition, TimeZoneName};
 
@@ -223,6 +223,7 @@ fn what_waits_in_core_db_is_told() {
             .expect("read")
     };
     let nothing = KeptHealth {
+        kill_switch_since: None,
         suspension: None,
         is_log_cut: false,
         is_log_replaced: false,
@@ -345,6 +346,16 @@ fn what_waits_in_core_db_is_told() {
     };
     let sent = told(&|on| on.set_audit_sink(&sink(None, Some(ends))));
     assert_eq!(sent.audit_sink, Some(away));
+
+    let stopped = told(&|on| {
+        on.set_kill_switch(&KillSwitchRow {
+            id: ella(),
+            triggered_at: ends,
+        })
+    });
+    assert_eq!(stopped.kill_switch_since, Some(ends));
+    let resumed = told(&|on| on.lift_kill_switch());
+    assert_eq!(resumed.kill_switch_since, None);
 
     // The administrator had a destination, and has none that works.
     let unreached = told(&|on| {

@@ -274,6 +274,7 @@ fn well() -> InstanceHealth {
         entry: EntryState::InLog,
         core_db: CoreDbState::Answers,
         is_starting: false,
+        is_stopped: false,
         wrappers: Some(WrappersState::Opens),
         log_end: LogEnd::Compared,
         gateway: GatewayHealth::Alive {
@@ -282,6 +283,7 @@ fn well() -> InstanceHealth {
         setup: Some(SetupStatus::Done(administrator(None))),
         first_member: None,
         kept: Some(KeptHealth {
+            kill_switch_since: None,
             suspension: None,
             is_log_cut: false,
             is_log_replaced: false,
@@ -725,6 +727,7 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         "audit acknowledge",
         "audit verify",
         "bootstrap finish",
+        "killswitch",
     ] {
         assert!(
             COMMANDS.iter().any(|one| one.to_string() == command),
@@ -736,6 +739,49 @@ fn what_needs_somebody_comes_first_with_what_helps() {
         said.contains("They do not reach the instance admin, since <7>."),
         "{said}"
     );
+}
+
+/// D218: that the kill switch holds is told with how it is resumed, and whether a restart ends it, as far as that is known.
+#[test]
+fn a_kill_switch_that_holds_is_told_with_the_way_back() {
+    let once_more = "`sudo vilicus killswitch` once more before any restart";
+    let first_of = |(said, status): (String, u8)| {
+        assert_eq!(status, 5, "{said}");
+        let (first, _) = said.split_once("\nProcesses\n").expect("the first section");
+        let first = first.to_owned();
+        for always in [
+            "no assistant and no plugin may do anything",
+            "An adult has them act again",
+            "with their passkey",
+            "Root cannot",
+        ] {
+            assert!(first.contains(always), "no '{always}' in {first}");
+        }
+        first
+    };
+    // Also when the memory of the Core does not know it yet, just after a start.
+    for is_stopped in [true, false] {
+        let first = first_of(but(|on| {
+            on.is_stopped = is_stopped;
+            on.kept.as_mut().expect("there").kill_switch_since = Some(at(9));
+        }));
+        assert!(first.contains("The kill switch holds since <9>"), "{first}");
+        assert!(!first.contains(once_more), "it is stored: {first}");
+        assert!(!first.contains("\n  2. "), "one alone: {first}");
+    }
+    let first = first_of(but(|on| on.is_stopped = true));
+    assert!(first.contains("HOLDS, AND IS NOT STORED"), "{first}");
+    assert!(first.contains(once_more), "{first}");
+    let first = first_of(but(|on| {
+        on.is_stopped = true;
+        on.core_db = CoreDbState::Late;
+        on.kept = None;
+    }));
+    assert!(
+        first.contains("whether it is stored, is not known"),
+        "{first}"
+    );
+    assert!(first.contains(once_more), "{first}");
 }
 
 /// AC3: a migration that runs is shown, and is nothing to see to.

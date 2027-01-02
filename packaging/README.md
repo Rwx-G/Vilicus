@@ -373,6 +373,8 @@ every member unlocked is locked. Members can sign in, unlock and pair a browser 
   mistake asks an adult. What they were doing is not taken up again.
 - **It holds over a restart**, unless the command says that it could not be stored: then it holds until Vilicus is started again.
   Settle what keeps the Core from its data directory, a full disk for instance, and run the command once more before any restart.
+- **`sudo vilicus status` says that it holds**, since when, and how it is resumed, and ends with 5 until then. It also says when it is
+  not stored. Who triggered it is in the alert that the adults get.
 - **When no adult can sign in any more**, the assistants stay stopped until one has a passkey again.
 - **What they already sent or changed stays as it is.** A change that was being made at that moment may still be made.
 - When the command gets no answer, run it again, which does no harm. If no answer comes again, stop `vilicus.target`: that stops
@@ -1024,11 +1026,11 @@ that the unit of whom it asks listens on the administration socket: when it refu
 before you try again.
 
 `vilicus status` says how the instance is, and unlocks nothing. What you have to see to comes first, each with the command or
-the page that helps; then the processes, the certificate, the audit log with the date and the result of the last check of its chain, whether the remote audit
+the page that helps, a kill switch that holds among it; then the processes, the certificate, the audit log with the date and the result of the last check of its chain, whether the remote audit
 sink takes its records and since when it does not (never where it is), whom the
 alerts do not reach, the module files whose migration failed or runs, the events that a module did not take, the members, and the setup. It is of use when something
 does not run as well: it waits no longer than about ten seconds for whoever hangs, and says what it could not ask. Only the
-Core knows the setup, the members and the alerts, so without it those are not told. On a host without a TPM it also
+Core knows the setup, the members, the alerts and the kill switch, so without it those are not told. On a host without a TPM it also
 says, Core or not, what is wrong with the secret the keys are sealed under ("The machine id" above). What it could not look at, or not lately,
 is never told as well: a chain that was not checked for two weeks is something to see to, whatever the last check found.
 

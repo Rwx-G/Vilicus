@@ -59,7 +59,8 @@ So that a lost or retired browser loses its access at once.
 
 - `crates/vilicus-core/src/passkeys/access/devices.rs` has the list and the removal. Its module text says what ends with a device and what stays.
 - `core.db` has one more column, `devices.signed_in_at`, which the transaction of a sign-in writes. Its schema is not released, so there is no migration.
-- The page is `web/src/devices.ts`, at `/devices`, with a link under "Your account" (Story 9.9), whether or not the data of the member is unlocked.
+- The page is `web/src/devices.ts`, at `/devices`, with a link under "Your account" (Story 9.9), whether or not the data of the member is unlocked. The link is part of that page's own account, beside the number of devices: below it, it moved as the account was read, and a press at that moment was lost.
+- A browser that was removed speaks the language that it prefers, no more that of its member, whatever the page heard first of the end of the session. An answer from before the removal changes nothing any more.
 - The alert is that of Story 9.9 for a change of an account, with one more kind of change, `device_removed`. What may be changed in which session is its rule too (`Access::may_change_account`), asked in the transaction that removes.
 - A browser that removed itself forgets the key and the session of the member, and not what the administrator has in the same browser. One that was removed from elsewhere keeps its key, as decided before this story: a refusal that somebody puts in its way must not take a good key from it.
 - A browser from `vilicus device pair` that waits for its check is in the list too. Removed there, the command finds nothing to check any more and says so.

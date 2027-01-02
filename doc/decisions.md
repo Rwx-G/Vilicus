@@ -198,7 +198,7 @@ Status: design phase, no code yet. Revision 2. Short records in an ADR style: co
 | D192 | What the remote audit sink is sent, and how its copy is used | Accepted |
 | D193 | The first member: two accounts in one browser, and what is stored when | Accepted |
 | D194 | A clock jump, seen and acknowledged by an adult | Accepted |
-| D195 | What `vilicus status` says, and the weekly check of the audit chain | Accepted; points 14, 19 and 21 and the changes after the review to points 1 to 13 proposed |
+| D195 | What `vilicus status` says, and the weekly check of the audit chain | Accepted; points 14, 19, 21 and 22 and the changes after the review to points 1 to 13 proposed |
 | D196 | The passkey of the administrator is checked in a clean window, and the destination again | Accepted |
 | D197 | A second copy of the secret of the host, and the way back | Accepted |
 | D204 | Another adult from the host, up to their enrollment | Proposed |
@@ -1522,7 +1522,7 @@ Alternatives. Another adult than the one who gains: a household of one or two ad
 
 ## D195. What `vilicus status` says, and the weekly check of the audit chain
 
-Made by Story 11.1. Completes D164, D168, D169, D173, D174 and D189. Points 1 to 13 were accepted by the owner on 2026-12-26, and points 15 to 18 and 20 on 2026-12-31. Points 14, 19 and 21, and what points 1, 4, 6, 8, 11 and 12 say with "after the review", are proposed.
+Made by Story 11.1. Completes D164, D168, D169, D173, D174 and D189. Points 1 to 13 were accepted by the owner on 2026-12-26, and points 15 to 18 and 20 on 2026-12-31. Points 14, 19, 21 and 22, and what points 1, 4, 6, 8, 11 and 12 say with "after the review", are proposed.
 
 **1. One report, with what is wrong first.** Decision: what root has to see to comes first, each with the command or the page that helps; then the processes, the audit log, whom the alerts do not reach, the module files, the members and the setup. It is read from the state as it is, and, after the review, never from the list of the alerts: that list has a bound, most alerts are events that stay in it long after somebody saw to them, and a status that counts them never says that nothing is wrong. Alternative: to count the open alerts. What it gives up: an event that has no state is on the page of the alerts alone. What an unlock found of the write counter is such an event, and is kept beside `core.db`'s other state for this (point 18).
 
@@ -1565,6 +1565,8 @@ Made by Story 11.1. Completes D164, D168, D169, D173, D174 and D189. Points 1 to
 **20. A watchdog for the Gateway.** Decision: `WatchdogSec=30`, as the Core has. The word to systemd comes from the same loops as that to the Core, not from a timer beside them, so one that hangs is ended and started again, and so is one of which a loop has ended, but for that of the setup, which ends in order. That all places are taken is no reason to end it.
 
 **21. The secret of the host (D197).** Decision: the command looks at it itself, beside the three it asks and for ten seconds at most, so it is told without the Core too. A secret that is gone or of another machine id, and a key that does not open, stand first, since they may be why the Core does not run. A copy that is missing, or that opens the keys no more, is to be seen to until the next start made one. What could not be looked at is told as that, and ends with 5: that systemd did not tell its version, that the copy could not be tried, that a restoration at another terminal holds the files. All of these end with 5 and not with 3, which is for the audit log (point 18). A version of systemd that nobody tried is told in a section of its own and is no finding: root can do nothing about it, nothing depends on it while the machine id stays, and a 5 that never ends would hide the next one (R207). Alternative: 5 for it too, which tells a monitor of the upgrade that brought it, once and then for good.
+
+**22. The kill switch (D218).** Decision: while it holds, the status says so among what there is to see to, with the time it was triggered last, and that an adult has the assistants and the plugins act again with their passkey, which root cannot. It ends with 5, as every step does that waits for somebody in the browser. It does not say who triggered it: the alert has that, and the adults get it. It tells three states apart: stored; not stored, so that a restart ends it, with the command that stores it; and a `core.db` that does not say, when only the memory of the Core knows that it holds. Before the Core has read it after a start, what `core.db` has counts. Without the Core it is among what is not known. Alternative: 0 and a section of its own, as for a version of systemd that nobody tried (point 21), since root can do nothing here either. It gives up that a monitor notices that nothing acts any more, and that the switch is not stored, where root has something to do. What the choice gives up: a household that leaves everything stopped for weeks has a 5 for as long, which hides the next small one (R207).
 
 ## D196. The clean window, and the destination confirmed again
 
@@ -2104,7 +2106,7 @@ Consequences: no migration is needed. SQLCipher 5 is announced as imminent, with
 
 **11. Everybody reads in the audit log that it happened, and not by whom.** A trigger from the host, a trigger by a member and a resume are in the view of every member (D209), since each ends or begins again what assistants do for them. Of another member it says "somebody else with an account". Who it was is in the alert, which the adults get. Alternative: to name the member to everybody. It gives up that a child who pulled the switch, or an adult, is not shown to the others for it. What the choice gives up: a member who is no adult has to ask.
 
-Not in this version: pending requests (Story 10.6), and rules, playbooks, scheduled tasks and connector units, which do not exist yet. `vilicus status` does not say that the kill switch holds.
+Not in this version: pending requests (Story 10.6), and rules, playbooks, scheduled tasks and connector units, which do not exist yet. `vilicus status` says that it holds (D195, point 22).
 
 Risks R274 to R277 and threats T273 to T276.
 

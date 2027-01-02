@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use vilicus_proto::admin::{AdminReply, AdminRequest};
 use vilicus_proto::client::{KillSwitchInForce, KillSwitchToLift};
+use vilicus_proto::health::InstanceHealth;
 use vilicus_storage::KillSwitchRow;
 
 use super::finishing::alone;
@@ -39,6 +40,18 @@ impl Core {
     fn admin(&self, label: &str) -> AdminService {
         let names = NameSetup::new(self.bootstrap(label), self.access.clone(), Arc::default());
         AdminService::new(Arc::clone(&self.core_db), self.trail.clone(), names)
+    }
+
+    /// What `vilicus status` is told at a terminal, over `core_db`.
+    fn status_told(&self, access: &Access, core_db: Arc<Opening>) -> InstanceHealth {
+        let bootstrap = self.bootstrap("switch-status");
+        let names = NameSetup::new(bootstrap, access.clone(), Arc::default());
+        let admin = AdminService::new(core_db, self.trail.clone(), names);
+        let is_at_terminal = true;
+        match self.wait(admin.answer(AdminRequest::Health { is_at_terminal })) {
+            Ok(AdminReply::Health(health)) => *health,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn switch_shown(&self, to: &SoftPasskey) -> Option<KillSwitchInForce> {
@@ -369,6 +382,44 @@ fn it_is_shown_while_core_db_does_not_answer() {
             .in_force
             .is_some_and(|shown| shown.is_kept && shown.may_lift)
     );
+}
+
+/// D218: root is told whether it holds and since when: also before this Core read it, while `core.db` says nothing, and
+/// when it is not stored. Once it is lifted there is nothing to tell.
+#[test]
+fn the_status_says_that_it_holds() {
+    let mut core = Core::new("switch-status");
+    let of_ella = core.register(ella(), 1);
+    let told = |core: &Core| {
+        let health = core.status_told(&core.access, Arc::clone(&core.core_db));
+        (
+            health.is_stopped,
+            health.kept.map(|kept| kept.kill_switch_since),
+        )
+    };
+    assert_eq!(told(&core), (false, Some(None)));
+    assert_eq!(core.triggers(by_member(ella())), Triggered::Recorded);
+    let since = core.switch_kept().expect("kept").triggered_at;
+    assert_eq!(told(&core), (true, Some(Some(since))));
+    let release = core.hold_the_writer();
+    assert_eq!(told(&core), (true, None));
+    drop(release);
+
+    core.again(PATIENT);
+    assert_eq!(told(&core).1, Some(Some(since)), "before memory has it");
+    core.wait(core.access.look()).expect("read");
+    let shown = core.switch_shown(&of_ella).expect("it holds");
+    let asked = core.asks_to_resume(&of_ella, shown.switch).expect("asked");
+    core.resumes(&asked).expect("done");
+    assert_eq!(told(&core), (false, Some(None)));
+
+    core.access.tokens().stop_all(ella());
+    assert_eq!(told(&core), (true, Some(None)), "nobody stored it");
+    let access = core.without_core_db();
+    access.tokens().suspended_are([]);
+    access.tokens().stop_all(ella());
+    let health = core.status_told(&access, Arc::default());
+    assert!(health.is_stopped && health.kept.is_none());
 }
 
 /// Without `core.db` everything stops too, and whoever asked hears that it lasts no longer than this Core.

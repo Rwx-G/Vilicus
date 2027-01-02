@@ -66,6 +66,9 @@ pub struct InstanceHealth {
     pub is_starting: bool,
     /// `wrappers.db`; `None` when nobody could say in time.
     pub wrappers: Option<WrappersState>,
+    /// The kill switch holds, as the memory of the Core has it. [`KeptHealth::kill_switch_since`] says whether it is
+    /// stored.
+    pub is_stopped: bool,
     /// Whether the end of the audit log was compared with the last entry known of it.
     pub log_end: LogEnd,
     /// The Gateway.
@@ -92,6 +95,7 @@ impl Wire for InstanceHealth {
             ("entry", self.entry.to_cbor()),
             ("core_db", self.core_db.to_cbor()),
             ("is_starting", self.is_starting.to_cbor()),
+            ("is_stopped", self.is_stopped.to_cbor()),
             ("log_end", self.log_end.to_cbor()),
             ("gateway", self.gateway.to_cbor()),
             ("files", self.files.to_cbor()),
@@ -124,6 +128,7 @@ impl Wire for InstanceHealth {
             entry: fields.required("entry")?,
             core_db: fields.required("core_db")?,
             is_starting: fields.required("is_starting")?,
+            is_stopped: fields.required("is_stopped")?,
             wrappers: fields.optional("wrappers")?,
             log_end: fields.required("log_end")?,
             gateway: fields.required("gateway")?,
@@ -361,6 +366,8 @@ impl Wire for CounterFound {
 /// What `core.db` says of the instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeptHealth {
+    /// When the kill switch was triggered last, while it holds. It holds over a restart then.
+    pub kill_switch_since: Option<UtcMillis>,
     /// The suspension of the security delays, while it lasts.
     pub suspension: Option<SuspendedDelays>,
     /// The audit log lost its last entries, and nobody acknowledged it.
@@ -397,6 +404,9 @@ impl Wire for KeptHealth {
             ("members", self.members.to_cbor()),
             ("additions", self.additions.to_cbor()),
         ];
+        if let Some(since) = &self.kill_switch_since {
+            fields.push(("kill_switch_since", since.to_cbor()));
+        }
         if let Some(suspension) = &self.suspension {
             fields.push(("suspension", suspension.to_cbor()));
         }
@@ -415,6 +425,7 @@ impl Wire for KeptHealth {
     fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
         let mut fields = Fields::open(value, "KeptHealth")?;
         let read = Self {
+            kill_switch_since: fields.optional("kill_switch_since")?,
             suspension: fields.optional("suspension")?,
             is_log_cut: fields.required("is_log_cut")?,
             is_log_replaced: fields.required("is_log_replaced")?,
@@ -875,6 +886,7 @@ pub(crate) mod tests {
 
     fn kept() -> KeptHealth {
         KeptHealth {
+            kill_switch_since: Some(at(11)),
             suspension: Some(SuspendedDelays {
                 cause: SuspensionCause::ClockJump,
                 since: at(2),
@@ -935,6 +947,7 @@ pub(crate) mod tests {
             entry: EntryState::InLog,
             core_db: CoreDbState::Answers,
             is_starting: true,
+            is_stopped: true,
             wrappers: Some(WrappersState::Opens),
             log_end: LogEnd::Compared,
             gateway: GatewayHealth::Alive {
@@ -992,6 +1005,7 @@ pub(crate) mod tests {
         for entry in EntryState::ALL {
             round_trips(&InstanceHealth {
                 entry: *entry,
+                is_stopped: false,
                 wrappers: None,
                 setup: None,
                 kept: None,
@@ -1042,6 +1056,7 @@ pub(crate) mod tests {
         }
         for flaw in AuditFlaw::ALL {
             let mut kept = kept();
+            kept.kill_switch_since = None;
             kept.suspension = None;
             kept.not_as_sent = None;
             kept.audit_sink = Some(SinkHealth {

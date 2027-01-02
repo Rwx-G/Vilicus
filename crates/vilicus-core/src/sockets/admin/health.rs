@@ -83,6 +83,8 @@ impl AdminService {
         audited: &Audited,
         standing: Standing,
     ) -> InstanceHealth {
+        let is_stopped = || self.names.access.tokens().stopped().is_some();
+        let was_stopped = is_stopped();
         let looking = tokio::spawn({
             let service = self.clone();
             async move { service.look().await }
@@ -106,6 +108,9 @@ impl AdminService {
             entry,
             core_db: looked.core_db.unwrap_or(CoreDbState::NotOpen),
             is_starting: self.started.elapsed() < SILENT_AFTER,
+            // Both before and after `core.db` was looked at: what was triggered or lifted meanwhile would be told as one
+            // that is not stored.
+            is_stopped: was_stopped && is_stopped(),
             wrappers: looked.wrappers,
             log_end: self.trail.log_end(),
             gateway: self.names.setup.health(std::time::Instant::now(), now),
@@ -410,6 +415,7 @@ pub(crate) fn kept(
     });
     let suspended = tables.suspended_members()?;
     Ok(KeptHealth {
+        kill_switch_since: tables.kill_switch()?.map(|row| row.triggered_at),
         suspension: tables.open_suspension()?.map(|row| SuspendedDelays {
             cause: row.cause,
             since: row.suspended_at,

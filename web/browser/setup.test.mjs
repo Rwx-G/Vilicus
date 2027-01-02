@@ -593,6 +593,21 @@ test(`Story 9.2: the first member makes their passkey with a token of the server
   assert.deepEqual(faults, []);
 });
 
+/**
+ * Has `give` bring a token to the Gateway from the page `where` until it is looked at. The tokens of the tests before count
+ * too: an address has so many tries at once, and one more in each while. The page says to wait, and that the token stays good.
+ */
+async function giveOnceItMay(where, give) {
+  const answer = where.waitForResponse((response) => new URL(response.url()).pathname === routes.openHostEnrollment.path);
+  await give();
+  if ((await (await answer).json()).code !== "setup.too_many_tries") {
+    return;
+  }
+  await where.getByRole("status").getByText(text("recovery.too_many_tries"), { exact: true }).waitFor();
+  await new Promise((resolve) => setTimeout(resolve, 30_000));
+  await giveOnceItMay(where, give);
+}
+
 /** Story 9.2, in the page `where` of a browser that has nothing of the instance. */
 async function enrollFromHost(where, own) {
   await own.plug();
@@ -615,6 +630,7 @@ async function enrollFromHost(where, own) {
     await field.fill(typed);
     await pressed("recovery.token.give").click();
   };
+  const gives = (typed) => giveOnceItMay(where, () => give(typed));
   const named = text("enroll_host.passkey", { name: "Ella" });
   const isOpen = () => where.getByRole("heading", { level: 2, name: named, exact: true }).waitFor();
   // The recovery code does not leave this page either.
@@ -622,7 +638,7 @@ async function enrollFromHost(where, own) {
   await told("recovery.token.is_code");
   assert.equal(await field.inputValue(), "");
   assert.ok(!sent.some((body) => body.includes(recoveryCode.slice(2, 12))), "it left the page");
-  await give("000G-40R4-0M30-E209-185G-R38E-1XHC");
+  await gives("000G-40R4-0M30-E209-185G-R38E-1XHC");
   await told("enroll_host.token.refused");
   await shootThere("token");
 
@@ -635,14 +651,16 @@ async function enrollFromHost(where, own) {
   // A page that is loaded again asks for the token, and this browser may type the same one.
   await where.reload();
   await where.getByText(text("recovery.token.hint"), { exact: true }).waitFor();
-  await give(first);
+  await gives(first);
   await isOpen();
   const elsewhere = await launched.newContext({ locale: language });
   try {
     const stranger = await elsewhere.newPage();
     await stranger.goto(`${ORIGIN}/enroll`);
-    await stranger.getByRole("textbox").fill(first);
-    await stranger.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+    await giveOnceItMay(stranger, async () => {
+      await stranger.getByRole("textbox").fill(first);
+      await stranger.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+    });
     await stranger.getByRole("status").getByText(text("enroll_host.token.used"), { exact: true }).waitFor();
   } finally {
     await elsewhere.close();
@@ -665,18 +683,20 @@ async function enrollFromHost(where, own) {
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
   await where.locator("input:focus").waitFor();
-  await give(first);
+  await gives(first);
   await told("enroll_host.token.used");
   await shootThere("ended");
 
   // Root names somebody else, and another tab brings that token. The page that shows Ella makes no passkey for them.
-  await give(next);
+  await gives(next);
   await isOpen();
   const ofBob = await token("Bob");
   const beside = await where.context().newPage();
   await beside.goto(`${ORIGIN}/enroll`);
-  await beside.getByRole("textbox").fill(ofBob);
-  await beside.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+  await giveOnceItMay(beside, async () => {
+    await beside.getByRole("textbox").fill(ofBob);
+    await beside.getByRole("button", { name: text("recovery.token.give"), exact: true }).click();
+  });
   const bob = { level: 2, name: text("enroll_host.passkey", { name: "Bob" }), exact: true };
   await beside.getByRole("heading", bob).waitFor();
   await beside.close();
@@ -689,7 +709,7 @@ async function enrollFromHost(where, own) {
   await pressed("enroll_host.make").click();
   await told("enroll_host.ended");
 
-  await give(last);
+  await gives(last);
   await isOpen();
   // The authenticator of Chrome has room for three.
   await own.plug();
@@ -775,19 +795,7 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
     const where = await other.newPage();
     const own = await authenticators(browser.engine, where);
     await own.plug();
-    // The tokens of the tests before count too: the Gateway gives an address so many tries at once, and one more in each
-    // while. The page says to wait, and that the token stays good.
-    const gives = async (typed) => {
-      const answer = where.waitForResponse((response) => new URL(response.url()).pathname === routes.openHostEnrollment.path);
-      await give(where, typed);
-      if ((await (await answer).json()).code !== "setup.too_many_tries") {
-        return;
-      }
-      await where.getByRole("status").getByText(text("recovery.too_many_tries"), { exact: true }).waitFor();
-      await new Promise((resolve) => setTimeout(resolve, 30_000));
-      await gives(typed);
-    };
-    await addAdult(where, gives, given);
+    await addAdult(where, (typed) => giveOnceItMay(where, () => give(where, typed)), given);
     await own.unplug();
   } finally {
     await other.close();

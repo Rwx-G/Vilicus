@@ -302,9 +302,12 @@ fn the_purge_deletes_the_rows_before_the_cutoff_and_empties_the_wal() {
 fn the_purge_retries_its_checkpoint_until_a_reader_ends() {
     let mut writer = new_writer("journal-purge-reader");
     let (busy, retried) = mpsc::channel::<()>();
+    let (closed, gone) = mpsc::channel::<()>();
     writer.observe_checkpoint_retries(Box::new(move |_| {
-        // The reader of the first purge waits for one; later sends find no receiver.
+        // The reader of the first purge waits for one, and the next attempt for that reader to be gone: a slow host
+        // may not let it end while the attempts last. Later there is nobody at either end.
         let _ = busy.send(());
+        let _ = gone.recv();
     }));
     let source = Source::Member(id(1));
     let call = CallKey {
@@ -329,7 +332,7 @@ fn the_purge_retries_its_checkpoint_until_a_reader_ends() {
         writer.execute_batch("COMMIT").expect("commit");
     }
 
-    let hold_reader = |release: mpsc::Receiver<()>| {
+    let hold_reader = |release: mpsc::Receiver<()>, closed: Option<mpsc::Sender<()>>| {
         let file = file.clone();
         let (ready, started) = mpsc::channel();
         let reader = thread::spawn(move || {
@@ -342,12 +345,13 @@ fn the_purge_retries_its_checkpoint_until_a_reader_ends() {
             release.recv().expect("released");
             reader.execute_batch("COMMIT").expect("end the snapshot");
             reader.close().expect("close");
+            drop(closed);
         });
         started.recv().expect("the reader holds its snapshot");
         reader
     };
 
-    let reader = hold_reader(retried);
+    let reader = hold_reader(retried, Some(closed));
     let purge = writer
         .purge_journal(at(1))
         .expect("completes once the reader ends");
@@ -369,7 +373,7 @@ fn the_purge_retries_its_checkpoint_until_a_reader_ends() {
         .expect("journal");
     writer.execute_batch("COMMIT").expect("commit");
     let (end, ended) = mpsc::channel();
-    let reader = hold_reader(ended);
+    let reader = hold_reader(ended, None);
     let outlasted = writer.purge_journal(at(1));
     end.send(()).expect("the reader waits");
     reader.join().expect("reader");

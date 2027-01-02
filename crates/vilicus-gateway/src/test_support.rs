@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::mpsc;
+
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivateSec1KeyDer, ServerName};
 use rustls::{
@@ -19,14 +21,18 @@ use rustls::{
 use vilicus_proto::SocketKind;
 use vilicus_proto::changes::{OpenedStream, STREAM_ID_LEN, StreamId};
 use vilicus_proto::client::{
-    ApiError, Changed, DestinationNext, DeviceNonce, InstanceState, LoggedIn, LoginChallenge,
-    NamedDestinations, NewPasskey, PasskeyAlgorithm, RecoveryStep, SessionId, SessionState,
-    SetupEnd, SetupMark, SetupState, StepUpResult,
+    Account, AlertList, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext,
+    DeviceList, DeviceNonce, InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList,
+    NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm,
+    PendingAdditions, PendingDevice, Profile, RecoveryStep, ReenrollmentPasskey, ReenrollmentStep,
+    RemovedDevice, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus,
+    SinkTaking, StepUpResult, UnseenAlerts, sample,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
-    GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming, NewSession,
-    NewSetupSession, SessionRequest, TemporaryCertificate,
+    CertificateReport, GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming,
+    NewHostEnrollment, NewReenrollment, NewSession, NewSetupSession, SessionRequest,
+    TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
@@ -35,9 +41,11 @@ use vilicus_proto::signed::{
     SignedRequest,
 };
 use vilicus_proto::wire::ByteString;
-use vilicus_types::{ClientError, ClientFacingError, Id, UtcMillis};
+use vilicus_types::{ClientError, ClientFacingError, Id, Language, UtcMillis};
 
 use crate::certificate::Given;
+use crate::listener::Kind;
+use crate::server::{Asker, Pulse};
 use crate::tls::Instance;
 
 /// How long a test waits for what must come.
@@ -52,6 +60,29 @@ pub(crate) fn scratch() -> PathBuf {
     let _ = fs::remove_dir_all(&path);
     fs::create_dir(&path).expect("made");
     path
+}
+
+/// The pulse of two listeners, whose loops answer but for the one at `hanging`, whose questions nobody reads: they are
+/// given back.
+pub(crate) fn one_loop_hangs(hanging: usize) -> (Pulse, mpsc::Receiver<Asker>) {
+    let loops = [Kind::Https, Kind::Content].map(|kind| (kind, mpsc::channel(1)));
+    let (mut listeners, mut hangs) = (Vec::new(), None);
+    for (place, (kind, (asks, asked))) in loops.into_iter().enumerate() {
+        listeners.push((kind, asks));
+        if place == hanging {
+            hangs = Some(asked);
+        } else {
+            tokio::spawn(answers(asked));
+        }
+    }
+    (Pulse::of(listeners), hangs.expect("one of the two"))
+}
+
+/// A loop that takes clients.
+pub(crate) async fn answers(mut asked: mpsc::Receiver<Asker>) {
+    while let Some(asker) = asked.recv().await {
+        let _ = asker.send(true);
+    }
 }
 
 /// A unit file of the package.
@@ -351,8 +382,12 @@ pub(crate) fn in_session(
 pub(crate) fn state() -> SessionState {
     SessionState {
         member: member(),
+        account: Account::Administrator,
         proof_minutes: 15,
         setup: None,
+        enrollment: None,
+        enrollment_seconds_left: None,
+        notices: Vec::new(),
     }
 }
 
@@ -361,7 +396,41 @@ pub(crate) fn member() -> Id {
     Id::new_v7(UtcMillis::UNIX_EPOCH, [0x6d; 10]).expect("in range")
 }
 
-fn login_challenge() -> LoginChallenge {
+/// What a member reads of an audit log that has nothing for them.
+pub(crate) fn empty_audit_view() -> AuditView {
+    AuditView {
+        entries: Vec::new(),
+        before: None,
+        head_hash: ByteString(vec![1; 36]),
+        sink: SinkTaking::Absent,
+    }
+}
+
+pub(crate) fn new_passkey() -> NewPasskey {
+    NewPasskey {
+        registration: ByteString(vec![1; 16]),
+        challenge: ByteString(vec![2; 32]),
+        rp_id: "home.example.org".to_owned(),
+        user_handle: ByteString(vec![3; 32]),
+        algorithms: vec![PasskeyAlgorithm::Es256],
+        device: member(),
+        name: None,
+        seconds_left: None,
+        timeout_seconds: 300,
+    }
+}
+
+fn new_session() -> NewSession {
+    NewSession {
+        secret: secret(),
+        told: LoggedIn {
+            session: ByteString(vec![4; SESSION_ID_LEN]),
+            state: state(),
+        },
+    }
+}
+
+pub(crate) fn login_challenge() -> LoginChallenge {
     LoginChallenge {
         token: ByteString(vec![1; 24]),
         challenge: ByteString(vec![2; 32]),
@@ -375,19 +444,9 @@ pub(crate) struct FakeCore {
     pub(crate) socket: PathBuf,
     pub(crate) state: Arc<Mutex<ListenerState>>,
     pub(crate) asked: Arc<Mutex<Vec<GatewayRequest>>>,
+    /// What came with each word that the Gateway is alive, which is in no list of what was asked.
+    pub(crate) alive: Arc<Mutex<Vec<Option<CertificateReport>>>>,
     pub(crate) hellos: Arc<Mutex<Vec<Hello>>>,
-}
-
-pub(crate) fn new_passkey() -> NewPasskey {
-    NewPasskey {
-        registration: ByteString(vec![1; 16]),
-        challenge: ByteString(vec![2; 32]),
-        rp_id: "home.example.org".to_owned(),
-        user_handle: ByteString(vec![3; 32]),
-        algorithms: vec![PasskeyAlgorithm::Es256],
-        device: state().member,
-        timeout_seconds: 300,
-    }
 }
 
 impl FakeCore {
@@ -399,6 +458,7 @@ impl FakeCore {
             let state = held.lock().expect("the state").clone();
             Some(Ok(match request {
                 GatewayRequest::Listeners { .. } => GatewayReply::Listeners(state),
+                GatewayRequest::Alive { .. } => GatewayReply::Heard,
                 GatewayRequest::Instance => GatewayReply::Instance(InstanceState {
                     bootstrap_complete: state.bootstrap_complete,
                     is_proxy_silent: None,
@@ -420,31 +480,87 @@ impl FakeCore {
                 }
                 GatewayRequest::OpenRecovery(_) => GatewayReply::RecoveryOpened(secret()),
                 GatewayRequest::Recover { .. } => GatewayReply::Recovered(RecoveryStep::Recovered),
+                GatewayRequest::OpenHostEnrollment(_) => {
+                    GatewayReply::HostEnrollmentOpened(NewHostEnrollment {
+                        secret: secret(),
+                        named: NamedMember {
+                            member: NewMember {
+                                name: "Ella".to_owned(),
+                                language: Language::French,
+                            },
+                            seconds_left: None,
+                        },
+                    })
+                }
+                GatewayRequest::BeginHostEnrollment(_) => {
+                    GatewayReply::EnrollmentBegun(new_passkey())
+                }
+                GatewayRequest::EnrollFromHost { .. } => GatewayReply::LoggedIn(new_session()),
+                GatewayRequest::OpenReenrollment(_) => {
+                    GatewayReply::ReenrollmentOpened(NewReenrollment {
+                        secret: secret(),
+                        state: sample::reenrollment(ReenrollmentStep::Passphrase),
+                    })
+                }
+                GatewayRequest::BeginReenrollmentPasskey(_) => {
+                    GatewayReply::ReenrollmentPasskey(ReenrollmentPasskey {
+                        asked: sample::another_passkey(),
+                        device: new_passkey().device,
+                    })
+                }
+                GatewayRequest::Reenrollment(_)
+                | GatewayRequest::ProveReenrollment { .. }
+                | GatewayRequest::TakeReenrollmentPasskey { .. }
+                | GatewayRequest::TestReenrollmentDestination { .. }
+                | GatewayRequest::ConfirmReenrollmentDestination { .. }
+                | GatewayRequest::CompleteReenrollment { .. } => {
+                    GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Done))
+                }
                 GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {
                     secret: secret(),
                     state: SetupState::NameNeeded,
                 }),
-                GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
-                GatewayRequest::Login(_) => GatewayReply::LoggedIn(NewSession {
-                    secret: secret(),
-                    told: LoggedIn {
-                        session: ByteString(vec![4; SESSION_ID_LEN]),
-                        state: self::state(),
-                    },
+                GatewayRequest::OpenPairing(_) => GatewayReply::PairingOpened(PendingDevice {
+                    device: new_passkey().device,
                 }),
+                GatewayRequest::Pairing(_) => GatewayReply::Pairing(PairingState::Waiting),
+                GatewayRequest::LoginChallenge => GatewayReply::LoginChallenge(login_challenge()),
+                GatewayRequest::CheckChallenge => GatewayReply::CheckChallenge(login_challenge()),
+                GatewayRequest::CheckPasskey(_) => GatewayReply::PasskeyChecked(CheckNumber {
+                    number: "004217".to_owned(),
+                }),
+                GatewayRequest::Login(_) => GatewayReply::LoggedIn(new_session()),
                 GatewayRequest::DeviceNonce(_) => GatewayReply::DeviceNonce(DeviceNonce {
                     token: ByteString(vec![1; 24]),
                     nonce: ByteString(vec![2; 32]),
                 }),
                 GatewayRequest::InSession { request, .. } => match request {
-                    SessionRequest::State => GatewayReply::Session(self::state()),
-                    SessionRequest::BeginBackupSecret => {
+                    SessionRequest::State | SessionRequest::SetLanguage(_) => {
+                        GatewayReply::Session(self::state())
+                    }
+                    SessionRequest::Profile => GatewayReply::Profile(Profile {
+                        passkeys: Vec::new(),
+                        devices: 1,
+                        destination: None,
+                    }),
+                    SessionRequest::BeginMemberPasskey => {
+                        GatewayReply::EnrollmentBegun(new_passkey())
+                    }
+                    SessionRequest::OpenEnrollment(_) => GatewayReply::LoggedIn(new_session()),
+                    SessionRequest::SetPassphrase(_)
+                    | SessionRequest::ConfirmRecoverySecret(_)
+                    | SessionRequest::FinishEnrollment(_) => GatewayReply::Enrolling(self::state()),
+                    SessionRequest::Unlock(_) => GatewayReply::Unlocked(self::state()),
+                    SessionRequest::Lock(scope) => GatewayReply::Locked(scope.clone()),
+                    SessionRequest::BeginBackupSecret | SessionRequest::BeginRecoverySecret => {
                         GatewayReply::SecretShown(vilicus_proto::client::ShownSecret {
                             secret: "K0000".to_owned(),
                             groups: vec![1],
                         })
                     }
-                    SessionRequest::TestDestination(_) => {
+                    SessionRequest::TestDestination(_)
+                    | SessionRequest::TestDestinationAgain
+                    | SessionRequest::TestMemberDestination(_) => {
                         GatewayReply::DestinationTaken(DestinationNext::Typed)
                     }
                     SessionRequest::ConfirmDestination(_) => {
@@ -466,6 +582,49 @@ impl FakeCore {
                             destinations: Vec::new(),
                         })
                     }
+                    SessionRequest::PendingAdditions => {
+                        GatewayReply::PendingAdditions(PendingAdditions {
+                            additions: Vec::new(),
+                        })
+                    }
+                    SessionRequest::Members => GatewayReply::Members(MemberList {
+                        members: Vec::new(),
+                    }),
+                    SessionRequest::Devices => GatewayReply::Devices(DeviceList {
+                        devices: Vec::new(),
+                    }),
+                    SessionRequest::RemoveDevice(_) => {
+                        GatewayReply::DeviceRemoved(RemovedDevice { was_this: false })
+                    }
+                    SessionRequest::AuditSink => GatewayReply::AuditSink(SinkStatus { sink: None }),
+                    SessionRequest::AuditLog(None) => GatewayReply::AuditLog(empty_audit_view()),
+                    SessionRequest::Clock => GatewayReply::Clock(ClockStatus {
+                        now: UtcMillis::UNIX_EPOCH,
+                        suspended: None,
+                    }),
+                    SessionRequest::Alerts | SessionRequest::MarkAlertsSeen(_) => {
+                        GatewayReply::Alerts(AlertList {
+                            alerts: Vec::new(),
+                            left_out: UnseenAlerts {
+                                all: 0,
+                                security: 0,
+                            },
+                            left_out_seen: 0,
+                            is_waiting: false,
+                            passkeys: 0,
+                            devices: 0,
+                        })
+                    }
+                    SessionRequest::UnseenAlerts => GatewayReply::UnseenAlerts(UnseenAlerts {
+                        all: 0,
+                        security: 0,
+                    }),
+                    SessionRequest::KillSwitch => {
+                        GatewayReply::KillSwitch(KillSwitchStatus { in_force: None })
+                    }
+                    SessionRequest::TriggerKillSwitch(scope) => {
+                        GatewayReply::KillSwitchTriggered(scope.clone())
+                    }
                     SessionRequest::StepUp(_) => GatewayReply::StepUp(StepUpResult::Done),
                     SessionRequest::Changes => GatewayReply::StreamOpened(OpenedStream {
                         stream: StreamId::from_bytes([1; STREAM_ID_LEN]),
@@ -475,9 +634,22 @@ impl FakeCore {
                         },
                     }),
                     SessionRequest::ExternalContent(_)
+                    | SessionRequest::BeginPasskey
+                    | SessionRequest::AddPasskey(_)
+                    | SessionRequest::RemovePasskey(_)
+                    | SessionRequest::ChangePassphrase(_)
+                    | SessionRequest::ConfirmNewRecoverySecret(_)
+                    | SessionRequest::AuditLog(Some(_))
                     | SessionRequest::ReplaceRecoveryCode
+                    | SessionRequest::BeginEnrollment(_)
                     | SessionRequest::NameDestination(_)
-                    | SessionRequest::RemoveDestination(_) => {
+                    | SessionRequest::RemoveDestination(_)
+                    | SessionRequest::SetAuditSink(_)
+                    | SessionRequest::RemoveAuditSink(_)
+                    | SessionRequest::RefuseAddition(_)
+                    | SessionRequest::TakeOverAddition(_)
+                    | SessionRequest::AcknowledgeClock(_)
+                    | SessionRequest::Resume(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));
                     }
                 },
@@ -502,6 +674,15 @@ impl FakeCore {
         let listener = UnixListener::bind(&socket).expect("bound");
         let asked: Arc<Mutex<Vec<GatewayRequest>>> = Arc::default();
         let hellos: Arc<Mutex<Vec<Hello>>> = Arc::default();
+        let alive: Arc<Mutex<Vec<Option<CertificateReport>>>> = Arc::default();
+        let words = Arc::clone(&alive);
+        let answer = move |request: &GatewayRequest| match request {
+            GatewayRequest::Alive { certificate } => {
+                words.lock().expect("the words").push(certificate.clone());
+                Some(Ok(GatewayReply::Heard))
+            }
+            _ => answer(request),
+        };
         let (all, greeted, answer) = (Arc::clone(&asked), Arc::clone(&hellos), Arc::new(answer));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -517,6 +698,7 @@ impl FakeCore {
             socket,
             state: Arc::new(Mutex::new(NOT_SET_UP)),
             asked,
+            alive,
             hellos,
         }
     }
@@ -553,10 +735,11 @@ fn serve(
         let Message::Request(request) = message else {
             panic!("no request");
         };
-        asked
-            .lock()
-            .expect("what was asked")
-            .push(request.body.clone());
+        // It comes by itself, whatever a test is about.
+        if !matches!(request.body, GatewayRequest::Alive { .. }) {
+            let mut asked = asked.lock().expect("what was asked");
+            asked.push(request.body.clone());
+        }
         let (answer, answers) = (Arc::clone(answer), Arc::clone(&answers));
         std::thread::spawn(move || {
             let result = answer(&request.body);

@@ -50,15 +50,15 @@ fn audited(range: Option<(&str, u8)>) -> Option<AuditDestination> {
 }
 
 /// A Core whose instance admin is ella, beside noe, with the passkey of each.
-struct Household {
-    core: Core,
-    soft: SoftPasskey,
-    admin: SessionSecret,
-    of_noe: SoftPasskey,
+pub(super) struct Household {
+    pub(super) core: Core,
+    pub(super) soft: SoftPasskey,
+    pub(super) admin: SessionSecret,
+    pub(super) of_noe: SoftPasskey,
 }
 
 impl Household {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let core = Core::new(label);
         let (soft, of_noe) = (core.register(ella(), 1), core.register(noe(), 2));
         core.wait(core.access.make_admin_for_tests(ella()))
@@ -92,8 +92,18 @@ impl Household {
         self.core.wait(list(&self.core.access, &by))
     }
 
-    fn confirm(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
+    pub(super) fn confirm(&self, prompt: &StepUpPrompt) -> Result<(), ApiError> {
         self.core.step_up(&self.admin, &confirm(prompt, &self.soft))
+    }
+
+    pub(super) fn name_push_server(&self) {
+        let prompt = self.ask(&self.admin, to_name(HOST, "10.0.0.0/24"));
+        self.confirm(&prompt.expect("asked")).expect("done");
+    }
+
+    pub(super) fn take_push_server_back(&self) {
+        let prompt = self.ask_back(&self.admin, HOST);
+        self.confirm(&prompt.expect("asked")).expect("done");
     }
 
     /// Host and range of what is in force.
@@ -103,13 +113,13 @@ impl Household {
     }
 
     /// The alerts of the queue.
-    fn alerts(&self) -> Vec<Alert> {
+    pub(super) fn alerts(&self) -> Vec<Alert> {
         let core_db = self.core.core_db.get().expect("open");
         let queued = self.core.wait(core_db.alerts()).expect("read");
         queued.into_iter().map(|one| one.alert).collect()
     }
 
-    fn entries_of(&self, action: &str) -> Vec<AuditEntry> {
+    pub(super) fn entries_of(&self, action: &str) -> Vec<AuditEntry> {
         let mut entries = self.core.writer.entries();
         entries.retain(|entry| entry.action.as_str() == action);
         entries
@@ -228,6 +238,7 @@ fn a_private_destination_is_taken_back_with_a_step_up() {
     let removed = AdultsAlert::PrivateDestinationRemoved {
         host: InstanceName::new(HOST).expect("a name"),
         port: 8443,
+        has_sink: false,
         at: noon(),
     };
     let named = named_alert("10.0.0.0/24", None);

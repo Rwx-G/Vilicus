@@ -1,25 +1,36 @@
 //! Story 7.6: a member logs in with a passkey (AC1), each ceremony is good once and for a time (AC8), and an
 //! action runs when its member confirmed that very action, and never otherwise (AC2, AC3, AC6).
 
+use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+mod account;
+mod alerts;
+mod audit_sink;
+mod audit_view;
+mod checking;
+mod clock;
 mod devices;
+mod enrolling;
 mod finishing;
 mod first;
+mod kill_switch;
+mod passphrase;
 mod private_destinations;
 pub(crate) mod recovery;
 mod requests;
 mod streams;
+mod unlocking;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::sha256;
 use vilicus_proto::audit::{AuditEntry, AuditError};
-use vilicus_proto::client::SetupCode;
+use vilicus_proto::client::{Account, AccountNotice, MemberAccount, SetupCode};
 use vilicus_proto::signed::{possession_bytes, session_bytes};
 use vilicus_proto::{CanonicalBytes, wire};
-use vilicus_types::{ActionName, Principal, SESSION_IDLE};
+use vilicus_types::{ActionName, Language, Principal, SESSION_IDLE};
 
 use super::*;
 use crate::audit::Bounds;
@@ -35,6 +46,7 @@ use crate::passkeys::step_up::{Done, NotDone};
 use crate::record::tests::{noon, scratch_dir};
 use crate::record::tests_call::{ella, noe};
 use crate::sockets::tests::runtime;
+use crate::tokens::tests::acting_for;
 
 const INSTANCE: &str = "home.example.org";
 const MOMENT: Duration = Duration::from_millis(1);
@@ -44,6 +56,17 @@ const CONTEXT: &[u8] = b"a pairing";
 
 fn instance_name() -> InstanceName {
     InstanceName::new(INSTANCE).expect("a name")
+}
+
+/// Polls `unlock` until the one of `member` is in flight, past all that is looked at before the passphrase: what the
+/// test does next comes during the derivation, as long as the slots of the limiter are held.
+fn in_flight<F: Future>(runtime: &Runtime, access: &Access, member: Id, unlock: F) -> Pin<Box<F>> {
+    let mut unlock = Box::pin(unlock);
+    while !access.0.unlocks.is_in_flight_for_tests(member) {
+        let waits = async { tokio::time::timeout(MOMENT, &mut unlock).await.is_err() };
+        assert!(runtime.block_on(waits), "it ended");
+    }
+    unlock
 }
 
 /// What ran, in order.
@@ -83,10 +106,11 @@ impl StepUpAction for Pay {
 
 /// A Core with a name, whose clocks move as the test says.
 pub(crate) struct Core {
-    runtime: Runtime,
-    clocks: Arc<SetClocks>,
-    core_db: Arc<Opening>,
-    writer: Writer,
+    pub(crate) runtime: Runtime,
+    pub(crate) clocks: Arc<SetClocks>,
+    pub(crate) core_db: Arc<Opening>,
+    pub(crate) data: std::path::PathBuf,
+    pub(crate) writer: Writer,
     pub(crate) access: Access,
     pub(crate) trail: Trail,
     alerts: Arc<Alerts>,
@@ -167,6 +191,7 @@ impl Core {
             runtime,
             clocks,
             core_db,
+            data: paths.data,
             writer,
             access,
             trail,
@@ -224,8 +249,18 @@ impl Core {
         self.runtime.block_on(work)
     }
 
+    /// Waits until the entries under way are recorded. What was run on another runtime than that of this Core records
+    /// its entries there: a task that still waits for the trail as this is dropped would keep `core.db` open for ever.
+    pub(crate) fn records_all(&self) {
+        let deadline = tokio::time::Instant::now() + LONG;
+        assert!(
+            self.wait(self.trail.actions().none(deadline)),
+            "an entry is not recorded"
+        );
+    }
+
     /// The service of another run of the Core, or of one whose trail waits as `bounds` says.
-    fn again(&mut self, bounds: Bounds) {
+    pub(crate) fn again(&mut self, bounds: Bounds) {
         let core_db = Arc::clone(&self.core_db);
         let (trail, alerts) = trail_to(self.runtime.handle(), &self.writer, core_db, bounds);
         let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&self.clocks);
@@ -421,7 +456,7 @@ impl Core {
 }
 
 /// What [`Access::kept`] reads.
-pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 5]);
+pub(crate) type Kept = (Vec<(SessionHandle, Duration)>, [usize; 6], Option<u8>);
 
 impl Access {
     /// All that a request can change here but the entries of failures and the counter of its session, which each
@@ -446,6 +481,20 @@ impl Access {
             registering,
             entries: _,
             counters_told: _,
+            enrolling,
+            changing,
+            // Nor is an enrollment token of these.
+            from_host: _,
+            // Nor is a pairing.
+            pairing: _,
+            // Nor is a re-enrollment.
+            reenrolling: _,
+            // Only root changes it.
+            signed_out: _,
+            // Who is added is of the tests of an addition.
+            adding: _,
+            clock_news: _,
+            alert_marks: _,
         } = &*state;
         (
             sessions.times(),
@@ -455,7 +504,9 @@ impl Access {
                 requests.len(),
                 tickets.len(),
                 registering.len(),
+                changing.len(),
             ],
+            enrolling.step_for_tests(),
         )
     }
 }
@@ -464,6 +515,26 @@ pub(in crate::passkeys) fn new_id() -> Id {
     let mut random = [0; 10];
     os_random(&mut random).expect("random");
     Id::new_v7(noon(), random).expect("in range")
+}
+
+/// What a member without a row reads of themselves, who was registered by the tests alone.
+fn state_of(member: Id) -> SessionState {
+    SessionState {
+        member,
+        account: Account::Member(MemberAccount {
+            name: member.to_string(),
+            language: Language::English,
+            unlocked_minutes: None,
+            window_minutes: 720,
+            has_household: true,
+        }),
+        proof_minutes: super::finishing::proof_minutes(),
+        setup: None,
+        enrollment: None,
+        enrollment_seconds_left: None,
+        // Each has one passkey.
+        notices: vec![AccountNotice::OnePasskey],
+    }
 }
 
 fn call() -> CallId {
@@ -727,7 +798,7 @@ fn a_passkey_nobody_registered_is_refused_without_the_writer() {
     assert_eq!(core.runtime.block_on(of_known), Ok(()));
 }
 
-fn is_waiting(work: std::pin::Pin<&mut impl Future>) -> bool {
+fn is_waiting(work: Pin<&mut impl Future>) -> bool {
     let polled = work.poll(&mut Context::from_waker(Waker::noop()));
     matches!(polled, Poll::Pending)
 }
@@ -1001,7 +1072,12 @@ fn the_sessions_of_a_member_end_together_with_their_requests() {
     for secret in ended.iter().chain([&lasts]) {
         core.pay(secret, 1).expect("asked");
     }
+    let tokens = core.access.tokens();
+    let _acting = [ella(), noe()].map(|member| acting_for(tokens, member));
     assert_eq!(core.access.end_sessions_of(ella()), 2);
+    // Those that act for them end as well (Story 10.2, AC6).
+    assert_eq!(tokens.revoke_all_of(ella()), 0);
+    assert_eq!(tokens.revoke_all_of(noe()), 1);
     for secret in &ended {
         assert!(core.session(secret).is_err());
     }
@@ -1532,10 +1608,16 @@ fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
     soft.flags &= !USER_VERIFIED;
     assert_eq!(core.register_it(noe(), &mut soft), refused);
     // Two first ones at once drew two handles: the second would be a member with two.
-    let [first, second] = [0, 1].map(|_| {
-        core.wait(core.access.begin_registration(noe()))
-            .expect("begun")
-    });
+    let begin = || {
+        let begun = core.wait(core.access.begin_registration(noe()));
+        begun.expect("begun")
+    };
+    let first = begin();
+    // Another one takes its place. It is as if its end was looked at already.
+    let waits = core.access.state().registering.pop_back();
+    let second = begin();
+    let waits = waits.expect("it waits");
+    core.access.state().registering.push_back(waits);
     assert_ne!(first.user_handle, second.user_handle);
     for (prompt, number, expected) in [(first, 4, Ok(())), (second, 5, refused)] {
         let mut soft = SoftPasskey::new(INSTANCE, number);
@@ -1547,11 +1629,19 @@ fn a_registration_that_does_not_fit_what_is_stored_is_refused() {
 #[test]
 fn so_many_registrations_wait_and_the_oldest_goes_first() {
     let core = Core::new("registrations");
-    let begin = || {
-        core.wait(core.access.begin_registration(ella()))
+    let begin = |member| {
+        core.wait(core.access.begin_registration(member))
             .expect("begun")
     };
-    let prompts: Vec<_> = (0..=REGISTRATIONS_AT_ONCE).map(|_| begin()).collect();
+    let mut prompts: Vec<_> = (1..REGISTRATIONS_AT_ONCE)
+        .map(|_| begin(new_id()))
+        .collect();
+    // Whoever begins again and again has one that waits, and takes the place of nobody.
+    for _ in 0..REGISTRATIONS_AT_ONCE {
+        begin(ella());
+    }
+    assert_eq!(core.access.state().registering.len(), REGISTRATIONS_AT_ONCE);
+    prompts.push(begin(noe()));
     let answers = [&prompts[0], &prompts[1]].map(|prompt| {
         let mut soft = SoftPasskey::new(INSTANCE, 1);
         soft.user_handle = prompt.user_handle;

@@ -13,7 +13,7 @@
 //! - One **delivery thread** per partition being opened runs the event consumers due at its unlock,
 //!   before the writers start, and ends then.
 //!
-//! An action ([`Execution::act`]) runs in a task of its own, from its write to its audit entry.
+//! An action (`Execution::act`) runs in a task of its own, from its write to its audit entry.
 //!
 //! `spikes/core-execution` (Story 1.15, E32) measured this model; the code here is the product's.
 //!
@@ -27,7 +27,8 @@ use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::time::Instant;
@@ -44,9 +45,10 @@ pub(crate) mod commit_clock;
 mod latency;
 mod partition;
 mod pool;
+mod postman;
 mod progress;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod threads;
 mod writer;
 
@@ -108,7 +110,11 @@ pub struct Execution {
     core_db: Arc<Opening>,
     trail: Trail,
     threads: Threads,
+    last: Mutex<Option<LastWork>>,
 }
+
+/// What is done at the end of the Core, once its last audit entries were sent.
+type LastWork = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 impl fmt::Debug for Execution {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -166,6 +172,7 @@ impl Execution {
             states,
             latencies: Arc::new(ActionLatencies::default()),
             threads,
+            last: Mutex::default(),
         };
         Ok((runtime, execution))
     }
@@ -181,6 +188,12 @@ impl Execution {
         let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
         let core_db = Opening::new(SpoolSize::of(spool_entries));
         Self::start(handlers, states, cores()?, audit, Bounds::CORE, core_db)
+    }
+
+    /// The threads that a test waits for as it ends.
+    #[cfg(test)]
+    pub(crate) fn threads_for_tests(&self) -> Threads {
+        self.threads.clone()
     }
 
     /// How many threads the async runtime runs its tasks on.
@@ -221,6 +234,11 @@ impl Execution {
     /// Has the audit entries `core.db` holds sent for as long as the Core runs.
     pub(crate) fn send_core_entries(&self) {
         self.runtime.spawn(self.trail.clone().send_core_entries());
+    }
+
+    /// Has `work` done at the end, once the last audit entries were sent, if there is time.
+    pub(crate) fn do_last(&self, work: impl Future<Output = ()> + Send + 'static) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::pin(work));
     }
 
     /// `core.db`, when it is open.

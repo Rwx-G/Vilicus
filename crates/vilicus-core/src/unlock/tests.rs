@@ -145,6 +145,26 @@ fn one_request_in_flight_per_member() {
     drop(other);
 }
 
+/// D208: the browsers of a member and the host have one request in flight each, and neither ends that of the other.
+#[test]
+fn the_host_and_the_browsers_hold_each_other_up_nowhere() {
+    let gate = UnlockGate::new();
+    let now = Instant::now();
+    let begin = |factor| gate.begin(member(1), factor, now);
+    let [in_browser, at_host] = [passkey(member(1)), host(member(1))].map(begin);
+    let in_browser = in_browser.expect("in a browser");
+    let at_host = at_host.expect("at the host");
+    drop(at_host);
+    let refused = begin(passkey(member(1)));
+    assert!(matches!(refused, Err(UnlockRefused::InFlight)));
+    let at_host = begin(host(member(1))).expect("the host again");
+    drop(in_browser);
+    let refused = begin(host(member(1)));
+    assert!(matches!(refused, Err(UnlockRefused::InFlight)));
+    assert!(begin(passkey(member(1))).is_ok());
+    drop(at_host);
+}
+
 /// Review M2: a first factor authenticates one member. Presented for another, it is refused before
 /// any wrapper is read and before any state of either member is made, so member A's login does not
 /// unlock member B, even when B has no request in flight.
@@ -240,6 +260,7 @@ fn a_failed_passphrase_delays_the_next_attempt_exponentially() {
 /// busy after the wait bound.
 #[test]
 fn unlock_refuses_a_bad_header_before_queuing() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let hk = testing::household_key(1).expect("household key");
     let set_key = hk.wrapper_set_key().expect("set key");
@@ -394,6 +415,7 @@ fn nfd(text: &str) -> String {
 #[test]
 #[ignore = "locks Argon2id working memory at the floor or the version 1 cost"]
 fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let hk = testing::household_key(1).expect("household key");
     let set_key = hk.wrapper_set_key().expect("set key");
@@ -469,6 +491,7 @@ fn a_passphrase_wrapper_is_written_at_the_version_1_cost_and_opens_with_nfc() {
 #[test]
 #[ignore = "locks Argon2id working memory at the floor or the version 1 cost"]
 fn a_wrapper_at_an_older_cost_is_rewritten_at_its_unlock() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let hk = testing::household_key(1).expect("household key");
     let set_key = hk.wrapper_set_key().expect("set key");
@@ -626,8 +649,8 @@ fn every_decomposition_fits_the_stack_buffer() {
 #[test]
 fn an_unlock_moves_to_the_blocking_pool() {
     fn moves<T: Send + 'static>() {}
-    moves::<Prepared<'static, Box<str>>>();
-    moves::<Unlocked<'static, Box<str>>>();
+    moves::<Prepared<Box<str>>>();
+    moves::<Unlocked<Box<str>>>();
     moves::<DerivationPermit<'static>>();
 }
 

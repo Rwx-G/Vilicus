@@ -372,7 +372,7 @@ pub fn found_household(
 /// It lives in memory only. [`enroll`] and the cancellations empty it; the caller does at a lock and at
 /// a rotation of the household key ([`clear`](Self::clear)), and a restart does by itself. The row it
 /// was stored with then enrolls nobody, and is removed at the next adult's unlock
-/// ([`cancel_enrollment`]).
+/// ([`remove_unused_enrollment`]).
 #[derive(Default)]
 pub struct HeldEnrollment {
     pending: Option<PendingEnrollment>,
@@ -688,6 +688,18 @@ pub fn receive_household_key(
     last_confirmed: LastConfirmedVersion,
     opened: &OpenedDek,
 ) -> Result<(HouseholdKey, CounterCheck)> {
+    let (household_key, set) = receive_with_set(wrappers, core_copy, last_confirmed, opened)?;
+    Ok((household_key, set.counter_check()))
+}
+
+/// The same, with the verified set, to which the copy of the counter is brought
+/// ([`CoreDb::settle_wrapper_counter`](crate::core_db::CoreDb::settle_wrapper_counter)).
+pub(crate) fn receive_with_set(
+    wrappers: &Wrappers,
+    core_copy: Option<u64>,
+    last_confirmed: LastConfirmedVersion,
+    opened: &OpenedDek,
+) -> Result<(HouseholdKey, Verified)> {
     let own = wrappers
         .own_household_records(opened.dek().member())
         .map_err(
@@ -714,7 +726,7 @@ fn receive(
     dek: &MemberDek,
     dek_row: &DekWrapperRow,
     own: &OwnHouseholdRecords,
-) -> Result<(HouseholdKey, CounterCheck)> {
+) -> Result<(HouseholdKey, Verified)> {
     let member = dek.member();
     let refusals = Refusals { member };
     let access = own
@@ -779,7 +791,7 @@ fn receive(
     household_key
         .authenticate(&public_keys, &stored_mac)
         .map_err(refusals.receipt(MemberKeyCheck::PermanentMac))?;
-    Ok((household_key, set.counter_check()))
+    Ok((household_key, set))
 }
 
 /// Refuses a household key version `stated` that is older than the last one the member confirmed.
@@ -835,7 +847,7 @@ fn open_private_keys(rows: &[PrivateKeyRow], dek: &MemberDek) -> Result<MemberKe
     MemberKeyPairs::unwrap(&wrapped, dek).map_err(refusals.crypto(check))
 }
 
-/// Cancels the enrollment of `member`, not admitted yet (a veto, or one a restart ended): removes every
+/// Cancels the enrollment of `member`, not admitted yet (a veto): removes every
 /// row it wrote, so that nothing of it can be admitted later, and drops it from `held`. An admitted
 /// member is removed by a rotation of the household key, not by this.
 pub fn cancel_enrollment(
@@ -863,6 +875,63 @@ pub fn cancel_enrollment(
         from: from.clone(),
     });
     write(wrappers, &set, &set_key, member, &changes)
+}
+
+/// Whether the household key is wrapped to `member`, in a set that `household_key` seals.
+pub(crate) fn is_admitted(
+    wrappers: &Wrappers,
+    household_key: &HouseholdKey,
+    core_copy: Option<u64>,
+    member: Id,
+) -> Result<bool> {
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
+    let access = set.household_access(member);
+    Ok(matches!(access, Some(HouseholdAccess::Active { .. })))
+}
+
+/// Removes every row of `member`, whom an adult refused before they were given the household key: `core.db` says so, and
+/// nothing here does. The key may be wrapped to them, if the Core ended before `core.db` had that they are admitted, and
+/// they never had it then. So this is no removal of a member who did, which takes a rotation.
+pub(crate) fn remove_refused(
+    wrappers: &mut Wrappers,
+    household_key: &HouseholdKey,
+    core_copy: Option<u64>,
+    member: Id,
+) -> Result<WrapperWrite> {
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
+    let Some(from) = set.household_access(member) else {
+        return Err(MemberKeyRefused::NotAwaited);
+    };
+    let mut changes = set.key_removals(member);
+    changes.push(WrapperChange::RemoveHouseholdAccess {
+        member,
+        from: from.clone(),
+    });
+    write(wrappers, &set, &set_key, member, &changes)
+}
+
+/// Removes the row of `member`, whose enrollment nobody can go on with, if it never was done: what a
+/// restart or a lock left. Someone who enrolled since has keys that nothing else has, and is refused
+/// here ([`MemberKeyRefused::NotAwaited`]), by the very set that the write replaces.
+pub fn remove_unused_enrollment(
+    wrappers: &mut Wrappers,
+    household_key: &HouseholdKey,
+    core_copy: Option<u64>,
+    member: Id,
+) -> Result<WrapperWrite> {
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
+    let Some(from @ HouseholdAccess::AwaitingEnrollment { .. }) = set.household_access(member)
+    else {
+        return Err(MemberKeyRefused::NotAwaited);
+    };
+    let change = WrapperChange::RemoveHouseholdAccess {
+        member,
+        from: from.clone(),
+    };
+    write(wrappers, &set, &set_key, member, &[change])
 }
 
 /// The changes that move what a member's DEK protects here from `dek` to `next`, for the one write

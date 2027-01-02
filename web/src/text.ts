@@ -1,5 +1,6 @@
 import type { ApiError } from "./api/client-api.generated.ts";
 import type { Unsigned } from "./device.ts";
+import type { OtherAccount } from "./passkey.ts";
 import { type Language, language } from "./language.ts";
 import { en } from "./text/en.ts";
 import { fr } from "./text/fr.ts";
@@ -78,6 +79,8 @@ export function unsignedTextKey({ why }: Unsigned): TextKey {
       return "device.no_storage.explanation";
     case "no_session":
       return "error.session.ended";
+    case "other_session":
+      return "device.other_session.explanation";
     case "busy":
       return "device.busy.explanation";
     case "too_old":
@@ -85,7 +88,14 @@ export function unsignedTextKey({ why }: Unsigned): TextKey {
   }
 }
 
+/** What is said of a passkey that is of the other account of this browser. */
+export const otherAccountKey = ({ given }: OtherAccount): TextKey =>
+  given === "member" ? "passkey.of_member" : "passkey.of_administration";
+
+/** Whether this version has a text for `key`, which the compiler may take for granted of a server of the same version. */
+export const isMessageKey = (key: string): boolean => Object.hasOwn(en, key);
+
 /** Each is a `TextKey` too, or this does not compile: an error says nothing that could stand at a place. */
 function isErrorKey(key: string): key is Extract<MessageKey, `error.${string}`> {
-  return key.startsWith("error.") && Object.hasOwn(en, key);
+  return key.startsWith("error.") && isMessageKey(key);
 }

@@ -26,6 +26,9 @@ pub const UNLOCK_WINDOW_DEFAULT: Duration = Duration::from_secs(12 * HOUR);
 /// How long any adult may veto a change of rights before it takes effect (PRD FR-8).
 pub const ADULT_VETO_DELAY: Duration = Duration::from_secs(24 * HOUR);
 
+/// The longest that delay goes on for an adult who cannot be reached (PRD FR-56, D212).
+pub const ADULT_VETO_CAP: Duration = Duration::from_secs(7 * DAY);
+
 /// The wait of a recovery whose member redeemed the token of its alert (PRD FR-14,
 /// `[ASSUMPTION]`).
 pub const RECOVERY_WAIT: Duration = Duration::from_secs(48 * HOUR);
@@ -73,6 +76,24 @@ pub const EVENT_DELIVERY_ATTEMPTS: u32 = 5;
 /// own file (a backup pause, D136), so only a handler that loops or blocks reaches it.
 pub const HANDLER_TIME_BUDGET: Duration = Duration::from_secs(5);
 
+/// The longest name of a value in the state store of a plugin, in bytes (Story 10.13, `[ASSUMPTION]`).
+pub const PLUGIN_STATE_NAME_MAX_LEN: usize = 64;
+
+/// The longest value in the state store of a plugin (Story 10.13, `[ASSUMPTION]`): a cursor, a token of a remote
+/// service or a page of settings, not the content it reads there, which goes into records.
+pub const PLUGIN_STATE_VALUE_MAX_BYTES: usize = 64 * 1024;
+
+/// How many values the state store of a plugin holds (Story 10.13, `[ASSUMPTION]`).
+pub const PLUGIN_STATE_MAX_ENTRIES: usize = 256;
+
+/// How many bytes the names and the values of the state store of a plugin have together (Story 10.13,
+/// `[ASSUMPTION]`).
+pub const PLUGIN_STATE_MAX_BYTES: usize = 1024 * 1024;
+
+/// How many requests for its state a plugin may make in a minute (Story 10.13, `[ASSUMPTION]`). No capability token
+/// counts them, and each one opens a file.
+pub const PLUGIN_STATE_REQUESTS_PER_MINUTE: u32 = 120;
+
 const _: () = assert!(UNLOCK_WINDOW_DEFAULT.as_secs() <= UNLOCK_WINDOW_MAX.as_secs());
 const _: () = assert!(SESSION_IDLE.as_secs() < SESSION_LIFETIME.as_secs());
 const _: () = assert!(SESSION_PROOF.as_secs() <= SESSION_LIFETIME.as_secs());
@@ -98,11 +119,22 @@ closed_set! {
 /// How long a session of the web client lasts without a request of its member (D90).
 pub const SESSION_IDLE: Duration = Duration::from_secs(15 * MINUTE);
 
+/// The longest that the session of an enrollment lasts (Story 9.1). `[ASSUMPTION]`: it is done in a few minutes, by
+/// somebody who has paper and a phone at hand, and finds an application for it at worst.
+pub const ENROLLMENT_LIFETIME: Duration = Duration::from_secs(HOUR);
+
 /// How long a session of the web client lasts at most (D90).
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(12 * HOUR);
 
 /// How long a token that is good once and shown at the host can be used (D32, PRD FR-4).
 pub const ONE_TIME_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * MINUTE);
+
+/// How long a pairing code waits for its browser (D122, PRD FR-16).
+pub const PAIRING_CODE_LIFETIME: Duration = Duration::from_secs(2 * MINUTE);
+
+/// How long the number of that browser is waited for at the host, once it brought the code (Story 9.7). `[ASSUMPTION]`: it
+/// is read from one screen and typed at another, which may be in the next room.
+pub const PAIRING_NUMBER_WAIT: Duration = Duration::from_secs(5 * MINUTE);
 
 /// How long the member of a session may go on before they show again, with a passkey, that it is them (D184, the
 /// owner's decision): nothing but this constant says how often they are asked. It is also how long requests that a page
@@ -155,6 +187,7 @@ mod tests {
     #[test]
     fn the_durable_delays_of_the_prd() {
         assert_eq!(ADULT_VETO_DELAY, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(ADULT_VETO_CAP, Duration::from_secs(7 * 24 * 60 * 60));
         assert_eq!(RECOVERY_WAIT, Duration::from_secs(48 * 60 * 60));
         assert_eq!(RECOVERY_CAP, Duration::from_secs(7 * 24 * 60 * 60));
         assert_eq!(REQUEST_LIFETIME, Duration::from_secs(24 * 60 * 60));

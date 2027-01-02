@@ -4,12 +4,20 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vilicus_core::instance::Sealer;
+use vilicus_core::instance::{HEAD_LEN, HostSealer, Sealer};
 
 use super::program::{Program, Words};
 
 const SEALER: &str = "/usr/bin/systemd-creds";
 const ANALYZER: &str = "/usr/bin/systemd-analyze";
+const ID128: &str = "/usr/bin/systemd-id128";
+
+/// The id by which systemd makes the head of the secret of the host out of the machine id. `ci/vm/gates/host_secret.sh`
+/// tries it, and the variable below, on the systemd of the guest.
+const HEAD_ID: &str = "--app-specific=d3acecba0dad4cdfb8c9381528936c58";
+
+/// The variable that names another file for the secret of the host.
+const SECRET_VARIABLE: &str = "SYSTEMD_CREDENTIAL_SECRET";
 
 /// How long one of them may take: a TPM can take seconds. `[ASSUMPTION]`.
 const BOUND: Duration = Duration::from_secs(60);
@@ -51,6 +59,7 @@ pub(super) enum Tpm {
 pub(super) struct SystemdCreds {
     sealer: PathBuf,
     analyzer: PathBuf,
+    id128: PathBuf,
     pub(super) protection: Protection,
 }
 
@@ -59,6 +68,7 @@ impl SystemdCreds {
         Self {
             sealer: SEALER.into(),
             analyzer: ANALYZER.into(),
+            id128: ID128.into(),
             protection,
         }
     }
@@ -68,6 +78,7 @@ impl SystemdCreds {
             path,
             bound: BOUND,
             words,
+            variables: &[],
         }
     }
 
@@ -144,6 +155,83 @@ impl SystemdCreds {
     pub(super) fn opens(&self, name: &str, sealed: &Path) -> bool {
         self.open(name, sealed, &mut |_| Ok(())).is_ok()
     }
+
+    /// The first line `program` writes for `arguments`, a short one.
+    fn line_of(program: &Path, arguments: &[&str]) -> io::Result<String> {
+        let mut said = String::new();
+        let program = Self::program(program, Words::Shown);
+        let status = program.run(arguments, &mut |_| Ok(()), &mut |output| {
+            output
+                .take(MAX_SEALED_LEN)
+                .read_to_string(&mut said)
+                .map(drop)
+        })?;
+        succeeded(status)?;
+        Ok(said.lines().next().unwrap_or_default().to_owned())
+    }
+
+    fn opened_by(
+        program: &Program<'_>,
+        name: &str,
+        sealed: &Path,
+        read: &mut dyn FnMut(&mut dyn Read) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let name = format!("--name={name}");
+        let sealed = sealed.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut has_failed = None;
+        let status = program.run(
+            &["decrypt", &name, sealed, "-"],
+            &mut |_| Ok(()),
+            &mut |output| {
+                has_failed = read(output).err();
+                Ok(())
+            },
+        )?;
+        succeeded(status)?;
+        has_failed.map_or(Ok(()), Err)
+    }
+}
+
+/// The hash systemd-id128 wrote, in hexadecimal digits.
+fn head_from(line: &str) -> Option<[u8; HEAD_LEN]> {
+    let number = u128::from_str_radix(line, 16).ok()?;
+    (line.len() == 2 * HEAD_LEN).then(|| number.to_be_bytes())
+}
+
+/// The version in the first line of a program of systemd: `systemd 257 (257.13-1~deb13u1)`.
+fn version_from(line: &str) -> Option<u32> {
+    let version = line.strip_prefix("systemd ")?.split(' ').next()?;
+    // A release candidate is `258~rc1`.
+    let digits = version
+        .split(|other: char| !other.is_ascii_digit())
+        .next()?;
+    digits.parse().ok()
+}
+
+impl HostSealer for SystemdCreds {
+    fn head(&self) -> io::Result<[u8; HEAD_LEN]> {
+        let line = Self::line_of(&self.id128, &["machine-id", HEAD_ID])?;
+        head_from(&line).ok_or(io::ErrorKind::InvalidData.into())
+    }
+
+    fn version(&self) -> io::Result<u32> {
+        let line = Self::line_of(&self.sealer, &["--version"])?;
+        version_from(&line).ok_or(io::ErrorKind::InvalidData.into())
+    }
+
+    fn open_with(
+        &self,
+        secret: &Path,
+        name: &str,
+        sealed: &Path,
+        read: &mut dyn FnMut(&mut dyn Read) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let program = Program {
+            variables: &[(SECRET_VARIABLE, secret)],
+            ..Self::program(&self.sealer, Words::Dropped)
+        };
+        Self::opened_by(&program, name, sealed, read)
+    }
 }
 
 fn succeeded(status: std::process::ExitStatus) -> io::Result<()> {
@@ -185,19 +273,12 @@ impl Sealer for SystemdCreds {
         sealed: &Path,
         read: &mut dyn FnMut(&mut dyn Read) -> io::Result<()>,
     ) -> io::Result<()> {
-        let name = format!("--name={name}");
-        let sealed = sealed.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut has_failed = None;
-        let status = Self::program(&self.sealer, Words::Shown).run(
-            &["decrypt", &name, sealed, "-"],
-            &mut |_| Ok(()),
-            &mut |output| {
-                has_failed = read(output).err();
-                Ok(())
-            },
-        )?;
-        succeeded(status)?;
-        has_failed.map_or(Ok(()), Err)
+        Self::opened_by(
+            &Self::program(&self.sealer, Words::Shown),
+            name,
+            sealed,
+            read,
+        )
     }
 }
 
@@ -210,6 +291,7 @@ mod tests {
         SystemdCreds {
             sealer: sealer.into(),
             analyzer: sealer.into(),
+            id128: sealer.into(),
             protection,
         }
     }
@@ -284,6 +366,51 @@ mod tests {
             );
         }
         std::fs::remove_file(seen).expect("removed");
+    }
+
+    /// Story 12.7: a line of another form is no hash and no version, and the start goes on without one.
+    #[test]
+    fn a_hash_and_a_version_are_read_from_their_own_form_alone() {
+        let head = head_from("00ff6a86df9d4096b1d5a65e0862f19a").expect("a hash");
+        assert_eq!((head[0], head[1], head[15]), (0, 0xff, 0x9a));
+        for other in [
+            "",
+            "ff",
+            "0x000000000000000000000000000000ff",
+            "00ff6a86-df9d-4096-b1d5-a65e0862f19a",
+        ] {
+            assert_eq!(head_from(other), None, "{other}");
+        }
+        assert_eq!(version_from("systemd 257 (257.13-1~deb13u1)"), Some(257));
+        assert_eq!(version_from("systemd 259~rc1 (259~rc1-1)"), Some(259));
+        for other in ["", "257", "systemd", "systemd v257", "elogind 257"] {
+            assert_eq!(version_from(other), None, "{other}");
+        }
+    }
+
+    /// The other secret goes by its name, in a variable of that program alone.
+    #[test]
+    fn another_secret_is_named_to_systemd_and_to_nothing_else() {
+        let script = "printf %s \"$SYSTEMD_CREDENTIAL_SECRET\"";
+        let opened_with = |secret: Option<&Path>| {
+            with_script("secret", script, |program| {
+                let creds = with(program, Protection::HostFile);
+                let mut read = String::new();
+                let mut keep = |output: &mut dyn Read| output.read_to_string(&mut read).map(drop);
+                let sealed = Path::new("/a/key");
+                match secret {
+                    Some(secret) => creds.open_with(secret, "vilicus.x", sealed, &mut keep),
+                    None => creds.open("vilicus.x", sealed, &mut keep),
+                }?;
+                Ok(read)
+            })
+            .expect("ran")
+        };
+        assert_eq!(
+            opened_with(Some(Path::new("/run/a/secret"))),
+            "/run/a/secret"
+        );
+        assert_eq!(opened_with(None), "");
     }
 
     #[test]

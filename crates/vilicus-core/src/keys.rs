@@ -389,6 +389,11 @@ impl OpenedDek {
         &self.dek
     }
 
+    /// The DEK alone.
+    pub(crate) fn into_dek(self) -> MemberDek {
+        self.dek
+    }
+
     /// The row it was opened from.
     pub fn row(&self) -> &DekWrapperRow {
         &self.row
@@ -475,6 +480,16 @@ impl Verified {
             .household_access
             .iter()
             .filter(|row| matches!(row.access, HouseholdAccess::AwaitingHouseholdKey { .. }))
+            .map(|row| row.member)
+    }
+
+    /// The members whose enrollment was prepared and not made. Unless the Core holds it, such a row enrolls nobody
+    /// ([`member_keys::remove_unused_enrollment`](crate::member_keys::remove_unused_enrollment)).
+    pub(crate) fn awaiting_enrollment(&self) -> impl Iterator<Item = Id> {
+        self.snapshot
+            .household_access
+            .iter()
+            .filter(|row| matches!(row.access, HouseholdAccess::AwaitingEnrollment { .. }))
             .map(|row| row.member)
     }
 
@@ -650,6 +665,11 @@ impl Wrappers {
         kind: KekKind,
     ) -> Result<Option<DekWrapperRow>, KeyError> {
         Ok(self.store.own_dek_wrapper(member, kind)?)
+    }
+
+    /// The counter in the file, whose MAC nothing here checks: enough to know a file that is older than another.
+    pub(crate) fn counter(&self) -> Result<u64, KeyError> {
+        Ok(self.store.snapshot()?.set.counter)
     }
 
     /// Whether the file is as [`create`](Self::create) made it: no write, no record.

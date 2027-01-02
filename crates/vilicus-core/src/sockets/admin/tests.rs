@@ -1,22 +1,27 @@
 //! Story 5.6, AC6: what `vilicus clock acknowledge` asks of the Core, on clocks the test sets.
 
+mod health;
+
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
 use vilicus_crypto::{AdminCodeHash, NewAdminCode, admit_derivation};
-use vilicus_proto::admin::TokenStatus;
+use vilicus_proto::admin::{OpenStep, SetupStatus, TokenStatus};
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditHash, AuditPosition, AuditReceipt,
+    AUDIT_HASH_LEN, AuditEntry, AuditError, AuditFinding, AuditHash, AuditPosition, AuditReceipt,
 };
-use vilicus_proto::client::{ApiError, RetypedGroups, SetupCode};
+use vilicus_proto::audit_sink::SinkNote;
+use vilicus_proto::client::{ApiError, NewMember, RetypedGroups, SetupCode, sample};
+use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
-use vilicus_storage::AdministratorRow;
+use vilicus_proto::wire::ByteString;
+use vilicus_storage::{AdministratorRow, AuditCheckResult};
 use vilicus_types::{
-    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, ONE_TIME_TOKEN_LIFETIME, Principal, SuspensionCause,
-    UtcMillis,
+    ADULT_VETO_DELAY, AuditFlaw, DeadlineKind, InterfaceName, ONE_TIME_TOKEN_LIFETIME, Principal,
+    SuspensionCause, UtcMillis,
 };
 
 use super::*;
@@ -31,7 +36,7 @@ use crate::core_db::{BesideNewCoreDb, create};
 use crate::deadlines::StartDeadline;
 use crate::execution::threads::tests::Joined;
 use crate::record::tests::noon;
-use crate::record::tests_call::ella;
+use crate::record::tests_call::{ella, noe};
 use crate::sockets::Peer;
 use crate::sockets::tests::runtime;
 
@@ -123,6 +128,7 @@ impl Core {
         let alerts = self.runtime.block_on(self.db().alerts()).expect("read");
         let expected = Alert::from(AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         });
         alerts
             .iter()
@@ -152,7 +158,10 @@ fn the_state_shows_what_the_operator_decides_on() {
     };
     assert_eq!(core.state(), quiet);
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     // Not a security delay: nobody has to know of it to acknowledge.
     core.start(StartDeadline::RequestExpiry { request: ella() });
     let day = i64::try_from(ADULT_VETO_DELAY.as_millis()).expect("a day");
@@ -165,6 +174,12 @@ fn the_state_shows_what_the_operator_decides_on() {
     let suspension = state.suspension.expect("the clock jumped");
     assert_eq!(suspension.cause, SuspensionCause::ClockJump);
     assert_eq!(suspension.since, state.now);
+    let before = after(noon(), HOUR_MILLIS);
+    assert_eq!(
+        (suspension.before, suspension.after),
+        (Some(before), state.now)
+    );
+    assert!(suspension.is_measured);
     assert_eq!(state.delays, veto(after(noon(), day)));
 }
 
@@ -173,7 +188,10 @@ fn the_state_shows_what_the_operator_decides_on() {
 #[test]
 fn an_acknowledgement_shows_the_end_the_delay_then_has() {
     let core = Core::new("admin-acknowledge");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.pass(HOUR);
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let suspension = core.state().suspension.expect("the clock jumped");
@@ -201,7 +219,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
     let core = Core::new("admin-another");
     assert_eq!(core.acknowledge(1), Err(AdminRefused::NotSuspended));
 
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let state = core.state();
     let shown = state.suspension.expect("the clock jumped");
@@ -224,7 +245,10 @@ fn no_other_suspension_than_the_one_shown_is_acknowledged() {
 #[test]
 fn a_clock_that_moved_again_is_not_acknowledged_unseen() {
     let core = Core::new("admin-moved-again");
-    core.start(StartDeadline::AdultVeto { change: ella() });
+    core.start(StartDeadline::AdultVeto {
+        change: ella(),
+        by: ella(),
+    });
     core.clocks.move_wall(48 * HOUR_MILLIS);
     let shown = core.state().suspension.expect("the clock jumped");
     let as_shown = AdminRequest::ClockAcknowledge {
@@ -255,6 +279,13 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             AdminRequest::Status,
             AdminRequest::BootstrapToken,
             AdminRequest::BootstrapRestart,
+            AdminRequest::FindMember {
+                name: "Ella".to_owned(),
+            },
+            AdminRequest::Unlock {
+                member: ella(),
+                minutes: 60,
+            },
             AdminRequest::ClockState,
             AdminRequest::ClockAcknowledge {
                 suspension: 1,
@@ -262,6 +293,22 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
             },
             AdminRequest::AuditLossState,
             AdminRequest::AuditLossAcknowledge { marks: vec![1] },
+            AdminRequest::OpenSinkRecords {
+                goes_on: true,
+                records: vec![],
+            },
+            AdminRequest::AuditSinkDiffers {
+                log: ella(),
+                sequence: 1,
+            },
+            AdminRequest::AuditSinkHolds {
+                end: end_of_a_log(4),
+                first: 1,
+                last: 4,
+            },
+            AdminRequest::AuditSinkAcknowledge {
+                difference: difference(1),
+            },
         ] {
             let refused = runtime.block_on(service.answer(request));
             assert_eq!(refused, Err(AdminRefused::CoreDbNotOpen), "{mode:?}");
@@ -270,6 +317,47 @@ fn nothing_is_asked_of_a_core_db_that_is_not_open() {
 }
 
 // The audit entry of a command (Story 6.2, AC3 and AC5)
+
+/// Story 11.6: the Core opens what it sealed, says nothing of the rest, and has one entry of it, however long the file.
+#[test]
+fn the_records_of_the_sink_are_opened_for_root() {
+    let core = Core::new("admin-sink");
+    let end = Some(end_of_a_log(4));
+    let note = SinkNote {
+        record: ella(),
+        taken: Some(noe()),
+        at: noon(),
+        end,
+    };
+    let record = core.db().sink_seal().record(&note).expect("made");
+    let mut other = record.clone();
+    let last = other.last_mut().expect("bytes");
+    *last ^= 1;
+    let records = vec![
+        ByteString(Vec::new()),
+        ByteString(other),
+        ByteString(record),
+    ];
+    let expected = AdminReply::SinkRecordsOpened {
+        opened: vec![OpenedSinkRecord { number: 2, note }],
+        last_taken: None,
+        now: noon(),
+    };
+    let before = core.entries().len();
+    for goes_on in [false, true, true] {
+        let records = records.clone();
+        let opened = core.answer(AdminRequest::OpenSinkRecords { goes_on, records });
+        assert_eq!(opened.as_ref(), Ok(&expected));
+    }
+    assert_eq!(core.entries().len(), before + 1);
+    let entries = core.entries();
+    let entry = entries.last().expect("one");
+    assert_eq!(entry.action.as_str(), "audit.open_sink_records");
+    assert_eq!(
+        (entry.tier, &entry.outcome),
+        (Tier::Read, &AuditOutcome::Done)
+    );
+}
 
 impl Core {
     /// Every entry but those of the commands that only show the state.
@@ -286,7 +374,10 @@ impl Core {
 
     fn suspended(label: &str) -> (Self, Suspension) {
         let core = Self::new(label);
-        core.start(StartDeadline::AdultVeto { change: ella() });
+        core.start(StartDeadline::AdultVeto {
+            change: ella(),
+            by: ella(),
+        });
         core.clocks.move_wall(48 * HOUR_MILLIS);
         let shown = core.state().suspension.expect("the clock jumped");
         core.writer.forget("clock.state");
@@ -409,9 +500,13 @@ fn a_command_that_failed_is_recorded_as_failed() {
     for refused in ALL_REFUSED {
         let outcome = outcome::of_command(refused);
         let expected = match refused {
-            AdminRefused::CoreDbFailed | AdminRefused::NoAdminCode => {
-                AuditOutcome::Failed(refused.code())
-            }
+            AdminRefused::CoreDbFailed
+            | AdminRefused::NoAdminCode
+            | AdminRefused::EventMalformed
+            | AdminRefused::ReplayFailed
+            | AdminRefused::ReplayNotNoted
+            | AdminRefused::KillSwitchNotKept => AuditOutcome::Failed(refused.code()),
+            AdminRefused::ReplayUnknown => AuditOutcome::Unknown,
             _ => AuditOutcome::Refused(refused.code()),
         };
         assert_eq!(outcome, expected);
@@ -502,8 +597,16 @@ impl Core {
 
     /// What the Core says of the chain.
     fn chain(&self) -> Option<(UtcMillis, AuditCheckResult)> {
-        let kept = self.runtime.block_on(self.db().audit_check());
-        kept.expect("read").map(|row| (row.checked_at, row.result))
+        let kept = self.runtime.block_on(self.db().audit_standing());
+        let check = kept.expect("read").check;
+        check.map(|row| (row.checked_at, row.result))
+    }
+
+    /// The entry and the time of what the Core holds against the log.
+    fn not_as_sent(&self) -> Option<(u64, UtcMillis)> {
+        let kept = self.runtime.block_on(self.db().audit_standing());
+        let difference = kept.expect("read").not_as_sent;
+        difference.map(|row| (row.sequence, row.found_at))
     }
 }
 
@@ -573,6 +676,289 @@ fn a_check_of_the_chain_is_kept_with_its_entry() {
     assert_eq!(core.writer.entries().len(), 9);
 }
 
+/// What root was shown of the difference at entry `sequence` of the log of [`end_of_a_log`].
+fn difference(sequence: u64) -> SinkDifference {
+    SinkDifference {
+        log: end_of_a_log(4).log,
+        sequence,
+        found_at: noon(),
+    }
+}
+
+fn differs(sequence: u64) -> AdminRequest {
+    let SinkDifference { log, sequence, .. } = difference(sequence);
+    AdminRequest::AuditSinkDiffers { log, sequence }
+}
+
+/// Story 11.6: what a comparison with the sink found has its entry, and stays whatever the chain is found to be after it,
+/// also when the log takes no entry now.
+#[test]
+fn a_check_of_the_chain_takes_no_difference_with_the_sink_back() {
+    let core = Core::new("admin-sink-differs");
+    let request = differs(4);
+    assert_eq!(core.answer(request.clone()), Ok(AdminReply::AuditCheckKept));
+    let entry = core.writer.entries().pop().expect("an entry");
+    assert_eq!(entry.action.as_str(), "audit.compare_sink");
+    assert_eq!(entry.parameters, hash_of(entry.id, &request));
+    let failed = ErrorCode::from_static("audit.sink_differs");
+    assert_eq!(entry.outcome, AuditOutcome::Failed(failed));
+    assert_eq!((core.not_as_sent(), core.owed()), (Some((4, noon())), 0));
+
+    core.clocks.pass(HOUR);
+    let flaw = AuditFlaw::Hash;
+    for finding in [
+        Some(whole(7)),
+        None,
+        Some(AuditFinding::Broken { sequence: 1, flaw }),
+    ] {
+        assert_eq!(core.checked(finding), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.not_as_sent(), Some((4, noon())), "{finding:?}");
+    }
+    // The earliest of the log says from where on it is another. What is found after it adds nothing.
+    let of_another_log = AdminRequest::AuditSinkDiffers {
+        log: noe(),
+        sequence: 1,
+    };
+    for later in [differs(4), differs(9), of_another_log] {
+        assert_eq!(core.answer(later), Ok(AdminReply::AuditCheckKept));
+        assert_eq!(core.not_as_sent(), Some((4, noon())));
+    }
+    core.writer.set(Mode::Refuses(AuditError::Damaged));
+    assert_eq!(core.answer(differs(3)), Err(AdminRefused::DoneUnrecorded));
+    let later = after(noon(), HOUR_MILLIS);
+    assert_eq!(core.not_as_sent(), Some((3, later)));
+}
+
+/// Only a file that has the place again takes the difference back: neither one that ends before it nor one that begins
+/// after it, nor the same place of another log.
+#[test]
+fn a_difference_with_the_sink_ends_with_its_place() {
+    let core = Core::new("admin-sink-holds");
+    assert_eq!(core.answer(differs(4)), Ok(AdminReply::AuditCheckKept));
+    let end = end_of_a_log(9);
+    let of_another_log = AuditReceipt { log: noe(), ..end };
+    for (end, first, last, stays) in [
+        (end, 1, 3, true),
+        (end, 5, 9, true),
+        (of_another_log, 1, 9, true),
+        (end, 4, 4, false),
+    ] {
+        let request = AdminRequest::AuditSinkHolds { end, first, last };
+        let waits = stays.then(|| difference(4));
+        let answer = core.answer(request.clone());
+        assert_eq!(answer, Ok(AdminReply::AuditSinkHeld { waits }));
+        assert_eq!(core.not_as_sent().is_some(), stays, "{first} to {last}");
+        let is_whole = AuditCheckResult::Whole {
+            log: end.log,
+            sequence: 9,
+            hash: end.position.hash.0.to_vec(),
+        };
+        assert_eq!(core.chain(), Some((noon(), is_whole)));
+        let entry = core.writer.entries().pop().expect("an entry");
+        assert_eq!(entry.action.as_str(), "audit.compare_sink");
+        assert_eq!(entry.parameters, hash_of(entry.id, &request));
+        assert_eq!(entry.outcome, AuditOutcome::Done);
+    }
+}
+
+/// Root sees the difference and acknowledges that one alone, with an entry.
+#[test]
+fn a_difference_with_the_sink_is_acknowledged_with_its_entry() {
+    let core = Core::new("admin-sink-known");
+    let known = |sequence| {
+        let difference = difference(sequence);
+        core.answer(AdminRequest::AuditSinkAcknowledge { difference })
+    };
+    assert_eq!(known(4), Err(AdminRefused::NothingLost));
+    assert_eq!(core.answer(differs(4)), Ok(AdminReply::AuditCheckKept));
+    let shown = core.answer(AdminRequest::AuditLossState);
+    let state = AdminReply::AuditLossState {
+        losses: Vec::new(),
+        not_as_sent: Some(difference(4)),
+    };
+    assert_eq!(shown, Ok(state));
+    assert_eq!(known(5), Err(AdminRefused::LostAgain));
+    assert_eq!(core.not_as_sent(), Some((4, noon())));
+    assert_eq!(known(4), Ok(AdminReply::AuditSinkAcknowledged));
+    assert_eq!(core.not_as_sent(), None);
+    let entry = core.writer.entries().pop().expect("an entry");
+    assert_eq!(entry.action.as_str(), "audit.acknowledge");
+    assert_eq!(
+        (entry.tier, entry.outcome),
+        (Tier::HumanOnly, AuditOutcome::Done)
+    );
+}
+
+/// That the Gateway is to listen at `addresses`, and on an overlay network if it `has_overlay`.
+fn listen(addresses: &[&str], has_overlay: bool, is_acknowledged: bool) -> AdminRequest {
+    let addresses = addresses.iter().map(|one| one.parse().expect("an address"));
+    let interface = InterfaceName::new("tailscale0").expect("a name");
+    let overlay = OverlayAddress::new(interface, [100, 64, 0, 7].into());
+    AdminRequest::Listen {
+        exposure: Exposure {
+            addresses: addresses.collect(),
+            overlay: overlay.filter(|_| has_overlay),
+        },
+        is_acknowledged,
+    }
+}
+
+impl Core {
+    /// What every adult was told of where Vilicus listens.
+    fn told_of_exposure(&self) -> Vec<Alert> {
+        let alerts = self.runtime.block_on(self.db().alerts()).expect("read");
+        let alerts = alerts.into_iter().map(|queued| queued.alert);
+        let is_of_exposure = |alert: &Alert| {
+            matches!(
+                alert,
+                Alert::EveryAdult(
+                    AdultsAlert::ExposureChanging { .. }
+                        | AdultsAlert::ExposureChanged { .. }
+                        | AdultsAlert::ExposureUnknown { .. }
+                )
+            )
+        };
+        alerts.filter(is_of_exposure).collect()
+    }
+
+    /// How each command of its writer ended, all of them `instance.listen`.
+    fn outcomes_of_listen(&self) -> Vec<AuditOutcome> {
+        let entries = self.writer.entries();
+        for entry in &entries {
+            assert_eq!(entry.action.as_str(), "instance.listen");
+            assert_eq!((entry.principal, entry.member), (Principal::Cli, None));
+            assert_eq!(entry.tier, Tier::HumanOnly);
+        }
+        entries.into_iter().map(|entry| entry.outcome).collect()
+    }
+}
+
+/// Story 11.2, AC2, AC4 and AC5: the Core looks at each address itself, whatever the CLI made of it. A refusal has its
+/// entry and tells nobody.
+#[test]
+fn a_public_address_is_refused_until_it_is_acknowledged() {
+    let core = Core::new("admin-listen-public");
+    let public = [
+        "198.51.100.7",
+        "2001:db8::10",
+        "::ffff:198.51.100.7",
+        "0.0.0.0",
+        "::",
+        // Without its interface, and beside it: it is private on that one alone.
+        "100.64.0.7",
+    ];
+    for address in public {
+        for has_overlay in [false, true] {
+            let refused = core.answer(listen(&["10.0.0.10", address], has_overlay, false));
+            assert_eq!(refused, Err(AdminRefused::PublicAddress), "{address}");
+        }
+    }
+    assert_eq!(core.told_of_exposure(), []);
+    let refused = AuditOutcome::Refused(AdminRefused::PublicAddress.code());
+    assert_eq!(core.outcomes_of_listen(), vec![refused; 2 * public.len()]);
+    for address in public {
+        core.clocks.pass(Duration::from_secs(1));
+        let done = core.answer(listen(&["10.0.0.10", address], false, true));
+        assert_eq!(done, Ok(AdminReply::MayListen), "{address}");
+    }
+    let told = core.told_of_exposure();
+    assert_eq!(told.len(), public.len());
+    for alert in told {
+        let public = matches!(
+            alert,
+            Alert::EveryAdult(AdultsAlert::ExposureChanging {
+                is_public: true,
+                has_overlay: false,
+                ..
+            })
+        );
+        assert!(public, "{alert}");
+    }
+}
+
+/// Story 11.2, AC1, AC4 and AC5: private addresses need no acknowledgement, nor does an interface. Every adult is told of
+/// what opens before it does, and never that Vilicus is private from what was asked. An acknowledgement makes nothing
+/// public.
+#[test]
+fn what_opens_is_told_before_it_does() {
+    let core = Core::new("admin-listen-before");
+    let private = ["127.0.0.1", "192.168.1.10", "169.254.7.7", "fd00::10"];
+    let changes = [
+        (&private[..], false, false),
+        (&[], true, false),
+        (&private[..1], true, true),
+        (&[], false, false),
+    ];
+    let mut expected = Vec::new();
+    for (addresses, has_overlay, is_acknowledged) in changes {
+        core.clocks.pass(Duration::from_secs(1));
+        let done = core.answer(listen(addresses, has_overlay, is_acknowledged));
+        assert_eq!(done, Ok(AdminReply::MayListen));
+        let changing = has_overlay.then(|| {
+            Alert::from(AdultsAlert::ExposureChanging {
+                is_public: false,
+                has_overlay,
+                at: core.clocks.read().wall,
+            })
+        });
+        expected.extend(changing);
+    }
+    assert_eq!(core.told_of_exposure(), expected);
+    assert_eq!(core.outcomes_of_listen(), vec![AuditOutcome::Done; 4]);
+    assert_eq!(core.owed(), 0);
+}
+
+/// Story 11.2, AC4: every adult is told where Vilicus listens after each change, whether it held or not, and that nobody
+/// knows it when that is so. What was refused on the host has its entry and tells nobody.
+#[test]
+fn every_adult_is_told_where_vilicus_listens_after_each_change() {
+    let core = Core::new("admin-listen-after");
+    let of = |is_public, has_overlay| {
+        Some(Listening {
+            is_public,
+            has_overlay,
+        })
+    };
+    let mut expected = Vec::new();
+    for end in ListenEnd::ALL {
+        for listening in [None, of(false, false), of(true, false), of(false, true)] {
+            core.clocks.pass(Duration::from_secs(1));
+            let kept = core.answer(AdminRequest::ListenEnded { end, listening });
+            assert_eq!(kept, Ok(AdminReply::ListenEndKept));
+            let outcome = core.outcomes_of_listen().pop().expect("one");
+            let is_as_asked = end == ListenEnd::Held;
+            assert_eq!(
+                outcome == AuditOutcome::Done,
+                is_as_asked && listening.is_some()
+            );
+            if end == ListenEnd::Refused {
+                assert!(matches!(outcome, AuditOutcome::Refused(_)));
+                continue;
+            }
+            let at = core.clocks.read().wall;
+            let alert = listening.map_or(AdultsAlert::ExposureUnknown { at }, |listening| {
+                AdultsAlert::ExposureChanged {
+                    is_as_asked,
+                    is_public: listening.is_public,
+                    has_overlay: listening.has_overlay,
+                    at,
+                }
+            });
+            // Nobody reads "private" of an instance that is public, or that nobody could look at.
+            let said = alert.to_string();
+            let is_private = listening.is_some_and(|listening| !listening.is_public);
+            assert_eq!(
+                said.contains("private addresses alone"),
+                is_private,
+                "{said}"
+            );
+            expected.push(Alert::from(alert));
+        }
+    }
+    assert_eq!(core.told_of_exposure(), expected);
+    assert_eq!(core.owed(), 0);
+}
+
 /// AC3: a broken log takes nothing. The Core keeps what was found all the same. The entries wait in the spool
 /// until a log takes them, and in `core.db` once the spool has no room for one.
 #[test]
@@ -591,11 +977,14 @@ fn a_broken_log_does_not_lose_the_check_that_found_it() {
         assert_eq!(core.chain(), Some((noon(), kept)));
         assert_eq!(core.owed(), owed, "{sequence}");
     }
+    let differs = core.answer(differs(9));
+    assert_eq!(differs, Err(AdminRefused::DoneUnrecorded));
+    assert_eq!((core.not_as_sent(), core.owed()), (Some((9, noon())), 3));
     core.writer.set(Mode::Records);
     let sending = core
         .runtime
         .spawn(core.service.trail.clone().send_core_entries());
-    let entries = core.writer.wait_for(7);
+    let entries = core.writer.wait_for(8);
     let checks = entries
         .iter()
         .filter(|entry| entry.action.as_str() == "audit.verify");
@@ -627,7 +1016,7 @@ impl Core {
 
     fn loss(&self) -> Option<AuditLoss> {
         match self.answer(AdminRequest::AuditLossState) {
-            Ok(AdminReply::AuditLossState { mut losses }) => {
+            Ok(AdminReply::AuditLossState { mut losses, .. }) => {
                 assert!(losses.len() <= 1, "{losses:?}");
                 losses.pop()
             }
@@ -708,9 +1097,9 @@ fn a_loss_is_not_acknowledged_without_a_record() {
     core.writer.set(Mode::Records);
     assert_eq!(core.loss().map(|loss| loss.mark), Some(mark));
 
-    let mut core = Core::new("admin-loss-unrecorded");
+    // This writer answers. A short wait would take it for one that is away on a busy host.
+    let core = Core::new("admin-loss-unrecorded");
     core.lose(9, 4);
-    core.wait_no_longer_than(SPOOLING);
     let mark = core.loss().expect("lost").mark;
     core.writer.set(Mode::Refuses(AuditError::NotRecorded));
     let done = core.acknowledge_loss(mark);
@@ -850,11 +1239,64 @@ fn the_entry_of_a_code_says_nothing_of_what_was_typed() {
     assert_eq!(entry_of(&["ABCDE"]), entry_of(&["FGHJK", "00000"]));
 }
 
-/// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
+/// Story 9.2: nor is the name of a member that the operator typed.
 #[test]
-fn a_code_that_gives_no_token_is_recorded_as_refused() {
+fn the_entry_of_an_enrollment_token_names_nobody() {
+    let entry_of = |name: &str| {
+        let request = AdminRequest::EnrollFirst(NewMember {
+            name: name.to_owned(),
+            ..sample::new_member()
+        });
+        audited(&request).expect("an entry").0
+    };
+    assert_eq!(entry_of("Ella"), entry_of("Noe"));
+}
+
+/// Story 9.5: nor is that of an adult who is to be added. Whose passphrase was to be typed is.
+#[test]
+fn the_entry_of_an_addition_says_who_adds_and_not_whom() {
+    let entry_of = |by, name: &str| {
+        let new = NewMember {
+            name: name.to_owned(),
+            ..sample::new_member()
+        };
+        let request = AdminRequest::AddAdult { by, new };
+        audited(&request).expect("an entry").0
+    };
+    let other = crate::record::tests_call::noe();
+    assert_eq!(entry_of(ella(), "Lou"), entry_of(ella(), "Noe"));
+    assert_ne!(entry_of(ella(), "Lou"), entry_of(other, "Lou"));
+}
+
+/// Story 9.5, AC1 and AC5: a command that brings no passphrase is refused as that, whoever asks, and so is one where there
+/// is no adult yet. Each has its entry.
+#[test]
+fn root_alone_adds_no_adult() {
+    let core = Core::new("admin-add-adult");
+    let add = || AdminRequest::AddAdult {
+        by: ella(),
+        new: sample::new_member(),
+    };
+    assert_eq!(core.answer(add()), Err(AdminRefused::NoSecret));
+    let typed = Some(crate::keys::tests::secret_text("x"));
+    let refused = core.runtime.block_on(core.service.answer_to(add(), typed));
+    assert_eq!(refused, Err(AdminRefused::NoMember));
+    let is_tried = |entry: &&AuditEntry| entry.action.as_str() == "member.add_adult";
+    let entries = core.entries();
+    let outcomes: Vec<_> = entries
+        .iter()
+        .filter(is_tried)
+        .map(|entry| entry.outcome.clone())
+        .collect();
+    let refused = ["admin.no_secret", "admin.no_member"].map(outcome::refused);
+    assert_eq!(outcomes, refused);
+}
+
+/// One whose administrator has a code, and signs in as the setup ends. With `is_set_up` the setup waits for the first
+/// member alone.
+fn with_a_code(label: &str, is_set_up: bool) -> Core {
     crate::keys::tests::key_memory();
-    let core = Core::new("admin-wrong-code");
+    let core = Core::new(label);
     let hash = core.runtime.block_on(async {
         let (shown, text) = NewAdminCode::generate()
             .and_then(|new| new.show(|text| String::from_utf8(text.to_vec()).expect("ASCII")))
@@ -874,31 +1316,94 @@ fn a_code_that_gives_no_token_is_recorded_as_refused() {
         backup_key: None,
         recovered_at: None,
         replacing_at: None,
+        destination_again_at: None,
+        check_passed_over_at: None,
+        sign_in_due_at: None,
+        sign_in_passed_over_at: None,
+        unchecked_member: None,
     };
     let stored = core.db().passkeys(move |tables| {
         tables.insert_administrator(&administrator)?;
         tables.set_recovery_code(&hash.to_bytes(), noon())?;
+        if is_set_up {
+            tables.set_destination_confirmed(noon())?;
+            tables.set_backup_key(&[7; 32], noon())?;
+        } else {
+            tables.set_sign_in_due(noon())?;
+        }
         tables.end_bootstrap(noon())
     });
     core.runtime.block_on(stored).expect("stored");
-    let (_, other) = NewAdminCode::generate()
-        .and_then(|new| new.show(<[u8]>::to_vec))
-        .expect("shown");
-    let other = String::from_utf8(other).expect("ASCII");
-    for (was_checked, code) in [(true, "admin.wrong_code"), (false, "admin.code_too_soon")] {
+    core
+}
+
+impl Core {
+    /// Has the operator type a code that is none of this instance for `request`, and looks at its entry.
+    fn is_refused_a_code(&self, request: AdminRequest, was_checked: bool) {
+        let (_, other) = NewAdminCode::generate()
+            .and_then(|new| new.show(<[u8]>::to_vec))
+            .expect("shown");
+        let other = String::from_utf8(other).expect("ASCII");
+        let action = audited(&request).expect("an entry").0.action().clone();
         let typed = Some(crate::keys::tests::secret_text(&other));
-        let answer = core
+        match self
             .runtime
-            .block_on(core.service.answer_to(AdminRequest::Recover, typed));
-        match answer {
+            .block_on(self.service.answer_to(request, typed))
+        {
             Ok(AdminReply::AdminCodeRefused(wrong)) => assert_eq!(wrong.was_checked, was_checked),
             other => panic!("{other:?}"),
         }
-        let entries = core.entries();
+        let entries = self.entries();
         let last = entries.last().expect("an entry");
-        assert_eq!(last.action.as_str(), "administrator.recover");
+        assert_eq!(last.action, action);
+        let code = if was_checked {
+            "admin.wrong_code"
+        } else {
+            "admin.code_too_soon"
+        };
         assert_eq!(last.outcome, outcome::refused(code));
     }
+}
+
+/// Story 8.5, AC4: a wrong code, and one that came too soon after it, are in the audit log as what they were.
+#[test]
+fn a_code_that_gives_no_token_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
+    let core = with_a_code("admin-wrong-code", false);
+    // D196: the step ends by a session of theirs, and not by being asked about.
+    let signed_in = core.answer(AdminRequest::FinishSignedIn);
+    assert_eq!(signed_in, Ok(AdminReply::SignedIn(false)));
+    let SetupStatus::Done(status) = core.setup() else {
+        panic!("it has an administrator");
+    };
+    assert_eq!(status.open, Some(OpenStep::SignIn));
+    // Story 9.2: the setup does not wait for its first member yet, and no code changes that.
+    let due = core.answer(AdminRequest::MayEnrollFirst);
+    assert_eq!(due, Err(AdminRefused::SetupOpen));
+    let new = AdminRequest::EnrollFirst(sample::new_member());
+    let typed = Some(crate::keys::tests::secret_text("x"));
+    let refused = core.runtime.block_on(core.service.answer_to(new, typed));
+    assert_eq!(refused, Err(AdminRefused::SetupOpen));
+    for was_checked in [true, false] {
+        core.is_refused_a_code(AdminRequest::Recover, was_checked);
+    }
+}
+
+/// Story 9.2, AC4: every try of the code has its entry, as for a recovery, and the two commands have their tries together.
+#[test]
+fn a_code_that_enrolls_nobody_is_recorded_as_refused() {
+    let _alone = crate::keys::tests::derives_alone();
+    let core = with_a_code("admin-wrong-code-first", true);
+    let due = core.answer(AdminRequest::MayEnrollFirst);
+    let nothing = vilicus_proto::admin::HostEnrollment::Nothing;
+    assert_eq!(due, Ok(AdminReply::FirstMemberDue(nothing)));
+    let new = || AdminRequest::EnrollFirst(sample::new_member());
+    core.is_refused_a_code(new(), true);
+    core.is_refused_a_code(new(), false);
+    core.is_refused_a_code(AdminRequest::Recover, false);
+    core.clocks.pass(Duration::from_secs(1));
+    core.is_refused_a_code(AdminRequest::Recover, true);
+    core.is_refused_a_code(new(), false);
 }
 
 /// The end is read from `core.db` each time: another part of the Core wrote it.

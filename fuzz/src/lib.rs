@@ -22,53 +22,88 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    AuditLoss, ClockState, Fingerprint, OpenStep, PasskeyStatus, PendingDelay, PendingSetup,
-    SetupPage, SetupStatus, Suspension, TokenStatus, WrongCodes,
+    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, FoundMember,
+    HostEnrollment, HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PairedCounts,
+    PasskeyStatus, PendingDelay, PendingPairing, PendingSetup, SetupPage, SetupStatus,
+    SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
-    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome,
-    AuditPosition, AuditReceipt, AuditRecord, AuditReply, AuditRequest, ParametersHash,
+    AuditEntry, AuditFinding, AuditHash, AuditIdentifiers, AuditOpening, AuditOutcome, AuditPage,
+    AuditPosition, AuditReading, AuditReceipt, AuditRecord, AuditReply, AuditRequest,
+    ParametersHash,
 };
+use vilicus_proto::audit_sink::{SinkBackup, SinkNote, SinkRecord, is_sink_record};
+use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    Call, CertificateFinding, Changed, ChangedRecord, ChosenName, ClientType, DestinationNext,
-    DestinationToName, DestinationToRemove, DeviceNonce, DeviceProof, ExternalLink, ExternalLinks,
-    InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope, Method, NamedDestination,
-    NamedDestinations, NewAdministrator, NewName, NewPasskey, PasskeyAlgorithm, PasskeyAssertion,
-    PushDestination, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups,
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutAdmittedAdult, AboutClocks,
+    AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
+    AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
+    AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
+    AboutReenrollment, AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer,
+    AboutSocket, AboutSpace, AboutSuspension, AboutTakenOverAddition, Account, AccountNotice,
+    AdditionDelay, AdditionState, AdditionToSettle, AlertList, AlertSubject, AlertToAdministrator,
+    AlertToAdults, AnotherPasskey, AuditView, AuditedAction, AuditedFor, AuditedOutcome,
+    AuditedServer, Call, CertificateFinding, Changed, ChangedRecord, CheckNumber, ChosenLanguage,
+    ChosenName, ClientType, ClockStatus, ClockToAcknowledge, DelaysSuspended, DestinationNext,
+    DestinationStep, DestinationToName, DestinationToRemove, DeviceList, DeviceNonce, DeviceProof,
+    DeviceToPair, DeviceToRemove, EnrollmentStep, ExternalLink, ExternalLinks, InstanceState,
+    KeptWaysIn, KillSwitchInForce, KillSwitchScope, KillSwitchStatus, KillSwitchToLift,
+    ListedDevice, ListedMember, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
+    MadePasskey, MemberAccount, MemberList, Method, NamedDestination, NamedDestinations,
+    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, OwnDestination, OwnPasskey,
+    PairedDevice, PairingState, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAddition, PendingAdditions,
+    PendingDevice, Profile, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate,
+    RecoveryStep, Reenrollment, ReenrollmentChoice, ReenrollmentDestination, ReenrollmentPasskey,
+    ReenrollmentStep, ReenrollmentTest, RemovedDevice, RetypedGroups, SeenAlert, SeenAlerts,
     ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupName,
-    SetupState, SetupStep, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    SetupState, SetupStep, ShownAccountChange, ShownActor, ShownAlert, ShownMember, ShownPartition,
+    ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp,
+    StepUpPrompt, StepUpResult, TypedPassphrase, TypedReference, UnlockRequest, UnseenAlerts,
     from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
     EgressRules, HostBudget, PrivateDestination, TunnelBudget,
 };
+use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 use vilicus_proto::frame::{self, FrameError, LENGTH_PREFIX_LEN};
 use vilicus_proto::gateway::{
     CertificateReport, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
-    ListenerAddress, ListenerState, Naming, NewSession, NewSetupSession, SessionRequest,
-    TemporaryCertificate, TicketedContent,
+    ListenerAddress, ListenerState, Naming, NewHostEnrollment, NewReenrollment, NewSession,
+    NewSetupSession, SessionRequest, TemporaryCertificate, TicketedContent,
 };
-use vilicus_proto::mcp::{self, McpAnswer, McpRequest};
+use vilicus_proto::health::{
+    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
+    CounterFinding, CounterFound, DeadLetterHealth, DeadLetters, EgressHealth, EntryState,
+    FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth,
+    PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
+};
+use vilicus_proto::mcp::{self, Arguments, McpAnswer, McpRequest};
 use vilicus_proto::message::{
     self, Hello, HelloRefusal, HelloReply, Message, RequestBody, first_frame,
 };
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::pairing::{PairingCode, PairingNumber};
+use vilicus_proto::plugin::{CallTool, PluginReply, PluginRequest, Returned};
+use vilicus_proto::plugin_state::{StateName, StateReply, StateRequest, StateValue};
 use vilicus_proto::profile::{self, LISTED_TAGS, MAX_DEPTH, Rejection};
 use vilicus_proto::secret::{IncomingSecretHead, SecretHead};
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::{RequestSignature, SignedRequest, read_counter};
 use vilicus_proto::step_up::StepUpRequest;
+use vilicus_proto::swap::AcceptedSwap;
 use vilicus_proto::webauthn::{self, AuthenticatorData, KeyParameters};
 use vilicus_proto::wire::{self, ByteString, DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind};
 use vilicus_types::{
-    ActionName, AuditFlaw, CallId, CertificateSource, ClientError, DataType, DeadlineKind,
-    ErrorCode, ExceptionClass, Id, InstanceName, Language, MessageKey, ModuleName, OperatorSetting,
-    Principal, RetryClass, Source, SuspensionCause, Taint, Tier, UtcMillis,
+    ActionName, AuditFlaw, AvailabilityState, CallId, CertificateSource, ClientError, DataType,
+    DeadlineKind, ErrorCode, ExceptionClass, Id, InstanceName, InterfaceName, Language, MessageKey,
+    ModuleName, OperatorSetting, Principal, RetryClass, Source, SuspensionCause, Taint, Tier,
+    UtcMillis,
 };
 
 /// Bytes per data item a decoded message may hold in memory, for the memory limit. Story 2.5
@@ -244,8 +279,14 @@ pub const TARGETS: &[Target] = &[
             "profile::decode_with_max_items",
             "profile::scan_heads",
             "profile::require_round_trip",
+            "audit_sink::from_bytes",
+            "audit_sink::is_sink_record",
         ],
-        check: profile_bytes,
+        check: |data| {
+            profile_bytes(data);
+            sink_note(data);
+            sink_record(data);
+        },
     },
     Target {
         name: "hello",
@@ -370,6 +411,7 @@ const MCP_SEEDS: &[&str] = &[
     r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
     r#"{"jsonrpc":"2.0","id":"a","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
     r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"a","version":"0"}},"name":"add","arguments":{"label":"milk","count":2}}}"#,
+    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"vilicus/capabilityToken":"0123456789abcdef0123456789abcdef"}}}"#,
 ];
 
 /// The public functions of `vilicus-proto` that take bytes or a reader without decoding them,
@@ -410,6 +452,18 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
         "writes what a device signs of the parts it is given",
     ),
     (
+        "pairing::number_bytes",
+        "writes what the number of a key is made of, from a key that was verified",
+    ),
+    (
+        "pairing::of",
+        "takes a MAC that the Core computed, all of which are a number",
+    ),
+    (
+        "capability_token::from_bytes",
+        "wraps the bytes of a token, all of which are one",
+    ),
+    (
         "session::from_bytes",
         "wraps the bytes of a session, all of which are one",
     ),
@@ -420,6 +474,10 @@ pub const NOT_DECODERS: &[(&str, &str)] = &[
     (
         "webauthn::has_challenge",
         "compares the text of the challenge that was sent",
+    ),
+    (
+        "plugin_state::new",
+        "wraps the bytes of a value, of which it looks at the length alone",
     ),
 ];
 
@@ -887,6 +945,21 @@ fn profile_bytes(data: &[u8]) {
     }
 }
 
+/// What a record for the remote audit sink says, once it is opened: it is no CBOR, and has one encoding.
+fn sink_note(data: &[u8]) {
+    if let Some(note) = SinkNote::from_bytes(data) {
+        assert_eq!(note.to_bytes().as_slice(), data);
+    }
+}
+
+/// What the comparison takes for a record has one encoding too.
+fn sink_record(data: &[u8]) {
+    if is_sink_record(data) {
+        let record: SinkRecord = wire::decode(data).expect("a record");
+        assert_eq!(wire::encode(&record).as_deref(), Ok(data));
+    }
+}
+
 fn count_items(value: &Cbor) -> usize {
     let mut pending = vec![value];
     let mut items = 0;
@@ -963,7 +1036,16 @@ fn mcp_request(data: &[u8]) {
         let message: Fields = serde_json::from_slice(data).expect("an object");
         assert!(message.keys().eq(["id", "jsonrpc", "method", "params"]));
         let params: Fields = serde_json::from_str(message["params"].get()).expect("an object");
-        let McpRequest::CallTool { name, arguments } = request else {
+        let meta: Fields = serde_json::from_str(params["_meta"].get()).expect("an object");
+        let shown = meta.get("vilicus/capabilityToken");
+        let shown = shown.map(|token| serde_json::from_str::<String>(token.get()).expect("text"));
+        assert_eq!(shown, incoming.token.as_ref().map(CapabilityToken::to_text));
+        let McpRequest::CallTool {
+            call_id,
+            name,
+            arguments,
+        } = request
+        else {
             assert!(params.keys().eq(["_meta"]));
             return match request {
                 McpRequest::Discover => McpAnswer::Discovered { build: "0.0.0" },
@@ -975,6 +1057,9 @@ fn mcp_request(data: &[u8]) {
                 .keys()
                 .all(|key| ["_meta", "arguments", "name"].contains(&key.as_str()))
         );
+        let shown = meta.get("vilicus/callId");
+        let shown = shown.map(|id| serde_json::from_str::<String>(id.get()).expect("text"));
+        assert_eq!(shown, call_id.map(|id| id.to_string()));
         let named: String = serde_json::from_str(params["name"].get()).expect("text");
         assert_eq!(named, name);
         if let Ok(add) = arguments.read::<Add>() {
@@ -982,6 +1067,10 @@ fn mcp_request(data: &[u8]) {
             assert_eq!(given["label"], add.label.as_str());
             let count = given.get("count").and_then(Value::as_u64);
             assert_eq!(count, add.count.map(u64::from));
+        }
+        if let Ok(fields) = arguments.fields() {
+            let given: Fields = serde_json::from_str(arguments.as_json()).expect("an object");
+            assert!(fields.keys().eq(given.keys()));
         }
         McpAnswer::Called(Ok(mcp::Object::new()))
     });
@@ -1031,16 +1120,32 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::setup_code())),
             to_json(&call_of(sample::new_name())),
             to_json(&call_of(sample::reached_name())),
-            to_json(&call_of(sample::new_administrator())),
+            to_json(&call_of(sample::made_passkey())),
             to_json(&call_of(sample::login())),
             to_json(&call_of(sample::step_up())),
             to_json(&call_of(LogoutScope::ThisSession)),
             to_json(&call_of(sample::destination_to_name())),
             to_json(&call_of(sample::destination_to_remove())),
+            to_json(&call_of(sample::device_to_remove())),
+            to_json(&call_of(sample::sink_to_set())),
+            to_json(&call_of(sample::sink_to_remove())),
+            to_json(&call_of(sample::clock_to_acknowledge())),
+            to_json(&call_of(sample::addition_to_settle())),
+            to_json(&call_of(sample::seen_alerts())),
             to_json(&call_of(sample::session_proof())),
             to_json(&call_of(sample::retyped_groups())),
             to_json(&call_of(sample::push_destination())),
             to_json(&call_of(sample::typed_reference())),
+            to_json(&call_of(sample::new_member())),
+            to_json(&call_of(sample::new_passphrase())),
+            to_json(&call_of(sample::unlock_request())),
+            to_json(&call_of(sample::chosen_language())),
+            to_json(&call_of(sample::passkey_to_add())),
+            to_json(&call_of(sample::passkey_to_remove())),
+            to_json(&call_of(sample::passphrase_change())),
+            to_json(&call_of(LockScope::OwnData)),
+            to_json(&call_of(sample::kill_switch_to_lift())),
+            to_json(&call_of(KillSwitchScope::Everything)),
         ])
         .map(vilicus_proto::client::ClientJson::into_bytes)
         .collect()
@@ -1079,15 +1184,31 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SetupCode>>(data);
     json_as::<Call<NewName>>(data);
     json_as::<Call<ReachedName>>(data);
-    json_as::<Call<NewAdministrator>>(data);
+    json_as::<Call<MadePasskey>>(data);
     json_as::<Call<Login>>(data);
     json_as::<Call<StepUp>>(data);
     json_as::<Call<LogoutScope>>(data);
     json_as::<Call<DestinationToName>>(data);
     json_as::<Call<DestinationToRemove>>(data);
+    json_as::<Call<DeviceToRemove>>(data);
+    json_as::<Call<SinkToSet>>(data);
+    json_as::<Call<SinkToRemove>>(data);
+    json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<AdditionToSettle>>(data);
+    json_as::<Call<SeenAlerts>>(data);
+    json_as::<Call<KillSwitchToLift>>(data);
+    json_as::<Call<KillSwitchScope>>(data);
     json_as::<Call<RetypedGroups>>(data);
     json_as::<Call<PushDestination>>(data);
     json_as::<Call<TypedReference>>(data);
+    json_as::<Call<NewMember>>(data);
+    json_as::<Call<NewPassphrase>>(data);
+    json_as::<Call<UnlockRequest>>(data);
+    json_as::<Call<ChosenLanguage>>(data);
+    json_as::<Call<PasskeyToAdd>>(data);
+    json_as::<Call<PasskeyToRemove>>(data);
+    json_as::<Call<PassphraseChange>>(data);
+    json_as::<Call<LockScope>>(data);
     if let Ok(text) = std::str::from_utf8(data)
         && let Some(session) = SessionSecret::from_text(text)
     {
@@ -1258,6 +1379,16 @@ macro_rules! closed_types {
 }
 
 closed_types!(
+    CapabilityToken,
+    Arguments,
+    CallTool,
+    Returned,
+    PluginRequest,
+    PluginReply,
+    StateName,
+    StateValue,
+    StateRequest,
+    StateReply,
     Source,
     Taint,
     Tier,
@@ -1279,17 +1410,59 @@ closed_types!(
     SuspensionCause,
     AdminRequest,
     AdminReply,
+    AcceptedSwap,
+    Exposure,
+    OverlayAddress,
+    ListenEnd,
+    Listening,
     AdministratorStatus,
     AdminToken,
     AdminTokenState,
     AdminTokenStatus,
+    HostEnrollment,
+    AdultsWhoAdd,
+    AdultsWhoWait,
+    Adult,
+    FoundMember,
+    PendingPairing,
+    PairedCounts,
+    PairingCode,
+    PairingNumber,
+    HostMember,
+    MemberToSuspend,
     WrongCodes,
     OpenStep,
     PasskeyStatus,
+    ChainCheck,
+    ChainResult,
+    CoreDbState,
+    WrappersState,
+    FirstMember,
+    LogEnd,
+    CounterFinding,
+    CounterFound,
+    GatewayHealth,
+    CertificateHealth,
+    EgressHealth,
+    EntryState,
+    FileHealth,
+    DeadLetters,
+    DeadLetterHealth,
+    InstanceHealth,
+    KeptHealth,
+    SinkHealth,
+    AdditionHealth,
+    AdditionStage,
+    MemberHealth,
+    PartitionKind,
+    SuspendedDelays,
+    Unreached,
     ClockState,
     Suspension,
     PendingDelay,
     AuditLoss,
+    SinkDifference,
+    OpenedSinkRecord,
     SetupStatus,
     PendingSetup,
     TokenStatus,
@@ -1316,6 +1489,8 @@ closed_types!(
     AuditRecord,
     AuditRequest,
     AuditPosition,
+    AuditReading,
+    AuditPage,
     AuditReceipt,
     AuditCompared,
     AuditReply,
@@ -1324,6 +1499,10 @@ closed_types!(
     AuditCheckStep,
     AuditFinding,
     AuditFlaw,
+    AvailabilityState,
+    SinkBackup,
+    SinkNote,
+    SinkRecord,
     GatewayRequest,
     SessionRequest,
     SignedRequest,
@@ -1348,19 +1527,44 @@ closed_types!(
     ChosenName,
     CertificateSource,
     InstanceName,
+    InterfaceName,
     CertificateFinding,
     ReadyCertificate,
     CertificateReport,
     SetupMark,
     ReachedName,
     NewSetupSession,
+    NewHostEnrollment,
+    NewReenrollment,
+    Reenrollment,
+    ReenrollmentStep,
+    ReenrollmentDestination,
+    ReenrollmentTest,
+    ReenrollmentChoice,
+    ReenrollmentPasskey,
+    KeptWaysIn,
+    TypedPassphrase,
+    DeviceToPair,
+    PendingDevice,
+    PairingState,
+    PairedDevice,
     NewPasskey,
     PasskeyAlgorithm,
-    NewAdministrator,
+    MadePasskey,
     SetupEnd,
     RecoveryStep,
     SetupStep,
     ServerStep,
+    Account,
+    MemberAccount,
+    EnrollmentStep,
+    DestinationStep,
+    PushServer,
+    NewMember,
+    NamedMember,
+    NewPassphrase,
+    UnlockRequest,
+    LockScope,
     ShownSecret,
     RetypedGroups,
     PushDestination,
@@ -1379,6 +1583,8 @@ closed_types!(
     SessionProof,
     PasskeyAssertion,
     Login,
+    PasskeyCheck,
+    CheckNumber,
     LogoutScope,
     StepUpPrompt,
     StepUp,
@@ -1388,6 +1594,87 @@ closed_types!(
     DestinationToRemove,
     NamedDestination,
     NamedDestinations,
+    ListedMember,
+    MemberList,
+    ListedDevice,
+    DeviceList,
+    DeviceToRemove,
+    RemovedDevice,
+    SinkToSet,
+    SinkToRemove,
+    SinkInForce,
+    SinkStatus,
+    AdditionDelay,
+    AdditionState,
+    AdditionToSettle,
+    PendingAddition,
+    PendingAdditions,
+    AuditedFor,
+    AuditedOutcome,
+    AuditedServer,
+    AuditedAction,
+    SinkTaking,
+    AuditView,
+    ClockToAcknowledge,
+    DelaysSuspended,
+    ClockStatus,
+    AccountNotice,
+    AnotherPasskey,
+    ChosenLanguage,
+    OwnDestination,
+    OwnPasskey,
+    PasskeyToAdd,
+    PasskeyToRemove,
+    PassphraseChange,
+    PassphraseNext,
+    Profile,
+    AboutMember,
+    AboutNamedServer,
+    AboutDeadLetter,
+    AboutReplacedLog,
+    AboutAcknowledgement,
+    AboutAddedAdult,
+    AboutAdmittedAdult,
+    AboutTakenOverAddition,
+    AboutRefusedAdult,
+    AboutClocks,
+    AboutConsumer,
+    AboutCutLog,
+    AboutEnd,
+    AboutEndedAddition,
+    AboutEnrollment,
+    AboutExposure,
+    AboutExposureAsked,
+    AboutFile,
+    AboutMoment,
+    AboutNewMember,
+    AboutRecipient,
+    AboutRemovedServer,
+    AboutServer,
+    AboutSocket,
+    AboutSpace,
+    AboutSuspension,
+    AboutPairedDevice,
+    AboutReenrollment,
+    AboutKillSwitch,
+    AboutAccountChange,
+    AboutOwnAccountChange,
+    ShownAccountChange,
+    ShownActor,
+    ShownMember,
+    ShownPartition,
+    AlertToAdults,
+    AlertToAdministrator,
+    AlertSubject,
+    ShownAlert,
+    AlertList,
+    UnseenAlerts,
+    SeenAlert,
+    SeenAlerts,
+    KillSwitchScope,
+    KillSwitchInForce,
+    KillSwitchStatus,
+    KillSwitchToLift,
     ExternalContent,
     ExternalLinks,
     ExternalLink,
@@ -1395,6 +1682,7 @@ closed_types!(
     ByteString,
     bool,
     u16,
+    u32,
     u64,
     i64,
     String,
@@ -1499,11 +1787,11 @@ mod tests {
     /// A target whose seeds are all refused fuzzes the first check alone.
     #[test]
     fn the_seeds_of_the_json_are_read_as_each_of_its_types() {
-        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> usize {
+        fn read<T: ClientType>(seeds: &[Vec<u8>]) -> Vec<bool> {
             seeds
                 .iter()
-                .filter(|seed| from_json::<T>(seed).is_ok())
-                .count()
+                .map(|seed| from_json::<T>(seed).is_ok())
+                .collect()
         }
         let seeds = json_inputs();
         let read = [
@@ -1514,19 +1802,38 @@ mod tests {
             read::<Call<SetupCode>>(&seeds),
             read::<Call<NewName>>(&seeds),
             read::<Call<ReachedName>>(&seeds),
-            read::<Call<NewAdministrator>>(&seeds),
+            read::<Call<MadePasskey>>(&seeds),
             read::<Call<Login>>(&seeds),
             read::<Call<StepUp>>(&seeds),
             read::<Call<LogoutScope>>(&seeds),
             read::<Call<SessionProof>>(&seeds),
             read::<Call<DestinationToName>>(&seeds),
             read::<Call<DestinationToRemove>>(&seeds),
+            read::<Call<DeviceToRemove>>(&seeds),
+            read::<Call<SinkToSet>>(&seeds),
+            read::<Call<SinkToRemove>>(&seeds),
+            read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<AdditionToSettle>>(&seeds),
+            read::<Call<SeenAlerts>>(&seeds),
+            read::<Call<KillSwitchToLift>>(&seeds),
+            read::<Call<KillSwitchScope>>(&seeds),
             read::<Call<RetypedGroups>>(&seeds),
             read::<Call<PushDestination>>(&seeds),
             read::<Call<TypedReference>>(&seeds),
+            read::<Call<NewMember>>(&seeds),
+            read::<Call<NewPassphrase>>(&seeds),
+            read::<Call<UnlockRequest>>(&seeds),
+            read::<Call<ChosenLanguage>>(&seeds),
+            read::<Call<PasskeyToAdd>>(&seeds),
+            read::<Call<PasskeyToRemove>>(&seeds),
+            read::<Call<PassphraseChange>>(&seeds),
+            read::<Call<LockScope>>(&seeds),
         ];
-        assert!(read.iter().all(|count| *count > 0), "{read:?}");
-        assert_eq!(read.iter().sum::<usize>(), seeds.len(), "{read:?}");
+        assert!(read.iter().all(|read| read.contains(&true)), "{read:?}");
+        for (at, seed) in seeds.iter().enumerate() {
+            let seed = String::from_utf8_lossy(seed);
+            assert!(read.iter().any(|read| read[at]), "no type reads {seed}");
+        }
         let samples = sample::accepted();
         assert!(samples.iter().any(|sample| sample.nested.is_some()));
         assert!(samples.iter().any(|sample| sample.nested.is_none()));

@@ -19,13 +19,14 @@
 //! # A request of a session
 //!
 //! [`Access::admit`] alone lets one in, and gives an [`Admitted`], which all that a session does here takes: the
-//! cookie by itself does nothing (`requests`). How a device is paired and removed is in `devices`; as for a passkey,
-//! no route leads there.
+//! cookie by itself does nothing (`requests`). How a device is paired, listed and removed is in `devices`.
 //!
 //! # A registration
 //!
+//! A member who is signed in adds a passkey to theirs in `account`.
+//!
 //! [`Access::begin_registration`] and [`Access::finish_registration`] add a passkey to a member. **No route leads
-//! to them.** Whoever calls them has settled that the member may have another passkey: by an enrolment token (Stories
+//! to them.** Whoever calls them has settled that the member may have another passkey: by an enrollment token (Stories
 //! 9.1, 9.9), or a step-up. Nothing here can tell.
 //!
 //! The first passkey of the instance, that of its first administrator (Story 8.4), has two calls of its own:
@@ -34,7 +35,7 @@
 //! the administrator is, the end of the bootstrap and the audit entry are in its transaction (D185, D190): without a
 //! paired device a passkey opens no session. The other two calls store nothing before that.
 //!
-//! What the instance needs after that is in [`finishing`].
+//! What the instance needs after that is in [`finishing`], and how the passkey is checked without a login in `checking`.
 //!
 //! # What the audit log has
 //!
@@ -44,22 +45,26 @@
 //! signature.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::MappedMutexGuard;
 use vilicus_crypto::{CryptoError, LOGIN_NONCE_LEN, LoginChallengeKey, os_random};
 use vilicus_proto::audit::AuditOutcome;
 use vilicus_proto::client::{
-    ApiError, DeviceNonce, DeviceProof, LoggedIn, Login, LoginChallenge, NewAdministrator,
-    PasskeyAssertion, SessionState, StepUp, StepUpPrompt,
+    ApiError, DeviceList, DeviceNonce, DeviceProof, DeviceToRemove, ListedDevice, LoggedIn, Login,
+    LoginChallenge, MadePasskey, PasskeyAssertion, RemovedDevice, SessionState, StepUp,
+    StepUpPrompt,
 };
 use vilicus_proto::gateway::NewSession;
 use vilicus_proto::session::SessionSecret;
 use vilicus_proto::signed::SESSION_ID_LEN;
 use vilicus_proto::webauthn::{Algorithm, read_credential_key};
 use vilicus_proto::wire::ByteString;
-use vilicus_storage::{AdministratorRow, AlertRecipient, CoreTables, DeviceRow, PasskeyRow};
+use vilicus_storage::{
+    AdditionRow, AdministratorRow, AlertRecipient, CoreTables, DeviceRow, MemberRow, PasskeyRow,
+};
 use vilicus_types::{
     ActionName, CallId, ClientFacingError, DEVICE_NONCE_LIFETIME, Id, InstanceName,
     PASSKEY_PROMPT_TIMEOUT, SESSION_PROOF, Tier, UtcMillis,
@@ -73,27 +78,52 @@ use super::ceremony::{
 use super::changes::Streams;
 use super::device::{self, Bound, Device};
 use super::sessions::{SessionHandle, Sessions};
-use super::step_up::{NotTaken, Requests, StepUpAction};
+use super::step_up::{NotDone, NotTaken, Requests, StepUpAction, Undone};
 use super::tickets::Tickets;
-use crate::alert::{AdultsAlert, Alert, Alerts, queue};
+use crate::alert::{AdultsAlert, Alert, Alerts, InstanceAdminAlert, queue};
 use crate::audit::{Authentication, Event, OwedEntry, Standing, Trail};
 use crate::bootstrap::administrator::{FINISH_COMMAND, new_id};
 use crate::bootstrap::redemption::Redemption;
 use crate::bootstrap::{Bootstrap, Hold, SetupSession};
 use crate::clock::Clocks;
-use crate::core_db::{CoreDb, CoreDbError, Opening, keep_entry, record_owed};
-use crate::execution::BlockingPool;
+use crate::core_db::{
+    AlertMarks, CoreDb, CoreDbError, Opening, keep_entry, record_owed, record_owed_as,
+};
+use crate::execution::{BlockingPool, DeriveError};
+use crate::household::{Closing, Household, Openings};
 use crate::log;
 use crate::push::destinations::Destinations;
+use crate::tokens::Tokens;
+use crate::unlock::UnlockGate;
 
+use adding::Adding;
+use enrolling::Enrolling;
 use finishing::Finishing;
+use from_host::{FromHost, Word};
+use pairing::Pairing;
+use passphrase::{Changing, Settling};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
+use reenrolling::Reenrolling;
+use unchecked::{SignedOut, Unchecked};
 
+mod account;
+pub(crate) mod adding;
+pub(crate) mod admitting;
+mod checking;
 mod devices;
+pub(crate) mod enrolling;
 pub(crate) mod finishing;
+pub(crate) mod from_host;
+pub(crate) mod kill_switch;
+pub(crate) mod pairing;
+mod passphrase;
 pub(crate) mod recovery;
+pub(crate) mod reenrolling;
 mod requests;
 mod streams;
+pub(crate) mod suspending;
+mod unchecked;
+pub(crate) mod unlocking;
 
 pub use requests::Admitted;
 
@@ -101,7 +131,7 @@ pub use requests::Admitted;
 pub(crate) const ENTRIES_AT_ONCE: u32 = 30;
 
 /// The time between two of them from then on. `[ASSUMPTION]`.
-const ENTRY_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const ENTRY_EVERY: Duration = Duration::from_secs(60);
 
 /// Registrations begun and not finished. The oldest goes for another. `[ASSUMPTION]`.
 const REGISTRATIONS_AT_ONCE: usize = 16;
@@ -147,6 +177,14 @@ struct Known {
     credentials: HashSet<Vec<u8>>,
     devices: Vec<Device>,
     administrator: Option<AdministratorRow>,
+    members: Vec<MemberRow>,
+    /// Those who were added and have no key of the household yet ([`adding`]).
+    additions: Vec<AdditionRow>,
+    suspended: Vec<Id>,
+    /// Whether an account waits to be stored still: `wrappers.db` could not be read ([`enrolling`]).
+    is_unsettled: bool,
+    /// Whether the data directory has a household all the same, while there is no member ([`enrolling`]).
+    has_other_household: bool,
 }
 
 impl Known {
@@ -158,6 +196,11 @@ impl Known {
             // One that is not read back can sign nothing.
             devices: tables.devices()?.iter().filter_map(Device::of).collect(),
             administrator: tables.administrator()?,
+            members: tables.members()?,
+            additions: tables.additions()?,
+            suspended: tables.suspended_members()?,
+            is_unsettled: tables.enrollment_intent()?.is_some(),
+            has_other_household: false,
         })
     }
 }
@@ -181,7 +224,7 @@ struct OfSetup {
 }
 
 /// Which registration `made` answers.
-fn registration_of(made: &NewAdministrator) -> Result<RegistrationId, ApiError> {
+fn registration_of(made: &MadePasskey) -> Result<RegistrationId, ApiError> {
     let id = made.registration.0.as_slice().try_into();
     id.map_err(|_| ApiError::RegistrationExpired)
 }
@@ -225,6 +268,8 @@ enum Kept {
     Recovered(Box<Known>),
     /// Another one has its credential id.
     KnownBefore,
+    /// It is not stored: its member is suspended.
+    Suspended,
 }
 
 /// Whose failures are counted together. A stranger takes no room from a member, and whoever has a stolen cookie takes
@@ -233,10 +278,27 @@ enum Kept {
 enum Counted {
     /// The admin tokens, which anybody may send.
     Recoveries,
+    /// The enrollment tokens, for the same reason.
+    Enrollments,
+    /// The pairing codes that a browser brings, for the same reason.
+    Pairings,
+    /// The tokens of a re-enrollment, for the same reason.
+    Reenrollments,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
+    /// The checks of the administrator's passkey, for the same reason. They take no room from the logins.
+    Checks,
+    /// What a browser with such a token tries as the member. Whoever has a session of theirs takes no room from it.
+    Reenrolling(Id),
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
+    /// The passphrases for a member at the host that were not looked at, which whoever is there can have many of. They
+    /// take no room from what the member tries in a browser.
+    AtHost(Id),
+    /// Those that were wrong: each has its entry, since the delay lets fewer through than there is room for.
+    WrongAtHost(Id),
+    /// The times that somebody triggered the kill switch, which a session does without a passkey.
+    KillSwitch(Id),
     /// Everything else a member tries.
     Of(Id),
     /// The same of nobody that is known.
@@ -309,10 +371,22 @@ struct State {
     requests: Requests,
     tickets: Tickets,
     streams: Streams,
+    /// The [news](CoreDb::clock_news) of the clock that the streams were told of.
+    clock_news: u64,
+    /// The [news](CoreDb::alert_news) of the alerts that the streams were told of.
+    alert_marks: AlertMarks,
     registering: VecDeque<Begun>,
     finishing: Finishing,
     redemption: Redemption,
     wrong_codes: WrongInARow,
+    enrolling: Enrolling,
+    from_host: FromHost,
+    changing: Changing,
+    pairing: Pairing,
+    /// Of whoever root has yet to see.
+    signed_out: SignedOut,
+    adding: Adding,
+    reenrolling: Reenrolling,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -342,6 +416,21 @@ impl State {
         self.tickets.keep_of(|session| lasting.contains(session));
         self.streams.keep_of(|session| lasting.contains(session));
         self.finishing.keep_of(|session| lasting.contains(session));
+        self.changing
+            .keep_of(|session| lasting.contains(session), now);
+        let from_host = &mut self.from_host;
+        let lasts = |by| match by {
+            Word::InSession(session) => lasting.contains(&session),
+            Word::AtHost(session) => from_host.is_held_by(session, now),
+        };
+        self.enrolling.keep_of(lasts, now);
+        self.reenrolling.forget_ended(now);
+    }
+
+    /// Whoever has a token that the admin recovery code gave, or brought one, does nothing with it any more.
+    fn end_tokens(&mut self) {
+        self.redemption.end();
+        self.from_host.end();
     }
 }
 
@@ -360,11 +449,30 @@ struct Shared {
     /// Held while an admin recovery code is looked at.
     redeeming: tokio::sync::Mutex<()>,
     destinations: Destinations,
+    household: Household,
+    tokens: Tokens,
+    /// The unlocks under way, and who waits after a wrong passphrase.
+    unlocks: UnlockGate,
+    /// Whether the unlock windows of the process before are ended.
+    has_ended_windows: AtomicBool,
+    /// Held while a step of an enrollment is done: there is one enrollment, and its steps come one after the other.
+    step: tokio::sync::Mutex<()>,
+    /// The same for a re-enrollment ([`reenrolling`]), which keeps no enrollment waiting.
+    coming_back: tokio::sync::Mutex<()>,
 }
 
 /// The logins, the sessions and the step-ups of the Core. Each clone is the same one.
 #[derive(Clone)]
 pub struct Access(Arc<Shared>);
+
+/// The same for an action that waits here to be confirmed: what it is lent keeps nothing of the Core that ends.
+struct Lent(Weak<Shared>);
+
+impl Lent {
+    fn access(&self) -> Result<Access, Undone> {
+        self.0.upgrade().map(Access).ok_or(NotDone)
+    }
+}
 
 /// Why an attempt failed, and whose passkey it was made with, if one the Core knows.
 struct Failed {
@@ -380,6 +488,20 @@ impl Failed {
             told,
             outcome: AuditOutcome::Refused(told.code()),
         }
+    }
+
+    /// The member is suspended, which only the audit log says: the client is told `told`, as for any other refusal.
+    fn suspended(told: ApiError) -> Self {
+        Self {
+            member: None,
+            told,
+            outcome: AuditOutcome::Refused(Refusal::Suspended.code()),
+        }
+    }
+
+    /// Whether it is of a member who is suspended.
+    fn is_of_suspended(&self) -> bool {
+        self.outcome == AuditOutcome::Refused(Refusal::Suspended.code())
     }
 
     /// What `refusal` of an assertion tells: `told`, whatever is wrong, unless the passkey itself signed and its
@@ -434,14 +556,6 @@ fn read_token(token: &ByteString) -> Option<(LoginNonce, u64)> {
     Some((nonce.try_into().ok()?, u64::from_be_bytes(at)))
 }
 
-fn state_of(member: Id) -> SessionState {
-    SessionState {
-        member,
-        proof_minutes: u16::try_from(SESSION_PROOF.as_secs() / 60).unwrap_or(u16::MAX),
-        setup: None,
-    }
-}
-
 fn timeout_seconds() -> u16 {
     u16::try_from(PASSKEY_PROMPT_TIMEOUT.as_secs()).unwrap_or(u16::MAX)
 }
@@ -457,6 +571,11 @@ fn passkey_of(row: &PasskeyRow) -> Option<Passkey> {
     })
 }
 
+/// Whether `held` and `row` are not of one member with one user handle, nor of two with two.
+fn is_apart(held: &PasskeyRow, row: &PasskeyRow) -> bool {
+    (held.member == row.member) != (held.user_handle == row.user_handle)
+}
+
 /// What the file and an assertion came to: whose passkey it is and that its use is stored, or why it is refused.
 type Verified<P> = Result<(Id, Stored<P>), (Option<Id>, Refusal)>;
 
@@ -470,7 +589,9 @@ fn given(assertion: &PasskeyAssertion) -> Assertion<'_> {
     }
 }
 
-/// Verifies `assertion` with `verify`, which has the passkeys of the file, and stores the counter it brings.
+/// Verifies `assertion` with `verify`, which has the passkeys of the file, and stores the counter it brings. A member who
+/// is suspended is refused here, in the transaction that would store it: a suspension that is stored before it ends it,
+/// and one that is stored after it ends what came of it.
 fn verified<P>(
     tables: &CoreTables<'_>,
     assertion: &PasskeyAssertion,
@@ -487,6 +608,11 @@ fn verified<P>(
         Ok(accepted) => accepted,
         Err(refusal) => return Ok(Err((whose, refusal))),
     };
+    if let Some(member) = whose
+        && tables.is_suspended(member)?
+    {
+        return Ok(Err((whose, Refusal::Suspended)));
+    }
     let stored = accepted.store(|passkey| {
         tables.passkey_used(
             &passkey.credential_id,
@@ -510,11 +636,17 @@ impl Access {
         pool: BlockingPool,
     ) -> Self {
         Self(Arc::new(Shared {
+            household: Household::new(Arc::clone(&clocks), Arc::clone(&core_db), trail.clone()),
+            tokens: Tokens::new(Arc::clone(&clocks), trail.clone()),
+            unlocks: UnlockGate::new(),
+            has_ended_windows: AtomicBool::new(false),
             core_db,
             trail,
             alerts,
             clocks,
             pool,
+            step: tokio::sync::Mutex::default(),
+            coming_back: tokio::sync::Mutex::default(),
             known: tokio::sync::Mutex::default(),
             first: tokio::sync::Mutex::default(),
             redeeming: tokio::sync::Mutex::default(),
@@ -528,10 +660,19 @@ impl Access {
                 requests: Requests::default(),
                 tickets: Tickets::default(),
                 streams: Streams::default(),
+                clock_news: 0,
+                alert_marks: AlertMarks::default(),
                 registering: VecDeque::new(),
                 finishing: Finishing::default(),
                 redemption: Redemption::default(),
                 wrong_codes: WrongInARow::default(),
+                enrolling: Enrolling::default(),
+                from_host: FromHost::default(),
+                changing: Changing::default(),
+                pairing: Pairing::default(),
+                signed_out: SignedOut::default(),
+                adding: Adding::default(),
+                reenrolling: Reenrolling::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -555,6 +696,16 @@ impl Access {
         &self.0.destinations
     }
 
+    /// The capability tokens that act for the members.
+    pub fn tokens(&self) -> &Tokens {
+        &self.0.tokens
+    }
+
+    /// What the members unlocked.
+    pub(crate) fn household(&self) -> &Household {
+        &self.0.household
+    }
+
     /// Whom the notifications for `by` are addressed to: the instance admin has a destination of their own.
     pub async fn recipient(&self, by: &Admitted) -> Result<AlertRecipient, ApiError> {
         let member = by.member;
@@ -573,11 +724,57 @@ impl Access {
         let core_db = self.core_db()?;
         let mut known = self.0.known.lock().await;
         if known.is_none() {
-            let read = core_db.passkeys(Known::read);
-            *known = Some(read.await.map_err(|_| ApiError::StorageUnavailable)?);
+            // Nobody logs in before this, so nobody has a window of this process yet.
+            if !self.0.has_ended_windows.load(Ordering::Relaxed) {
+                let ended = self.household().end_former_windows(core_db).await;
+                ended.map_err(|_| ApiError::StorageUnavailable)?;
+                self.0.has_ended_windows.store(true, Ordering::Relaxed);
+            }
+            // Before anything is read: an account that was about to be stored is, or is not.
+            self.settle_enrollment(core_db).await?;
+            self.settle_passphrases(core_db, Settling::LeftOver).await?;
+            // Nobody begins to be added while this is locked.
+            let (held, at) = (self.state().adding.member(), self.0.clocks.read().wall);
+            let read = core_db.passkeys(move |tables| {
+                adding::forget_left(tables, held, at)?;
+                Ok((Known::read(tables)?, tables.kill_switch()?))
+            });
+            let (mut read, stopped) = read.await.map_err(|_| ApiError::StorageUnavailable)?;
+            // First: nobody has a token before the next line, and nobody after it where the kill switch holds.
+            if let Some(stopped) = stopped {
+                self.0.tokens.was_stopped(stopped.id);
+            }
+            // Whoever suspends somebody holds `known` too, so this is never the older word.
+            // Nobody acts for somebody who was refused either, while their keys are still to go.
+            let refused = read.additions.iter().filter(|row| row.refused.is_some());
+            let barred = read
+                .suspended
+                .iter()
+                .copied()
+                .chain(refused.map(|row| row.member));
+            self.0.tokens.suspended_are(barred);
+            if read.members.is_empty() && !read.is_unsettled {
+                read.has_other_household = self.has_other_household().await.unwrap_or(false);
+                if read.has_other_household {
+                    self.0
+                        .alerts
+                        .raise(crate::alert::InstanceAdminAlert::HouseholdUnknown);
+                }
+            }
+            *known = Some(read);
         }
         tokio::sync::MutexGuard::try_map(known, Option::as_mut)
             .map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Reads what there is as the Core starts, before anybody asks: an enrollment that was cut short is settled, and the
+    /// administrator is told of a household that `core.db` does not know.
+    pub(crate) async fn look(&self) -> Result<(), ApiError> {
+        self.known().await.map(drop)
+    }
+
+    fn lent(&self) -> Lent {
+        Lent(Arc::downgrade(&self.0))
     }
 
     /// The name of the instance, once it has one.
@@ -586,7 +783,7 @@ impl Access {
     }
 
     /// Gives the instance its name (Story 8.3), to which every passkey is bound from then on. Those made for another
-    /// name are refused by their relying party: a renaming has each member enrol again (Story 8.x, `vilicus
+    /// name are refused by their relying party: a renaming has each member enroll again (Story 8.x, `vilicus
     /// instance rename`).
     pub async fn name_instance(&self, name: InstanceName) -> Result<(), ApiError> {
         self.renamed(move |tables| tables.set_instance_name(&name))
@@ -675,8 +872,19 @@ impl Access {
         let (nonce, at) = read_token(&proof.token).ok_or_else(expired)?;
         let id = proof.device;
         let known = self.known().await.map_err(Failed::new)?;
-        let device = known.devices.iter().find(|device| device.id == id).copied();
+        let mut device = known.devices.iter().find(|device| device.id == id).copied();
+        let is_unsettled = known.is_unsettled;
         drop(known);
+        if device.is_none() && is_unsettled {
+            // It may be of the member whose account waits to be stored. A stranger has the files read again with it, at
+            // the rate of the logins, for as long as that rare state lasts.
+            let known = self.settled_again().await.map_err(Failed::new)?;
+            device = known.devices.iter().find(|device| device.id == id).copied();
+            if device.is_none() && known.is_unsettled {
+                // Whether somebody has it is not known. It is the same for every device that is not.
+                return Err(Failed::new(ApiError::StorageUnavailable));
+            }
+        }
         let device = device.ok_or_else(|| Failed::new(ApiError::DeviceNotPaired))?;
         let given = self.with_key(|key| key.device_nonce(&id.to_bytes(), &nonce, at));
         let given = given.map_err(Failed::new)?;
@@ -706,13 +914,12 @@ impl Access {
                     .trail
                     .authenticated(Some(member), Authentication::Login, done)
                     .await;
-                // The client asks again for what cannot be read now.
-                let state = self.state_in(SessionHandle::of(&secret), member).await;
+                let state = self.state_in(SessionHandle::of(&secret), member).await?;
                 Ok(NewSession {
                     secret,
                     told: LoggedIn {
                         session: ByteString(id.to_vec()),
-                        state: state.unwrap_or_else(|_| state_of(member)),
+                        state,
                     },
                 })
             }
@@ -746,8 +953,15 @@ impl Access {
             return Err(refused((None, Refusal::UnknownCredential)));
         }
         let assertion = login.assertion.clone();
-        let of_device = bound.device().member;
+        let device = *bound.device();
+        let of_device = device.member;
         let core_db = self.core_db().map_err(Failed::new)?;
+        let unchecked = core_db.passkeys(move |tables| Unchecked::of(tables, &device));
+        self.may_sign_in(&unchecked.await?, at)
+            .map_err(|told| Failed {
+                member: Some(of_device),
+                ..Failed::new(told)
+            })?;
         let at_wall = self.0.clocks.read().wall;
         let (member, stored) = core_db
             .passkeys(move |tables| {
@@ -762,6 +976,7 @@ impl Access {
                 })?;
                 if verified.is_ok() {
                     tables.passkey_signed_in(&assertion.credential_id.0, at_wall)?;
+                    tables.device_signed_in(device.id, at_wall)?;
                 }
                 Ok(verified)
             })
@@ -812,14 +1027,34 @@ impl Access {
 
     /// Records a failure, and gives what the client is told of it, which does not wait for the entry.
     fn failed(&self, how: Authentication, failed: Failed) -> ApiError {
-        let now = self.now();
         let of = match (how, failed.member) {
             (Authentication::Login, _) => Counted::Logins,
+            (Authentication::PasskeyCheck, _) => Counted::Checks,
             (Authentication::AdminRecovery, _) => Counted::Recoveries,
+            (Authentication::EnrollmentOpened, _) => Counted::Enrollments,
+            (Authentication::PairingOpened, _) => Counted::Pairings,
+            (Authentication::ReenrollmentOpened, _) => Counted::Reenrollments,
+            (Authentication::Reenrolled, Some(member)) => Counted::Reenrolling(member),
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,
         };
+        self.failed_among(of, how, failed)
+    }
+
+    /// The same, counted with those of `of`.
+    fn failed_among(&self, of: Counted, how: Authentication, failed: Failed) -> ApiError {
+        if self.has_entry(of) {
+            let trail = &self.0.trail;
+            drop(trail.authenticating(failed.member, how, failed.outcome));
+        }
+        failed.told
+    }
+
+    /// Whether what happened now has an entry in the audit log, counted with those of `of`. The log of the Core says when
+    /// there were too many.
+    fn has_entry(&self, of: Counted) -> bool {
+        let now = self.now();
         let entry = {
             let mut state = self.state();
             let entries = state.entries.entry(of);
@@ -833,15 +1068,16 @@ impl Access {
                          there were too many"
                     ));
                 }
-                let trail = &self.0.trail;
-                drop(trail.authenticating(failed.member, how, failed.outcome));
+                true
             }
-            Entry::FirstWithout => log::line(format_args!(
-                "too many logins, or attempts of one member, fail for each to have its entry in the audit log"
-            )),
-            Entry::Without => {}
+            Entry::FirstWithout => {
+                log::line(format_args!(
+                    "too many logins, or attempts of one member, fail for each to have its entry in the audit log"
+                ));
+                false
+            }
+            Entry::Without => false,
         }
-        failed.told
     }
 
     /// Ends the session `by` was let into, if it lasts. What its member unlocked stays so.
@@ -853,7 +1089,8 @@ impl Access {
             state.forget_ended(now);
             ended
         };
-        if let Some(session) = ended {
+        // Nobody logged in to be enrolled.
+        if let Some(session) = ended.filter(|session| !session.is_enrolling) {
             let done = AuditOutcome::Done;
             self.0
                 .trail
@@ -863,17 +1100,32 @@ impl Access {
     }
 
     /// Ends every session of `member`, with the requests that wait in them, and what was begun and is not done: a
-    /// login and the registration of a passkey, by which whoever is thrown out would come back. It is for a
-    /// suspension, a new enrolment, a recovery, or a passkey that is removed (Stories 8.x and 9.x). Whoever calls it
-    /// records why. It bars no login that comes after: a member who may have none is refused where one is verified
-    /// (Story 9.10).
+    /// login, the registration of a passkey and the pairing of a browser, by which whoever is thrown out would come back.
+    /// Every capability token that acts for them is revoked too. It is for a suspension, a new enrollment, a recovery, or a passkey that is
+    /// removed (Stories 8.x and 9.x). Whoever calls it records why. It bars no login that comes after: a member who may
+    /// have none is refused where one is verified ([`verified`]), and gets no token after [`Tokens::suspend`].
     pub fn end_sessions_of(&self, member: Id) -> usize {
+        self.end_sessions(member, None)
+    }
+
+    /// The same, but for the session `kept`, in which the member asked for it.
+    fn end_sessions(&self, member: Id, kept: Option<SessionHandle>) -> usize {
         let now = self.now();
         let mut state = self.state();
         state.endings += 1;
         state.registering.retain(|begun| begun.member != member);
-        let ended = state.sessions.end_all(|session| session.member == member);
+        state.pairing.end_of(member);
+        state.signed_out.forget(Unchecked::Member(member));
+        if kept.is_none() {
+            // What a member does in a session of theirs ends no re-enrollment: somebody else may have that session.
+            state.reenrolling.end_of(member);
+        }
+        let ended = state
+            .sessions
+            .end_all(|session| session.member == member && Some(session.handle) != kept);
         state.forget_ended(now);
+        drop(state);
+        self.0.tokens.revoke_all_of(member);
         ended
     }
 
@@ -959,10 +1211,10 @@ impl Access {
             Err(failed) => refused(failed),
             Ok(stored) => {
                 let audited = taken.audited();
-                let (outcome, ended) = match taken.run(stored).await {
+                let (outcome, ended) = match taken.run(&stored).await {
                     Ok(()) => (AuditOutcome::Done, Ok(())),
-                    Err(_) => {
-                        let failed = ApiError::StepUpFailed;
+                    Err(undone) => {
+                        let failed = undone.told();
                         (AuditOutcome::Failed(failed.code()), Err(failed))
                     }
                 };
@@ -1055,6 +1307,29 @@ impl Access {
         first: Option<OfSetup>,
     ) -> Result<RegistrationPrompt, ApiError> {
         let endings = self.state().endings;
+        let (begun, prompt) = self.new_registration(member, first).await?;
+        let mut state = self.state();
+        if state.endings != endings {
+            return Err(ApiError::RegistrationExpired);
+        }
+        // One of a member, and one of the setup: whoever begins again and again takes no place of anybody else.
+        let is_setup = first.is_some();
+        state.registering.retain(|begun| {
+            begun.first.is_some() != is_setup || (!is_setup && begun.member != member)
+        });
+        if state.registering.len() >= REGISTRATIONS_AT_ONCE {
+            state.registering.pop_front();
+        }
+        state.registering.push_back(begun);
+        Ok(prompt)
+    }
+
+    /// A registration for `member`, which whoever asks keeps, and what the browser is given for it.
+    async fn new_registration(
+        &self,
+        member: Id,
+        first: Option<OfSetup>,
+    ) -> Result<(Begun, RegistrationPrompt), ApiError> {
         let party = self.relying_party().await?;
         let core_db = self.core_db()?;
         let rows = core_db
@@ -1077,26 +1352,15 @@ impl Access {
         {
             user_handle = row.user_handle;
         }
-        let begun = self.now();
-        let mut state = self.state();
-        if state.endings != endings {
-            return Err(ApiError::RegistrationExpired);
-        }
-        if first.is_some() {
-            state.registering.retain(|begun| begun.first.is_none());
-        }
-        if state.registering.len() >= REGISTRATIONS_AT_ONCE {
-            state.registering.pop_front();
-        }
-        state.registering.push_back(Begun {
+        let begun = Begun {
             id,
             member,
             user_handle,
             challenge,
-            begun,
+            begun: self.now(),
             first,
-        });
-        Ok(RegistrationPrompt {
+        };
+        let prompt = RegistrationPrompt {
             id,
             challenge,
             algorithms: Algorithm::ALL
@@ -1106,7 +1370,8 @@ impl Access {
             rp_id: party.id().to_owned(),
             user_handle,
             held: of_member.into_iter().map(|row| row.credential_id).collect(),
-        })
+        };
+        Ok((begun, prompt))
     }
 
     /// Ends the registration `id`, which is spent by it, and stores the passkey.
@@ -1129,7 +1394,7 @@ impl Access {
         &self,
         bootstrap: &Bootstrap,
         secret: &SessionSecret,
-        made: NewAdministrator,
+        made: MadePasskey,
     ) -> Result<(), ApiError> {
         let hold = bootstrap.hold(secret).await?;
         let hold = hold.ok_or(ApiError::SetupSessionEnded)?;
@@ -1137,7 +1402,7 @@ impl Access {
     }
 
     /// Ends the registration of a passkey of the administrator, for whoever is `by`.
-    async fn finish_with(&self, by: By, made: NewAdministrator) -> Result<(), ApiError> {
+    async fn finish_with(&self, by: By, made: MadePasskey) -> Result<(), ApiError> {
         let id = registration_of(&made)?;
         let first = First {
             by,
@@ -1228,6 +1493,7 @@ impl Access {
                 member: begun.member,
                 public_key: *key.as_bytes(),
                 registered_at: at,
+                signed_in_at: None,
             },
             owed: owed.map_err(Failed::new)?,
         })
@@ -1273,7 +1539,8 @@ impl Access {
             }
             _ => None,
         };
-        let row = PasskeyRow {
+        let credential = passkey.credential_id.clone();
+        let row = move |registered_at| PasskeyRow {
             member: begun.member,
             user_handle: begun.user_handle,
             credential_id: passkey.credential_id,
@@ -1281,11 +1548,10 @@ impl Access {
             sign_count: passkey.sign_count,
             backup_eligible: passkey.backup_eligible,
             backed_up: passkey.backed_up,
-            registered_at: at,
+            registered_at,
             signed_in_at: None,
         };
         let mut known = self.known().await.map_err(Failed::new)?;
-        let credential = row.credential_id.clone();
         let core_db = self.core_db().map_err(Failed::new)?;
         let access = self.clone();
         let of_setup = first.clone();
@@ -1304,16 +1570,18 @@ impl Access {
                         return Ok(Err(ApiError::SetupSessionEnded));
                     }
                     Some((By::Recovery(session), with)) => {
+                        let row = row(tables.moment(at)?);
                         return access.recovered(tables, *session, &row, with, at);
                     }
                     None if !has_ended => return Ok(Err(ApiError::RegistrationRefused)),
                     _ => {}
                 }
+                let row = row(tables.moment(at)?);
+                if tables.is_suspended(row.member)? {
+                    return Ok(Ok(Kept::Suspended));
+                }
                 // One handle for one member: two first registrations at once drew two.
-                let is_apart = |held: &PasskeyRow| {
-                    (held.member == row.member) != (held.user_handle == row.user_handle)
-                };
-                if tables.passkeys()?.iter().any(is_apart) {
+                if tables.passkeys()?.iter().any(|held| is_apart(held, &row)) {
                     return Ok(Ok(Kept::KnownBefore));
                 }
                 let Some(first) = &of_setup else {
@@ -1351,6 +1619,7 @@ impl Access {
                 }
             }
             Ok(Kept::KnownBefore) => return Err(refused(Refusal::KnownCredential)),
+            Ok(Kept::Suspended) => return Err(refused(Refusal::Suspended)),
             Err(over) => return Err(Failed::new(over)),
         }
         known.credentials.insert(credential);

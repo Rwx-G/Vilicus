@@ -14,6 +14,7 @@
 
 use vilicus_types::{CallId, ClientError, Id};
 
+use crate::capability_token::CapabilityToken;
 use crate::frame::SocketKind;
 use crate::value::Cbor;
 use crate::wire::{self, DecodeError, Fields, Wire};
@@ -317,6 +318,9 @@ pub enum Message<B, R> {
     Response(Response<R>),
     /// Asks the other side to stop working on a request, by its `request_id`.
     Cancel(Id),
+    /// Gives a plugin a capability token, to send with its requests on this connection (D210). The Core alone sends
+    /// one.
+    Token(CapabilityToken),
     /// A liveness probe; the other side answers `Pong`.
     Ping,
     /// The answer to `Ping`.
@@ -332,6 +336,7 @@ impl<B: RequestBody, R: Wire> Wire for Message<B, R> {
                 "cancel",
                 wire::record([("request_id", request_id.to_cbor())]),
             ),
+            Self::Token(token) => wire::tagged("token", token.to_cbor()),
             Self::Ping => Cbor::from("ping"),
             Self::Pong => Cbor::from("pong"),
         }
@@ -345,6 +350,7 @@ impl<B: RequestBody, R: Wire> Wire for Message<B, R> {
             "pong" => read.no_payload(TYPE).map(|()| Self::Pong),
             "request" => Request::from_cbor(read.payload(TYPE)?).map(Self::Request),
             "response" => Response::from_cbor(read.payload(TYPE)?).map(Self::Response),
+            "token" => CapabilityToken::from_cbor(read.payload(TYPE)?).map(Self::Token),
             "cancel" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, "Cancel")?;
                 let request_id = fields.required("request_id")?;
@@ -431,6 +437,7 @@ pub(crate) mod tests {
                 }),
             }),
             Message::Cancel(id(1)),
+            Message::Token(CapabilityToken::from_bytes([4; 16])),
             Message::Ping,
             Message::Pong,
         ];
@@ -440,6 +447,7 @@ pub(crate) mod tests {
                 Message::Request(_)
                 | Message::Response(_)
                 | Message::Cancel(_)
+                | Message::Token(_)
                 | Message::Ping
                 | Message::Pong => {}
             }

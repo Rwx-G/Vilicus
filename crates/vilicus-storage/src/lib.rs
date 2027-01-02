@@ -61,6 +61,7 @@ mod migration;
 mod migration_copy;
 mod outbox;
 mod record_key;
+mod rekeyed_copy;
 mod schema;
 mod wrappers;
 
@@ -75,12 +76,14 @@ pub use audit_spool::{
 pub use authorizer::{CORE_PRIVATE_TABLES, CORE_TABLES};
 pub use connection::initialise;
 pub use core_db::{
-    Acknowledger, AdministratorRow, AlertDeliveryRow, AlertId, AlertPushRow, AlertRecipient,
-    AlertRow, AuditCheckResult, AuditCheckRow, AuditLossRow, AuditSpoolRow, CORE_DB_SCHEMA_VERSION,
-    CORE_FILE_NAME, ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, NewAlert,
-    NewDeadline, PasskeyRow, PrivateDestinationRow, PushDestinationRow, PushId, PushTimeRow,
-    RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow, WipedText, WrapperCounterRow,
-    create_core, open_core,
+    Acknowledger, AdditionRow, AdministratorRow, AlertDeliveryRow, AlertId, AlertPushRow,
+    AlertRecipient, AlertRow, AuditCheckResult, AuditCheckRow, AuditDifferenceRow, AuditLossRow,
+    AuditSinkRow, AuditSpoolRow, AuditWatchRow, CORE_DB_SCHEMA_VERSION, CORE_FILE_NAME, ClockMove,
+    ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow,
+    FormerDestinationId, FormerDestinationRow, KillSwitchRow, MemberRow, Moment, NewAlert,
+    NewDeadline, PasskeyRow, PassphraseIntentRow, PrivateDestinationRow, PushDestinationRow,
+    PushId, PushTimeRow, Refused, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow, WipedText,
+    WrapperCounterRow, create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};
 pub use error::{CommitError, Error, Result, is_refusal};
@@ -99,6 +102,7 @@ pub use journal::{AuthorityKind, CallKey, JournalEntry, JournalPurge, JournalRow
 pub use migration::FrozenMigration;
 pub use outbox::{EffectIntent, EffectRow, EffectState};
 pub use record_key::Shredded;
+pub use rekeyed_copy::{CopiedFile, RekeyedCopies};
 pub use schema::{
     ColumnInfo, ForeignKey, IndexColumn, IndexInfo, Schema, SchemaObject, TableInfo, TableKind,
 };

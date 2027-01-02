@@ -4,9 +4,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use vilicus_types::{ENROLLMENT_LIFETIME, PAIRING_CODE_LIFETIME, SESSION_IDLE};
+
 use super::shape::{Shape, Shaped, Variant};
 use super::{ApiError, BY_ITSELF, CONTENT_PATH, CONTENT_PORT, Call, InstanceState, Route};
 use crate::one_time_token;
+use crate::pairing::{NUMBER_DOMAIN, PAIRING_CODE_LEN, PAIRING_NUMBER_LEN, SENT_CODE_LEN};
 use crate::signed::{
     COUNTER_HEADER, POSSESSION_DOMAIN, REQUEST_DOMAIN, SESSION_DOMAIN, SIGNATURE_HEADER,
 };
@@ -175,7 +178,7 @@ pub(super) fn module(routes: &[Route]) -> String {
         "{HEADER}\n{}\n{FORMS}{}{tables}{}",
         comment("", &rule),
         declarations.into_text(),
-        signing() + &by_itself() + &one_time_token()
+        signing() + &by_itself() + &one_time_token() + &pairing() + &enrollment_minutes()
     )
 }
 
@@ -203,6 +206,24 @@ fn one_time_token() -> String {
     format!(
         "\n/** How many characters a one-time token has, without its hyphens. */\n\
          export const oneTimeTokenLength = {len};\n"
+    )
+}
+
+/// What a client needs to leave a text that is no pairing code unsent, and to make the number of its key.
+fn pairing() -> String {
+    let minutes = PAIRING_CODE_LIFETIME.as_secs() / 60;
+    format!(
+        "\n/** How many digits a pairing code has, without its hyphens, how many of them are sent, and for how many minutes it is good. How many the number of a key that is to be paired has, and the domain that what it is made of starts with. */\n\
+         export const pairing = {{\n  codeLength: {PAIRING_CODE_LEN},\n  sentLength: {SENT_CODE_LEN},\n  codeMinutes: {minutes},\n  numberLength: {PAIRING_NUMBER_LEN},\n  numberDomain: {NUMBER_DOMAIN:?},\n}} as const;\n"
+    )
+}
+
+/// What a client says of the time there is, before an enrollment begins.
+fn enrollment_minutes() -> String {
+    let [idle, whole] = [SESSION_IDLE, ENROLLMENT_LIFETIME].map(|time| time.as_secs() / 60);
+    format!(
+        "\n/** After how many minutes an enrollment is over: without a request of whoever is enrolled, and in all. */\n\
+         export const enrollmentMinutes = {{ idle: {idle}, whole: {whole} }} as const;\n"
     )
 }
 

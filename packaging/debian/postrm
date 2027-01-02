@@ -22,9 +22,12 @@ if [ "$1" != purge ]; then exit 0; fi
 
 data=/var/lib/vilicus
 store=/etc/credstore.encrypted
-# With the names that end with .new, which `vilicus instance create` gives until a key is in place.
-keys="$store/vilicus.instance-key $store/vilicus.instance-key.new $store/vilicus.audit-key $store/vilicus.audit-key.new"
-directories="$data /etc/vilicus /run/vilicus /run/vilicus-instance-create"
+# With the names that `vilicus instance create` and `vilicus host-secret restore` give until a key is in place.
+keys=
+for key in $store/vilicus.instance-key $store/vilicus.audit-key; do keys="$keys $key $key.new $key.resealed"; done
+# The copy of the secret of the host has a directory of root, away from the data.
+host=/var/lib/vilicus-host
+directories="$data $host /etc/vilicus /run/vilicus /run/vilicus-instance-create /run/vilicus-host-secret"
 users="vilicus-core vilicus-gateway vilicus-audit vilicus-egress"
 # Where systemd takes a credential from.
 stores="/etc /run /usr/local/lib /usr/lib"
@@ -171,7 +174,8 @@ confirmed() {
   echo
   echo "vilicus: THIS PURGE ERASES THE HOUSEHOLD OF THIS HOST, FOR GOOD:"
   echo "  - the data of every member and of the household, and the audit log ($data)"
-  echo "  - the instance key and the audit key ($store/vilicus.*)"
+  echo "  - the instance key and the audit key ($store/vilicus.*), and on a host without a TPM the copy of the"
+  echo "    secret that opens them ($host)"
   echo "  - the settings (/etc/vilicus; dpkg has removed vilicus.toml there already)"
   echo "  - the users and groups of Vilicus"
   echo "This host has of them:"
@@ -236,6 +240,19 @@ for socket in vilicus-gateway.socket vilicus-gateway-content.socket vilicus-gate
   if [ -d $generated ]; then rmdir --ignore-fail-on-non-empty $generated; fi
 done
 
+# The locks of commands of root, which hold nothing.
+rm -f /run/vilicus-listen.lock /run/vilicus-finish.lock || failed=yes
+
+# What `vilicus instance listen` wrote, by its first line: a file of the operator stays.
+mark='# Written by `vilicus instance listen`, which replaces it. Do not change it.'
+of_command="vilicus-gateway.socket.d/addresses.conf vilicus-gateway-content.socket.d/addresses.conf vilicus-gateway-setup.socket.d/addresses.conf vilicus-gateway-overlay.socket vilicus-gateway-overlay-content.socket vilicus-gateway.service.d/overlay.conf"
+for path in $of_command; do
+  written=/etc/systemd/system/$path
+  if [ -L $written ] || [ ! -f $written ] || [ "$(head -n 1 $written)" != "$mark" ]; then continue; fi
+  rm -f $written || failed=yes
+  case $path in */*) rmdir --ignore-fail-on-non-empty ${written%/*} ;; esac
+done
+
 if [ -d /run/systemd/system ]; then
   # Units whose files are gone, but which systemd would show until the next boot, as failed or as done.
   systemctl --system daemon-reload || true
@@ -283,7 +300,7 @@ if [ -n "$failed" ]; then
 fi
 
 echo "vilicus: the household is erased from this host. That overwrites nothing: an SSD, a snapshot or a copy of the"
-echo "  disk can still hold its files, the two sealed keys included. If the disk leaves your hands and was not"
+echo "  disk can still hold its files, the two sealed keys and that copy included. If the disk leaves your hands and was not"
 echo "  encrypted, erase the whole of it by the means of its maker."
 if [ -n "$not_reached" ]; then echo "$not_reached"; fi
 for place in $stores; do

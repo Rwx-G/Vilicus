@@ -710,7 +710,31 @@ GATE_JOBS = {
             "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
             "pkg-config --modversion openssl",
             "cargo build --workspace --frozen --config ci/cargo-vendored.toml",
-            "cargo test --workspace --frozen --config ci/cargo-vendored.toml",
+            "cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking:: --skip passkeys::access::tests::enrolling::",
+        ),
+    ),
+    "unlock-tests": (
+        "Build - tests of the unlock",
+        (
+            "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
+            "pkg-config --modversion openssl",
+            "cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking:: --skip passkeys::access::tests::unlocking::reenrolling::",
+        ),
+    ),
+    "enrolling-tests": (
+        "Build - tests of the enrollment",
+        (
+            "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
+            "pkg-config --modversion openssl",
+            "cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::enrolling::",
+        ),
+    ),
+    "reenrolling-tests": (
+        "Build - tests of the re-enrollment",
+        (
+            "dpkg -s libssl-dev | grep -E '^(Status|Version):'",
+            "pkg-config --modversion openssl",
+            "cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking::reenrolling::",
         ),
     ),
     "deny": ("Supply chain - cargo deny", ("cargo deny --locked check",)),
@@ -735,7 +759,14 @@ GATE_JOBS = {
         "Web - content security policy in browsers",
         (
             'docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml',
-            "bash web/browser/run.sh target/debug/vilicus target/debug/vilicus-testbed",
+            "bash web/browser/run.sh --only pages target/debug/vilicus target/debug/vilicus-testbed",
+        ),
+    ),
+    "web-setup": (
+        "Web - setup in browsers",
+        (
+            'docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml',
+            "bash web/browser/run.sh --only setup target/debug/vilicus target/debug/vilicus-testbed",
         ),
     ),
     "web-external-content": (
@@ -800,7 +831,9 @@ FUZZING_FEATURE = re.compile(r"--all-features|--features[ =]\S*libfuzzer|-F *\S*
 FUZZ_BUDGET = re.compile(r"FUZZ_SECONDS: \$\{\{ github\.event_name == 'schedule' && '(\d+)' \|\| '(\d+)' \}\}")
 VM_ALWAYS_STEPS = ("ci/vm_harness.py collect", "actions/upload-artifact@", "ci/vm_harness.py down")
 VM_BOOTED_STEPS = ("ci/vm_harness.py smoke", "ci/release_gates.py run ")
-VM_BOOTED_CONDITION = "${{ !cancelled() && steps.up.outcome == 'success' }}"
+# The steps that boot a guest, in their order: a step in a guest runs when the last boot before it succeeded.
+VM_BOOTS = ("up", "up-without-tpm")
+VM_BOOTED_CONDITION = "${{{{ !cancelled() && steps.{boot}.outcome == 'success' }}}}"
 # Steps that wait on the guest and so carry their own timeout, below the job's.
 VM_TIMED_STEPS = ("ci/vm_harness.py up", "ci/vm_harness.py run ", *VM_BOOTED_STEPS)
 PINNED_ACTION = re.compile(r"uses: (\./\S+|[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40} # v\d+(\.\d+)*)$")
@@ -984,21 +1017,25 @@ class WorkflowAgreementTest(unittest.TestCase):
 
     def test_vm_job_runs_only_its_collection_and_teardown_under_always(self) -> None:
         steps = self.jobs[VM_JOB[0]].split("\n      - ")[1:]
+        boot = None
         for step in steps:
             with self.subTest(step=step.splitlines()[0]):
                 conditions = re.findall(r"(?m)^\s+if: (.*)$", step)
-                if any(marker in step for marker in VM_ALWAYS_STEPS):
+                if "ci/vm_harness.py up" in step:
+                    # A later guest needs what the first boot showed to work.
+                    self.assertEqual(conditions, [VM_BOOTED_CONDITION.format(boot=boot)] if boot else [])
+                    boot = VM_BOOTS[0] if boot is None else VM_BOOTS[VM_BOOTS.index(boot) + 1]
+                elif any(marker in step for marker in VM_ALWAYS_STEPS):
                     self.assertEqual(conditions, ["always()"])
                 elif any(marker in step for marker in VM_BOOTED_STEPS):
-                    self.assertEqual(conditions, [VM_BOOTED_CONDITION])
+                    self.assertEqual(conditions, [VM_BOOTED_CONDITION.format(boot=boot)])
                 else:
                     self.assertEqual(conditions, [])
 
-    def test_vm_job_smoke_condition_names_the_boot_step_and_guest_steps_time_out(self) -> None:
+    def test_vm_job_smoke_condition_names_the_boot_steps_and_guest_steps_time_out(self) -> None:
         steps = self.jobs[VM_JOB[0]].split("\n      - ")[1:]
         boot = [step for step in steps if "run: python3 ci/vm_harness.py up\n" in step + "\n"]
-        self.assertEqual(len(boot), 1)
-        self.assertRegex(boot[0], r"(?m)^\s+id: up$")
+        self.assertEqual([re.findall(r"(?m)^\s+id: (.*)$", step) for step in boot], [[boot_id] for boot_id in VM_BOOTS])
         for marker in VM_TIMED_STEPS:
             matching = [step for step in steps if marker in step]
             self.assertTrue(matching, marker)

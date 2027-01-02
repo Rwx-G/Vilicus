@@ -58,15 +58,17 @@ starts() {
   sudo systemctl start vilicus.target
   wait_for "the setup has its certificate" serves
 }
-is_pending() { sudo /usr/bin/vilicus status 2>/dev/null | grep -q "$1"; }
 
 # --- AC1: the first start
 sudo systemctl stop vilicus.target
 at_a_terminal "an instance" 0 "${to_zone[@]}" send 'Europe/Paris\n' expect "The instance is made" $create
 begun=$(date '+%Y-%m-%d %H:%M:%S')
 starts
-wait_for "the code is there" is_pending "asks for this setup code"
-root_runs "vilicus status" 0 status
+wait_for "the code is there" is_pending "A setup code waits"
+root_runs "vilicus status, for a script" 0 status
+is "a script gets no code" "$(code)" ""
+status_at_a_terminal "vilicus status, at a terminal" 0
+shows "There is nothing to see to."
 first=$(code)
 is "the one code" "$(echo "$first" | wc -w)" 1
 is "it is the one of the journal" "$(codes_of_journal)" "$first"
@@ -101,12 +103,54 @@ is "the last one opens the setup" "$(gives two "$(code)")" 200
 is "the journal has the first code alone" "$(codes_of_journal)" "$first"
 root_runs "the audit log is whole" 0 audit verify
 
+# --- Story 11.1: what does not run, or hangs, is told, and in time
+status_within() {
+  local name=$1 begun
+  begun=$(date +%s)
+  root_runs "$name" 5 status
+  test $(($(date +%s) - begun)) -le 20 || failed "$name: it took too long"
+  shows "TO SEE TO"
+}
+is_well() {
+  sudo systemctl restart vilicus.target
+  wait_for "the setup has its certificate" serves
+  wait_for "there is nothing to see to" is_pending "There is nothing to see to."
+}
+sudo systemctl stop vilicus-core
+status_within "without the Core"
+shows "The Core does not run."
+shows "Not known, since the Core gave no answer"
+status=0
+sudo -u $user /usr/bin/vilicus status >/dev/null 2>&1 || status=$?
+is "a user of the host is refused then as well" "$status" 4
+is_well
+sudo systemctl kill --kill-whom=main --signal=STOP vilicus-core
+status_within "a Core that hangs"
+shows "The Core does not answer as it should"
+sudo systemctl kill --kill-whom=main --signal=CONT vilicus-core || true
+is_well
+sudo systemctl kill --kill-whom=main --signal=STOP vilicus-audit
+status_within "an audit writer that hangs"
+shows "The audit log takes no entries now."
+sudo systemctl kill --kill-whom=main --signal=CONT vilicus-audit || true
+is_well
+# systemd has it as active until its watchdog ends it, some seconds after the Core heard nothing for too long.
+hung=$(main_pid vilicus-gateway)
+sudo systemctl kill --kill-whom=main --signal=STOP vilicus-gateway
+sleep 15
+wait_for "a Gateway that hangs is told" is_pending "THE GATEWAY DOES NOT SAY THAT IT SERVES"
+is "systemd did not end it yet" "$(main_pid vilicus-gateway)" "$hung"
+is_another() { now=$(main_pid vilicus-gateway) && test "$now" != 0 && test "$now" != "$hung"; }
+sleep 5
+wait_for "systemd starts it again" is_another
+wait_for "there is nothing to see to" is_pending "There is nothing to see to."
+
 # --- A setup that was left: the Core starts again
 sudo systemctl restart vilicus.target
 wait_for "the setup has its certificate" serves
-wait_for "there is a code again" is_pending "asks for this setup code"
+wait_for "there is a code again" is_pending "A setup code waits"
 is "nobody has the setup" "$(state_of two)" code_needed
-root_runs "vilicus status" 0 status
+status_at_a_terminal "vilicus status" 0
 third=$(code)
 test "$third" != "$first" || failed "the code of the start before"
 

@@ -143,7 +143,7 @@ impl Wire for SignedRequest {
     }
 }
 
-fn length_of(part: &[u8]) -> [u8; 4] {
+pub(crate) fn length_of(part: &[u8]) -> [u8; 4] {
     // A message holds far less, and a part that did not would be told apart by the parts after it still.
     u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes()
 }
@@ -170,7 +170,7 @@ pub fn request_bytes(
 }
 
 /// What a new device signs to show that it holds the private key of `public_key`, in the pairing that `context`
-/// names: the enrolment token, or the message that binds a pairing.
+/// names: the enrollment token, or the message that binds a pairing.
 pub fn possession_bytes(context: &[u8], public_key: &[u8]) -> Vec<u8> {
     [
         POSSESSION_DOMAIN.as_bytes(),

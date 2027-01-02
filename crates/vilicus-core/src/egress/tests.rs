@@ -41,7 +41,7 @@ const ALONE: &str = "VILICUS_TEST_EGRESS_ALONE";
 
 type Answer = fn(&EgressRequest) -> Option<Result<EgressReply, ClientError>>;
 
-fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
+pub(crate) fn right(request: &EgressRequest) -> Option<Result<EgressReply, ClientError>> {
     Some(Ok(match request {
         EgressRequest::Configure(_) => EgressReply::Configured,
         EgressRequest::Health => EgressReply::Healthy,
@@ -85,7 +85,7 @@ fn serve_as(
 }
 
 /// A proxy that serves one client after another, and what it was asked.
-fn proxy(socket: &Path, answer: Answer) -> Receiver<EgressRequest> {
+pub(crate) fn proxy(socket: &Path, answer: Answer) -> Receiver<EgressRequest> {
     let listener = UnixListener::bind(socket).expect("bound");
     let (asked, requests) = channel();
     std::thread::spawn(move || {
@@ -101,6 +101,7 @@ struct Core {
     alerts: Arc<Alerts>,
     socket: PathBuf,
     stop: Stop,
+    ended: Stop,
     writer: Writer,
 }
 
@@ -113,6 +114,7 @@ impl Core {
             alerts: Arc::default(),
             socket: directory.join("control.sock"),
             stop: Stop::default(),
+            ended: Stop::default(),
             writer: Writer::new(),
         }
     }
@@ -125,7 +127,7 @@ impl Core {
             self.runtime.handle(),
             alerts,
             trail,
-            stop,
+            (stop, self.ended.clone()),
             bounds,
         )
         .expect("a thread")
@@ -220,6 +222,70 @@ fn the_core_reaches_the_servers_of_its_destinations() {
     assert_eq!((last.allow, last.private), (vec![], vec![]));
 }
 
+/// Story 11.6: the remote audit sink is reached beside the rest, whichever of the two changed last, and as private when
+/// it is named so.
+#[test]
+fn the_core_reaches_its_audit_sink_beside_the_rest() {
+    let core = Core::new();
+    let _asked = proxy(&core.socket, right);
+    let egress = core.watch(BOUNDS);
+    let at = |host: &str| Destination {
+        host: host.to_owned(),
+        port: 443,
+    };
+    let push = destination(AlertRecipient::InstanceAdmin, false);
+    let of_push = at(&push.host);
+    let allowed = || {
+        let rules = egress.in_force.borrow().clone().expect("in force");
+        rules.callers[0].allow.clone()
+    };
+    let wait = |sink| {
+        let reach = egress.let_core_reach_sink(sink, None);
+        assert!(core.runtime.block_on(reach));
+    };
+    let sink = at("sink.example.org");
+    wait(Some(sink.clone()));
+    assert_eq!(allowed(), std::slice::from_ref(&sink));
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &[]);
+    assert!(core.runtime.block_on(reach));
+    assert_eq!(allowed(), [of_push.clone(), sink.clone()]);
+    // One that is the push server too is there once: the proxy refuses rules that say a thing twice.
+    wait(Some(of_push.clone()));
+    assert_eq!(allowed(), std::slice::from_ref(&of_push));
+    wait(Some(sink.clone()));
+    let named = [private_destination("sink.example.org")];
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &named);
+    assert!(core.runtime.block_on(reach));
+    assert_eq!(allowed(), std::slice::from_ref(&of_push));
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &[]);
+    assert!(core.runtime.block_on(reach));
+    assert_eq!(allowed(), [of_push.clone(), sink]);
+    wait(None);
+    assert_eq!(allowed(), [of_push]);
+}
+
+/// A sink that was named private just before is private with the rules that allow it, and no rule says a thing twice.
+#[test]
+fn a_sink_and_what_is_private_come_into_force_at_once() {
+    let core = Core::new();
+    let _asked = proxy(&core.socket, right);
+    let egress = core.watch(BOUNDS);
+    let push = destination(AlertRecipient::InstanceAdmin, false);
+    let reach = egress.let_core_reach(std::slice::from_ref(&push), &[]);
+    assert!(core.runtime.block_on(reach));
+    let sink = Destination {
+        host: "sink.example.org".to_owned(),
+        port: 443,
+    };
+    let named = [&sink.host, &push.host].map(|host| private_destination(host));
+    let reach = egress.let_core_reach_sink(Some(sink), Some(&named));
+    assert!(core.runtime.block_on(reach));
+    let rules = egress.in_force.borrow().clone().expect("in force");
+    let private = rules.callers[0].private.iter().map(|one| &one.host);
+    assert!(private.eq(named.iter().map(|one| &one.host)));
+    assert!(rules.callers[0].allow.is_empty(), "{rules:?}");
+}
+
 /// The wait between two checks is the assumption of `doc/architecture.md` section 17.
 #[test]
 fn the_checks_are_those_of_the_architecture_document() {
@@ -276,7 +342,7 @@ fn changed_rules_are_given_at_once_on_the_same_connection() {
 #[test]
 fn an_absent_proxy_is_told_after_three_checks_and_once() {
     let core = Core::new();
-    let _egress = core.watch(BOUNDS);
+    let egress = core.watch(BOUNDS);
     let waited = core.told_after();
     assert!(
         waited >= BOUNDS.every * (FAILURES - 1) * 9 / 10,
@@ -284,6 +350,37 @@ fn an_absent_proxy_is_told_after_three_checks_and_once() {
     );
     std::thread::sleep(BOUNDS.every * (FAILURES + 1));
     assert_eq!(core.alerts.times_raised(), 1);
+    // Story 11.1, AC4: `vilicus status` has it for as long as it lasts.
+    let health = egress.health().now();
+    assert!(
+        health.is_told && health.failed >= u64::from(FAILURES),
+        "{health:?}"
+    );
+    let _requests = proxy(&core.socket, right);
+    let start = std::time::Instant::now();
+    while egress.health().now().failed > 0 {
+        assert!(start.elapsed() < LONG, "it answers");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let health = egress.health().now();
+    assert!(health.is_checked && !health.is_told, "{health:?}");
+}
+
+/// Story 11.1: before the first check nothing is known, and one or two that fail are counted and not told.
+#[test]
+fn a_few_failures_of_the_proxy_are_counted_alone() {
+    let health = ProxyHealth::default();
+    let now = || {
+        let now = health.now();
+        (now.is_checked, now.failed, now.is_told)
+    };
+    assert_eq!(now(), (false, 0, false));
+    for failed in 1..=FAILURES {
+        health.checked(failed);
+        assert_eq!(now(), (true, failed.into(), failed == FAILURES));
+    }
+    health.checked(0);
+    assert_eq!(now(), (true, 0, false));
 }
 
 /// Every way of not working: it leaves, says nothing, refuses the rules, or gives a wrong answer.
@@ -368,7 +465,7 @@ fn an_answer_to_another_request_is_none() {
 /// Failures with a check that passed between them are not in a row.
 #[test]
 fn a_check_that_passes_begins_the_count_again() {
-    let mut checks = Checks::new(Duration::ZERO);
+    let mut checks = Checks::new(Duration::ZERO, Arc::default());
     let error = io::Error::other("away");
     for _ in 0..2 {
         for _ in 1..FAILURES {
@@ -513,6 +610,27 @@ fn whom_the_proxy_refuses_is_in_the_audit_log() {
     }
 }
 
+/// Once the Core stops, its last entries are on their way, and a refusal adds none.
+#[test]
+fn a_refusal_during_the_stop_is_not_recorded() {
+    let core = Core::new();
+    let requests = proxy(&core.socket, |request| match request {
+        EgressRequest::Refusals => Some(Ok(EgressReply::Refused(vec![EgressRefusal {
+            unit: UNIT.to_owned(),
+            reason: EgressRefusalReason::Address,
+        }]))),
+        _ => right(request),
+    });
+    core.stop.begin();
+    let _egress = core.watch(BOUNDS);
+    let mut told = 0;
+    while told < 3 {
+        let next = requests.recv_timeout(LONG).expect("asked");
+        told += usize::from(next == EgressRequest::Refusals);
+    }
+    assert!(core.writer.entries().is_empty());
+}
+
 /// A caller that goes on asking has an entry an hour.
 #[test]
 fn a_refusal_is_recorded_again_after_an_hour() {
@@ -550,9 +668,10 @@ fn nobody_is_given_the_rules_in_a_directory_others_can_write_in() {
     assert!(requests.try_recv().is_err());
 }
 
-/// The connection ends with the word that the Core stops, and with it the rules in the proxy.
+/// The connection ends once the last record for the audit sink is away, and with it the rules in the proxy. Until then
+/// the Core may reach what it may, also after the word that it stops.
 #[test]
-fn the_connection_ends_as_the_core_stops() {
+fn the_connection_ends_with_the_core() {
     let core = Core::new();
     let listener = UnixListener::bind(&core.socket).expect("bound");
     let _egress = core.watch(ONE_CHECK);
@@ -560,6 +679,12 @@ fn the_connection_ends_as_the_core_stops() {
     client.set_read_timeout(Some(LONG)).expect("set");
     let _: Hello = frame::read_message(&mut &client, KIND).expect("a hello");
     core.stop.begin();
+    let accepted = HelloReply::Accepted(FIRST_VERSION);
+    frame::write_message(&mut &client, KIND, &accepted).expect("written");
+    let given: io::Result<EgressMessage> =
+        frame::read_message(&mut &client, KIND).map_err(io::Error::other);
+    assert!(matches!(given, Ok(Message::Request(_))), "it goes on");
+    core.ended.begin();
     assert_eq!(
         io::Read::read(&mut &client, &mut [0; 8]).expect("closed"),
         0

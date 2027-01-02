@@ -13,20 +13,28 @@
 //! then on. A client whose answer was lost asks for the new id with the one before, which is good for nothing else,
 //! and only until a request with the new one is taken.
 //!
+//! A passkey in a session is good for [`PASSPHRASE_TRIES`] tries of the passphrase ([`Sessions::take_try`], D198). After
+//! the last wrong one a passkey is due in it, as if [`SESSION_PROOF`] had passed, and that one is good for as many. So
+//! whoever sits down at an open session guesses that often and no more. A right one begins the count anew.
+//!
 //! A session says who asks, and opens no partition: what a member unlocked has an end of its own, and neither ends
 //! the other. It ends when its member logs out, [`SESSION_IDLE`] after its last use, [`SESSION_LIFETIME`] after its
-//! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). Its times are of the monotonic clock
-//! (AD-30), which stands still while the host sleeps.
+//! start, and when the Core ends those of a member ([`Sessions::end_all_of`]). One in which somebody is being enrolled
+//! lasts [`ENROLLMENT_LIFETIME`] at most, until they are a member ([`Sessions::is_of_a_member`]), and ends soon after when
+//! root has yet to see who that is. Its times are of the monotonic clock (AD-30), which stands still while the host sleeps.
 
 use std::time::Duration;
 
 use vilicus_crypto::{CryptoError, os_random, sha256};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_proto::signed::SESSION_ID_LEN;
-use vilicus_types::{Id, SESSION_IDLE, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN};
+use vilicus_types::{
+    ENROLLMENT_LIFETIME, Id, SESSION_IDLE, SESSION_LIFETIME, SESSION_PROOF, SHA256_LEN,
+};
 
-use super::ceremony::{SignIn, Stored};
+use super::ceremony::{Passkey, SignIn, Stored};
 use super::device::{Bound, Device};
+use crate::unlock::{FirstFactor, PASSPHRASE_TRIES};
 
 /// The most sessions of one member. The one used longest ago ends for another. `[ASSUMPTION]`: a member has fewer
 /// browsers.
@@ -68,12 +76,27 @@ pub(crate) struct Session {
     last_used: Duration,
     /// When its member has to use a passkey in it again.
     proof_ends: Duration,
+    /// The tries of the passphrase since then, or since a right one.
+    tries: u8,
+    /// Whether its member is being enrolled, and is none yet.
+    pub(super) is_enrolling: bool,
+    /// When it is over whatever comes, before the time of any other.
+    must_end: Option<Duration>,
 }
 
 impl Session {
     fn is_over(&self, now: Duration) -> bool {
         now.saturating_sub(self.last_used) >= SESSION_IDLE
-            || now.saturating_sub(self.opened) >= SESSION_LIFETIME
+            || now.saturating_sub(self.opened) >= self.lifetime()
+            || self.must_end.is_some_and(|end| now >= end)
+    }
+
+    const fn lifetime(&self) -> Duration {
+        if self.is_enrolling {
+            ENROLLMENT_LIFETIME
+        } else {
+            SESSION_LIFETIME
+        }
     }
 
     /// The ids that a signature may be for: this one, and the one before.
@@ -86,8 +109,9 @@ impl Session {
     /// When it ends if it is not used, or its member has to show again that it is them.
     pub(super) fn ends(&self) -> Duration {
         (self.last_used + SESSION_IDLE)
-            .min(self.opened + SESSION_LIFETIME)
+            .min(self.opened + self.lifetime())
             .min(self.proof_ends)
+            .min(self.must_end.unwrap_or(Duration::MAX))
     }
 
     /// Whether its member has to show again that it is them.
@@ -133,6 +157,17 @@ pub(super) enum NotTaken {
     Renewed,
 }
 
+/// How a try of the passphrase ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tried {
+    /// It opened the key.
+    Right,
+    /// It did not.
+    Wrong,
+    /// Nobody learned whether it would have.
+    NotLooked,
+}
+
 fn new_id() -> Result<[u8; SESSION_ID_LEN], CryptoError> {
     let mut id = [0; SESSION_ID_LEN];
     os_random(&mut id)?;
@@ -151,6 +186,40 @@ impl Sessions {
         &mut self,
         bound: &Bound,
         _shown: Stored<SignIn>,
+        now: Duration,
+    ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
+        self.push(bound, false, now)
+    }
+
+    /// Opens the session in which the member of the device of `bound` is enrolled, whose passkey `_registered` is. It
+    /// is to do nothing else before [`is_of_a_member`](Self::is_of_a_member).
+    pub(super) fn open_enrolling(
+        &mut self,
+        bound: &Bound,
+        _registered: &Passkey,
+        now: Duration,
+    ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
+        self.push(bound, true, now)
+    }
+
+    /// The one who was enrolled in the session of `handle` is a member: it is a session as any other from now on, but
+    /// that it ends at `must_end`, if there is one.
+    pub(super) fn is_of_a_member(
+        &mut self,
+        handle: SessionHandle,
+        must_end: Option<Duration>,
+        now: Duration,
+    ) {
+        if let Some(session) = self.find(handle, now) {
+            session.is_enrolling = false;
+            session.must_end = must_end;
+        }
+    }
+
+    fn push(
+        &mut self,
+        bound: &Bound,
+        is_enrolling: bool,
         now: Duration,
     ) -> Result<(SessionSecret, [u8; SESSION_ID_LEN]), CryptoError> {
         let device = *bound.device();
@@ -178,6 +247,9 @@ impl Sessions {
             opened: now,
             last_used: now,
             proof_ends: now + SESSION_PROOF,
+            tries: 0,
+            is_enrolling,
+            must_end: None,
         });
         Ok((secret, id))
     }
@@ -247,8 +319,37 @@ impl Sessions {
         session.counter = 0;
         session.before = Some(before);
         session.proof_ends = now + SESSION_PROOF;
+        session.tries = 0;
         session.last_used = now;
         Ok(true)
+    }
+
+    /// One try of the passphrase in the session of `handle`, which counts from now on: `None` when it is over, or when
+    /// its passkey is good for no more.
+    pub(super) fn take_try(&mut self, handle: SessionHandle, now: Duration) -> Option<FirstFactor> {
+        let session = self.find(handle, now)?;
+        if session.is_unproven(now) || session.tries >= PASSPHRASE_TRIES {
+            return None;
+        }
+        session.tries += 1;
+        Some(FirstFactor::of_session(session.member, session.device.id))
+    }
+
+    /// What became of a try in the session of `handle`. True when it was the last one: a passkey is due.
+    pub(super) fn tried(&mut self, handle: SessionHandle, tried: Tried, now: Duration) -> bool {
+        let Some(session) = self.find(handle, now) else {
+            return false;
+        };
+        match tried {
+            Tried::Right => session.tries = 0,
+            Tried::NotLooked => session.tries = session.tries.saturating_sub(1),
+            Tried::Wrong if session.tries >= PASSPHRASE_TRIES => {
+                session.proof_ends = now;
+                return true;
+            }
+            Tried::Wrong => {}
+        }
+        false
     }
 
     /// Every session has to be proven from now on, as if its time had passed.
@@ -270,6 +371,18 @@ impl Sessions {
     pub(super) fn handles(&mut self, now: Duration) -> Vec<SessionHandle> {
         self.0.retain(|session| !session.is_over(now));
         self.0.iter().map(|session| session.handle).collect()
+    }
+
+    /// Whether `member` has a session that lasts.
+    pub(super) fn has_one_of(&self, member: Id, now: Duration) -> bool {
+        let is_theirs = |session: &Session| session.member == member && !session.is_over(now);
+        self.0.iter().any(is_theirs)
+    }
+
+    /// Whether the device `id` has a session that lasts.
+    pub(super) fn has_one_on(&self, id: Id, now: Duration) -> bool {
+        let is_its = |session: &Session| session.device.id == id && !session.is_over(now);
+        self.0.iter().any(is_its)
     }
 
     /// Each session, and when it was last used.
@@ -360,6 +473,46 @@ mod tests {
         let end = START + SESSION_LIFETIME;
         assert!(used(&mut sessions, handle, end - MOMENT));
         assert!(!used(&mut sessions, handle, end));
+    }
+
+    /// D198: five tries for each passkey, whichever way it was used, and a right one gives them all back.
+    #[test]
+    fn a_passkey_is_good_for_five_tries_of_the_passphrase() {
+        let mut sessions = Sessions::default();
+        let handle = opened(&mut sessions, ella(), START);
+        let other = opened(&mut sessions, noe(), START);
+        for _ in 0..3 {
+            for number in 1..=PASSPHRASE_TRIES {
+                let factor = sessions.take_try(handle, START).expect("a try");
+                assert_eq!(factor.member(), ella());
+                let is_last = number == PASSPHRASE_TRIES;
+                assert_eq!(sessions.tried(handle, Tried::Wrong, START), is_last);
+            }
+            assert!(sessions.take_try(handle, START).is_none());
+            assert!(
+                sessions
+                    .look(handle, START)
+                    .expect("lasts")
+                    .is_unproven(START)
+            );
+            assert!(sessions.take_try(other, START).is_some());
+            let proven = sessions.prove(handle, &Stored::<SignIn>::for_tests(), START);
+            assert!(proven.expect("proven"));
+        }
+        for _ in 1..PASSPHRASE_TRIES {
+            assert!(sessions.take_try(handle, START).is_some());
+            assert!(!sessions.tried(handle, Tried::Wrong, START));
+        }
+        // One that nobody looked at does not count, and a right one counts for none.
+        assert!(sessions.take_try(handle, START).is_some());
+        assert!(!sessions.tried(handle, Tried::NotLooked, START));
+        assert!(sessions.take_try(handle, START).is_some());
+        assert!(!sessions.tried(handle, Tried::Right, START));
+        for _ in 0..PASSPHRASE_TRIES {
+            assert!(sessions.take_try(handle, START).is_some());
+        }
+        // Those under way count.
+        assert!(sessions.take_try(handle, START).is_none());
     }
 
     #[test]

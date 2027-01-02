@@ -177,6 +177,65 @@ fn events_and_link_requests_join_the_callers_transaction_in_commit_order() {
     );
 }
 
+/// Story 10.3, AC9: an attempt counts from its beginning, once, whatever becomes of the process, and only one that began
+/// is given back.
+#[test]
+fn an_attempt_counts_from_its_beginning_and_can_be_given_back() {
+    const CONSUMER: &str = "meals.react";
+    let writer = new_writer("begun-deliveries");
+    let source = Source::Member(id(1));
+    let call = CallKey {
+        principal: Principal::Member,
+        source: &source,
+        call_id: id(9).into(),
+    };
+    in_transaction(&writer, || {
+        let appended = writer.append_event(&event(call, id(60), at(0)));
+        appended.expect("event");
+    });
+    let stands = || {
+        let delivery = writer.delivery(id(60), CONSUMER).expect("read");
+        delivery.map(|delivery| (delivery.state, delivery.attempts))
+    };
+    let start = |time| {
+        let begun = writer.start_delivery(id(60), CONSUMER, at(time), 3);
+        begun.map(|(_, is_begun)| is_begun)
+    };
+    let give_back = |time| writer.give_delivery_back(id(60), CONSUMER, at(time));
+
+    let of_none = writer.start_delivery(id(61), CONSUMER, at(1), 3);
+    assert!(matches!(of_none, Err(Error::OutboxRowNotFound)));
+    assert!(matches!(give_back(1), Err(Error::OutboxRowNotPending)));
+    assert!(start(1).expect("begun"));
+    assert_eq!(stands(), Some((DeliveryState::Started, 1)));
+    give_back(2).expect("given back");
+    assert_eq!(stands(), None);
+
+    // Its failure is the same attempt. That is not given back.
+    assert!(start(3).expect("begun"));
+    let failed = writer.record_failed_delivery(id(60), CONSUMER, at(4), 3, id(90));
+    assert_eq!(failed.expect("failed").attempts, 1);
+    assert_eq!(stands(), Some((DeliveryState::Failing, 1)));
+    assert!(matches!(give_back(5), Err(Error::OutboxRowNotPending)));
+
+    // The process ended in two, and the earlier failure stays when the last one is given back.
+    assert!(start(6).expect("begun"));
+    assert!(start(7).expect("begun"));
+    assert_eq!(stands(), Some((DeliveryState::Started, 3)));
+    give_back(8).expect("given back");
+    assert_eq!(stands(), Some((DeliveryState::Failing, 2)));
+    assert!(start(9).expect("begun"));
+    assert!(!start(10).expect("read"), "there is none left");
+    assert_eq!(stands(), Some((DeliveryState::Started, 3)));
+
+    // The last one is that of the dead letter, which nothing begins again.
+    let spent = writer.record_failed_delivery(id(60), CONSUMER, at(11), 3, id(90));
+    assert_eq!(spent.expect("spent").state, DeliveryState::DeadLetter);
+    assert_eq!(stands(), Some((DeliveryState::DeadLetter, 3)));
+    assert!(matches!(start(12), Err(Error::OutboxRowNotPending)));
+    assert!(matches!(give_back(12), Err(Error::OutboxRowNotPending)));
+}
+
 #[test]
 fn a_failing_delivery_moves_to_the_dead_letters_at_its_last_attempt() {
     let writer = new_writer("deliveries");
@@ -587,4 +646,98 @@ fn a_delivery_is_dead_lettered_without_an_attempt() {
         Err(Error::OutboxRowNotPending)
     ));
     assert_eq!(writer.dead_letters().expect("read").len(), 2);
+}
+
+/// Leaves the event `event` in the dead letters of `meals.react` as `letter`, failed at `millis`.
+fn leave_a_dead_letter(writer: &Handle<Write>, event_id: Id, letter: Id, millis: i64) {
+    let source = Source::Member(id(1));
+    let call = CallKey {
+        principal: Principal::Member,
+        source: &source,
+        call_id: event_id.into(),
+    };
+    in_transaction(writer, || {
+        writer
+            .append_event(&event(call, event_id, at(0)))
+            .expect("event");
+    });
+    writer
+        .dead_letter_delivery(event_id, "meals.react", at(millis), letter)
+        .expect("dead-lettered");
+    writer
+        .close_outbox_row(event_id, OutboxState::Delivered, at(millis))
+        .expect("closed");
+}
+
+/// Story 11.5: a dead letter is replayed once, with its delivery, and nothing is recorded that rolls back.
+#[test]
+fn a_dead_letter_is_replayed_once() {
+    let writer = new_writer("outbox-replayed");
+    leave_a_dead_letter(&writer, id(60), id(90), 2);
+    leave_a_dead_letter(&writer, id(61), id(91), 1);
+    assert!(matches!(
+        writer.record_replayed(id(90), at(3)),
+        Err(Error::NoTransaction)
+    ));
+    in_transaction(&writer, || {
+        assert!(matches!(
+            writer.record_replayed(id(92), at(3)),
+            Err(Error::OutboxRowNotFound)
+        ));
+    });
+    let state = || {
+        let delivery = writer.delivery(id(60), "meals.react").expect("read");
+        let letter = writer.dead_letter(id(90)).expect("read").expect("there");
+        (delivery.expect("there").state, letter.replayed_at)
+    };
+    writer.execute_batch("BEGIN IMMEDIATE").expect("begin");
+    writer.record_replayed(id(90), at(3)).expect("replayed");
+    writer.execute_batch("ROLLBACK").expect("rolled back");
+    assert_eq!(state(), (DeliveryState::DeadLetter, None));
+    let (oldest, count) = writer.waiting_dead_letters(1).expect("read");
+    assert_eq!((oldest[0].id, oldest.len(), count), (id(91), 1, 2));
+
+    in_transaction(&writer, || {
+        writer.record_replayed(id(90), at(3)).expect("replayed");
+    });
+    assert_eq!(state(), (DeliveryState::Delivered, Some(at(3))));
+    in_transaction(&writer, || {
+        assert!(matches!(
+            writer.record_replayed(id(90), at(4)),
+            Err(Error::OutboxRowNotPending)
+        ));
+    });
+    assert_eq!(state(), (DeliveryState::Delivered, Some(at(3))));
+    let (waiting, count) = writer.waiting_dead_letters(9).expect("read");
+    assert_eq!((waiting.len(), waiting[0].id, count), (1, id(91), 1));
+    assert_eq!(writer.dead_letters().expect("read").len(), 2);
+    assert_eq!(writer.dead_letter(id(92)).expect("read"), None);
+    assert_eq!(writer.outbox_event(id(60)).expect("read").id, id(60));
+    assert!(matches!(
+        writer.outbox_event(id(62)),
+        Err(Error::OutboxRowNotFound)
+    ));
+}
+
+/// Story 11.5: the retention keeps an event until each of its dead letters is replayed, and then takes them with it.
+#[test]
+fn the_retention_takes_a_replayed_dead_letter_with_its_event() {
+    let writer = new_writer("outbox-replayed-purge");
+    leave_a_dead_letter(&writer, id(60), id(90), 1);
+    writer
+        .dead_letter_delivery(id(60), "tasks.react", at(1), id(91))
+        .expect("another consumer");
+    let replay = |letter| {
+        in_transaction(&writer, || {
+            writer.record_replayed(letter, at(2)).expect("replayed");
+        });
+    };
+    replay(id(90));
+    assert_eq!(writer.purge_outbox(at(9)).expect("purged").deleted, 0);
+    replay(id(91));
+    assert_eq!(writer.purge_outbox(at(0)).expect("purged").deleted, 0);
+    // The event, its two deliveries and its two dead letters.
+    assert_eq!(writer.purge_outbox(at(9)).expect("purged").deleted, 5);
+    assert!(writer.dead_letters().expect("read").is_empty());
+    assert!(writer.outbox_events().expect("read").is_empty());
 }

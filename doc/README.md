@@ -16,12 +16,12 @@ Status: Revision 2, early development: the V0.1 spikes live in `spikes/`, their 
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R192 (with gaps) | Revision 2 |
-| [`threat-model.md`](threat-model.md) | Threats T1 to T171 (with gaps) against adversaries A1 to A20 | Revision 2 |
+| [`architecture.md`](architecture.md) | Central design, diagrams, challenge log, remaining risks R1 to R288 (with gaps) | Revision 2 |
+| [`threat-model.md`](threat-model.md) | Threats T1 to T288 (with gaps) against adversaries A1 to A20 | Revision 2 |
 | [`key-management.md`](key-management.md) | Keys, unlock, recovery, rotation | Revision 2 |
 | [`ai-safety.md`](ai-safety.md) | Principles P1 to P14, invariants I1 to I43 | Revision 2 |
 | [`capability-matrix.md`](capability-matrix.md) | Action by tier by confirmation | Revision 2 |
-| [`decisions.md`](decisions.md) | Decisions D1 to D191 | Revision 2 |
+| [`decisions.md`](decisions.md) | Decisions D1 to D221 (with gaps) | Revision 2 |
 | [`research-notes.md`](research-notes.md) | Claims and experiments E1 to E32 (E21 unused) | Revision 2 |
 | [`prd.md`](prd.md) | Product requirements FR-1 to FR-119, design changes DC-1 to DC-81 | Final |
 | [`architecture-spine.md`](architecture-spine.md) | Architecture decisions AD-1 to AD-56 | Final |
@@ -41,6 +41,7 @@ Terms are used with one meaning across all documents.
 | **Member** | A person with an account and a personal partition. Adults and children are both members |
 | **Instance admin** | The role that manages the system (plugins, exposure, updates, backups); cannot add a member alone (see D34). Holds no data key. Regains control with the **admin recovery code**, printed only on the host console at bootstrap and redeemed only at the host CLI (`vilicus admin recover`, see D101), which gives the **admin enrollment token**: it lets one browser store the new passkey (see D191) |
 | **Partition** | A unit of key isolation, of one of three kinds: one **personal partition** per member, one **household partition** shared by the members, and one **home partition** per instance (see D53) |
+| **Remote audit sink** | A server outside the host, set by the instance admin, that keeps a sealed record of where the audit log ended each quarter of an hour, so that a log which root cut or wrote again is found by comparison (see D192) |
 | **Core** | The only component that holds keys, but for the audit key, which the audit writer holds, and for `vilicus instance create`, a command of root that makes the instance key and the audit key, then ends (D170). Identity, policy, bus, registry, migrations, and the internal MCP endpoint used by its own AI processes only (see D49) |
 | **Gateway** | The exposed, low-trust process that serves the front end and relays traffic. Holds no keys |
 | **Units helper** | `vilicus-units`, a small executable of root that systemd starts for one question: it tells the Core which cgroup a unit has, and the egress proxy and the audit writer which the Core has, and starts or stops AI process and plugin instances for the Core (D166, D168, D171) |
@@ -55,7 +56,7 @@ Terms are used with one meaning across all documents.
 | **Researcher** | The AI role that reads the open web for a member's question and writes a report that only a human reads; it has no network of its own and its requests are made by the trusted fetcher (see D63, D73) |
 | **Alignment controller** | A small local model that answers a constrained question on structured state, to reduce tier 1 friction. Never for tier 2 |
 | **MemoryStore** | The interface to the assistant's memory (episodes, entities, dated facts) |
-| **Capability token** | A short-lived Core-issued token scoped to a task, member, module, partition, actions and budget |
+| **Capability token** | A short-lived random reference that the Core issues to one peer over one connection, for a task, member, modules, partitions, actions and budget that the Core alone knows (see D210) |
 | **Tier** | Class of action: 0 read, 1 reversible write, 2 irreversible or third-party effect, H human-only |
 | **Reversible** | Reversible without effect on a third party |
 | **Elevated** | A tier 1 action in a tainted session, or a household write from a session that read personal free text (see D104): needs controller approval, a light confirmation or, in a voice conversation, a spoken confirmation (see D68). Once the member approves it, its structured fields are stored `trusted`, while free text drafted in a tainted session is stored `approved_draft` (see D70, D99, D147) |
@@ -67,7 +68,7 @@ Terms are used with one meaning across all documents.
 | **Spoken confirmation** | A spoken "yes", transcribed locally only and recognized by the Core, never by an AI process, after a read-back from a fixed template filled only with the request's structured fields; it approves an elevated tier 1 request that carries no I13 exception class, and nothing else: never a cart, an own-account delivery or a restorable physical action, never a rule, a scheduled task, a playbook, an H action or tier 2 (see D68, D100) |
 | **Signed confirmation** | Tier 2 approval from a paired native app that displays the canonical hash and signs it with a hardware-bound key |
 | **Step-up** | A fresh passkey assertion required for human-only actions, bound to the hash of exactly one pending action and never replayable for another (see D71) |
-| **Pairing code** | A short-lived code that pairs a further browser: a handle that names the pending pairing and a secret that is the OPAQUE password, so a party that observes or relays the pairing cannot use it (see D35, D122) |
+| **Pairing code** | A short-lived code that pairs a further browser: a handle that names the pending pairing and a secret. One of `vilicus device pair` pairs a browser only once the number of its key was typed at the host (see D206); one of a paired browser is to be the password of OPAQUE, so a party that observes or relays the pairing cannot use it (Story 9.15, D122) |
 | **Paired device** | A client with a registered public key: a native app, a browser holding a non-extractable device key (see D35), or a household display; new ones wait 24 hours before tier 2 |
 | **DEK / KEK** | Data-encryption key / key-encryption key. A member DEK is wrapped by several KEKs |
 | **Household key (HK)** | Versioned key of the household partition |
@@ -91,8 +92,9 @@ Terms are used with one meaning across all documents.
 | **Household context** | Everything the household partition holds, shared by every member |
 | **Member context** | Everything a member's personal partition holds (preferences, journal, conversations, assistant memory), private to that member |
 | **Segmented answer** | An output built from the household context plus the requesting member's context, and from nothing in another member's personal partition |
-| **Enrollment token** | A one-time secret printed by the CLI that lets a member complete an enrollment or re-enrollment in a browser; `vilicus member reenroll` issues one for a lost passkey, after a rename or after a restore, with that member's own passphrase (see D77) |
+| **Enrollment token** | A one-time secret printed by the CLI that lets a member complete an enrollment or re-enrollment in a browser; `vilicus member enroll-first` issues one for the first member, with the admin recovery code (see D200), `vilicus member add` one for another adult, with the passphrase of an adult there is (see D34, D204), and `vilicus member reenroll` one for a lost passkey, after a rename or after a restore, with that member's own passphrase (see D77) |
 | **Security delay** | A waiting period that gives people time to object: the adult veto and the recovery wait with its cap. It ends only when the wall clock and the accumulated uptime agree, and a doubt on the clocks suspends it until an acknowledgement; an expiry (a request, an unlock window) is not one (see D165) |
+| **Suspension of the security delays** | From a doubt on the clocks to its acknowledgement: no security delay ends meanwhile, and none ends early for it (see D165, D194). Not a member suspension |
 | **Member suspension** | `vilicus member suspend`: revokes a member's sessions, devices, channel bindings and unlock window and blocks login, keeping keys and data, with no household key rotation (see D77); a member may suspend their own account with their own passphrase (see D101); lifting it follows D87 |
 | **Unlock window** | The period, chosen by a member at unlock, during which their partition stays unlocked: it starts at unlock and ends at the unlock time plus the chosen duration, whatever the web sessions do; extending it needs the passphrase (see D113) |
 | **Model connector** | The component through which an AI process calls a model provider: remote (by API, or through the Claude subscription connector, see D97) or local through the local model runtime |
@@ -115,6 +117,7 @@ Terms are used with one meaning across all documents.
 | **Physical security device** | A device whose action can let someone in or hide an intrusion: lock, alarm, gate, garage door, camera |
 | **Safety-relevant device** | A physical security device, or a device that powers the infrastructure (the server, a radio coordinator, a gateway). Locks, alarms, cameras, gates, garage doors, covers of unknown kind and `momentary` outputs are safety-relevant from discovery; an unclassified switch, plug or relay output accepts no command from a display, the assistant or a rule until an adult classifies it; an adapter cannot change a confirmed device's class (see D72, D109). Rules move it only toward the safe state; letting someone in or cutting its power is not offered before the native app (see D69) |
 | **Scene** | A named set of device states applied together |
+| **Secret of the host** | On a host without a TPM, the file of systemd under which the instance key and the audit key are sealed, `/var/lib/systemd/credential.secret`. It belongs to the machine id under which systemd made it. Vilicus keeps a copy of it (see D197) |
 | **Sealed inbox** | A write-only store per personal or household partition, sealed to that partition's inbox public key and ingested at its next unlock and while it stays unlocked (see D53), in a SQLCipher file under a key derived from the instance key (see D114); not in V0.1 (see D107). It protects confidentiality, not integrity, against whoever holds the instance key, so ingested rows are `external` unless they carry a MAC under a key derived from the household key, which the Core adds only to rows it produces while an adult is unlocked (see D93) |
 | **Researcher egress mode** | The egress proxy mode used only by the trusted fetcher for a researcher task: any public host, internal addresses blocked, per-host budgets (see D63, D73) |
 | **Staleness limit** | How late a scheduled task may still run once after a restart or a missed time; past it the run is cancelled and recorded (see D62) |

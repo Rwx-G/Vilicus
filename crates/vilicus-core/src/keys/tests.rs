@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use vilicus_crypto::{InstanceKey, MemberDek, PartitionRoot, SecretText};
 use vilicus_storage::{KeyEpoch, ModuleFile, Read, Write};
@@ -23,6 +24,13 @@ pub(crate) fn key_memory() {
             Err(error) => panic!("the key pool of the tests: {error}"),
         }
     });
+}
+
+/// The turn of a test that derives, or holds the slots of the limiter of Argon2id. The process has one limiter, and a
+/// test that holds every slot for as long as a derivation may wait has those of the others refused.
+pub(crate) fn derives_alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `text` as a secret that came to the Core.

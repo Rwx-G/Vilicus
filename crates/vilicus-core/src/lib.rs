@@ -22,12 +22,12 @@
 //! after their first factor and through the Argon2id limiter (FR-11, AD-9, D128); [`strength`]
 //! refuses a weak one when it is chosen (FR-7, FR-110); [`recovery`] writes and opens the wrapper of
 //! their recovery secret (FR-14, D6). [`passkeys`] verifies what a browser hands back from a passkey ceremony
-//! (FR-10).
+//! (FR-10). [`tokens`] says for whom and for what an AI process or a plugin acts, on each of its requests (AD-11).
 //!
 //! [`process`] is the Core as a process: its start order, its main loop and its orderly end;
 //! [`execution`] is the threads it runs on, one writer per open file and a bounded pool (AD-9, D136);
 //! [`sockets`] is who may talk to it and over what (AD-24, AD-55); [`egress`] tells the egress proxy who may
-//! reach what (AD-16), [`private_destinations`] which hosts of the household's own network the Core may (D105); [`audit`] is the one way an entry reaches the audit log (AD-17);
+//! reach what (AD-16), [`private_destinations`] which hosts of the household's own network the Core may (D105); [`audit`] is the one way an entry reaches the audit log (AD-17), and [`audit_sink`] tells a server elsewhere where the log ends (FR-32); `member_list` is what the instance admin is told of the members (D5);
 //! [`settings`] holds the three values the host may tune (AD-22). [`core_db`] is the Core's own
 //! metadata file, with the durable [`deadlines`] (AD-30) and the queue of its typed alerts
 //! ([`alert`], AD-32); [`clock`] is what time is read from. [`instance`] makes a new instance, in a command
@@ -42,6 +42,7 @@ compile_error!("vilicus-core needs panic = \"unwind\" (AD-9): a module's panic m
 pub mod alert;
 pub mod api;
 pub mod audit;
+pub mod audit_sink;
 pub mod availability;
 pub mod bootstrap;
 pub mod boundary;
@@ -54,13 +55,19 @@ pub mod execution;
 pub mod gateway;
 pub mod handlers;
 pub mod host_cli;
+pub mod household;
+mod https;
 pub mod instance;
+mod instance_admin;
 pub mod instances;
 pub mod keys;
 mod log;
 pub mod member_keys;
+mod member_list;
 mod outgoing;
 pub mod passkeys;
+pub mod pipeline;
+pub mod plugin_state;
 pub mod private_destinations;
 pub mod process;
 pub mod push;
@@ -71,6 +78,8 @@ pub mod settings;
 pub mod sockets;
 pub mod startup;
 pub mod strength;
+mod suspension;
+pub mod tokens;
 pub mod unlock;
 // The test builds of the Core compile it too, for the key text of their test files.
 #[cfg(any(test, feature = "testing"))]

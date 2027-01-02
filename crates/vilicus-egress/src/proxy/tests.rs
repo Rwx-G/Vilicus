@@ -826,15 +826,22 @@ fn a_host_short_of_descriptors_is_survived() {
     let refused = "event=accept-error error=Os { code: 24";
     eventually("out of descriptors", || !captured::with(refused).is_empty());
     drop(held);
+    // It still has some of the connections that are gone, and refuses a caller it has no descriptor to identify with.
+    let mut served = None;
     eventually("served again", || {
         let Ok(stream) = UnixStream::connect(harness.socket(PLUGIN)) else {
             return false;
         };
-        drop(stream);
-        true
+        stream
+            .set_read_timeout(Some(harness::PATIENCE))
+            .expect("set");
+        let mut client = harness::Client(stream);
+        let request = b"CONNECT allowed.test:443 HTTP/1.1\r\nHost: allowed.test:443\r\n\r\n";
+        let (status, _) = client.send(request);
+        served = (status == 200).then_some(client);
+        served.is_some()
     });
-    std::thread::sleep(Duration::from_millis(300));
-    harness
-        .tunnel(PLUGIN, "allowed.test:443")
-        .echo(&data(b"served"));
+    let mut client = served.expect("a tunnel");
+    client.echo(&hello("allowed.test"));
+    client.echo(&data(b"served"));
 }

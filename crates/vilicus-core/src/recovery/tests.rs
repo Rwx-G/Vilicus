@@ -266,12 +266,15 @@ fn a_member_has_one_recovery_or_unlock_in_flight() {
         .expect("written");
     let [member, other] = [deks[0].member(), deks[1].member()];
     let gate = UnlockGate::new();
-    let begin = |member| {
-        let factor = FirstFactor::for_tests(member, FirstFactorKind::HostCli);
+    let begin_by = |member, kind| {
+        let factor = FirstFactor::for_tests(member, kind);
         gate.begin(member, Some(factor), Instant::now())
     };
+    let begin = |member| begin_by(member, FirstFactorKind::PasskeyLogin);
 
     let recovery = prepare_recovery(&gate, member, read(), &wrappers).expect("the first");
+    // Nobody at a recovery page keeps root out.
+    assert!(begin_by(member, FirstFactorKind::HostCli).is_ok());
     assert!(matches!(
         prepare_recovery(&gate, member, read(), &wrappers),
         Err(RecoveryRefused::InFlight)
@@ -293,7 +296,7 @@ fn a_member_has_one_recovery_or_unlock_in_flight() {
 #[test]
 fn a_recovery_moves_to_the_blocking_pool() {
     fn moves<T: Send + 'static>() {}
-    moves::<PreparedRecovery<'static>>();
+    moves::<PreparedRecovery>();
     moves::<RecoverySecret>();
 }
 
@@ -311,6 +314,7 @@ fn open_with(paper: &str, member: Id, wrappers: &Wrappers) -> Result<OpenedDek, 
 #[test]
 #[ignore = "locks Argon2id working memory at the version 1 cost"]
 fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced() {
+    let _alone = crate::keys::tests::derives_alone();
     let set_key = set_key();
     let dek = new_dek(20);
     let member = dek.member();
@@ -374,6 +378,7 @@ fn the_recovery_secret_opens_the_dek_the_passphrase_opens_until_it_is_replaced()
 #[test]
 #[ignore = "locks Argon2id working memory at the version 1 cost"]
 fn a_dek_older_than_the_stored_wrappers_is_refused() {
+    let _alone = crate::keys::tests::derives_alone();
     key_memory();
     let member = at(30).1;
     let deks = [1, 2, 3].map(|version| MemberDek::generate(member, version).expect("dek"));

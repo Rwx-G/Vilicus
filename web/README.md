@@ -14,17 +14,27 @@ The front end of Vilicus (`doc/architecture-spine.md`, AD-14 and AD-19): Lit com
 | `src/setup.ts` | How far the setup is, and what a name is understood as |
 | `src/setup-code.ts`, `src/setup-name.ts`, `src/setup-check.ts` | The elements of its steps: the setup code, the name of the instance, and the check that this browser reaches it there |
 | `src/setup-admin.ts`, `src/setup-destination.ts`, `src/setup-secret.ts` | What comes after the name: the passkey of the first administrator, where they are alerted, and the backup secret. What the server asks for in between is in `src/session.ts` |
+| `src/enroll.ts`, `src/enroll-passphrase.ts` | The enrollment of a member: the name, the language and the passkey, then the passphrase. Its recovery secret and its destination are the elements of the setup, `src/setup-secret.ts` and `src/setup-destination.ts` |
+| `src/by-token.ts` | A page that takes a token of the server and makes a passkey for it: `src/admin-recovery.ts` for the administrator who comes back, `src/enroll-from-host.ts` for the first member |
+| `src/reenroll.ts` | The page of a member who lost every passkey and kept their passphrase. It takes a token too, then goes from step to step as the Core says |
+| `src/pair.ts`, `src/pair-number.ts` | The page of a further browser: it brings the code of the server and shows the number of the key it made |
 | `src/setup-policy.ts`, `src/setup-style.ts` | Whether the page may ask the name yet, and what the steps look like |
 | `src/session.ts`, `src/passkey.ts` | What a member is told of their session, and the ceremonies of the browser |
-| `src/device.ts` | The key of this browser, the id and the counter of its session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
+| `src/device.ts` | The keys of this browser, one for the administrator and one for a member (D193), the id and the counter of its one session, in IndexedDB, and the turn of a tab: it signs the requests of a session one at a time across all tabs. Nothing else touches them, which the lint holds |
 | `src/signed.ts` | The bytes that a device signs |
 | `src/confirm.ts`, `src/confirmation.ts` | The element that has a member confirm an action with their passkey. Each action has one of its own, made from it, such as those of `src/private-destinations.ts` and `src/setup-destination.ts` |
+| `src/additions.ts` | The adults who were added and wait, how an adult refuses one or takes an addition over, and the notice of them on every page of an adult. It reads them again with each notice, and once a time that the Core told is over |
+| `src/member-list.ts` | The members and how their accounts stand, for the instance admin. It reads the list again with each notice |
+| `src/stop-everything.ts`, `src/stopping.ts`, `src/kill-switch.ts` | The kill switch: the button at the top of the first page, and the notice above the page of whoever is signed in while it holds, from which an adult lifts it |
+| `src/devices.ts` | The browsers a member is paired with, any of which they remove |
 | `src/foreign.ts` | A text that somebody else wrote, for a member who decides by it |
+| `src/audit-log.ts` | What the audit log says of a member, page by page, with the words for each action. An action that is added to the Core gets its words here, which a test of `vilicus-core` asks for |
 | `src/asked.ts` | What a member confirms, read of the bytes that are signed |
 | `src/component.ts` | What each component is made from: it follows the language of the page |
 | `src/language.ts` | The languages there are, and the one the page is in |
-| `src/set-language.ts` | Sets it, for the setting of a member. Nothing calls it before a session tells one |
+| `src/set-language.ts` | Sets it, for the setting of a member. The shell calls it with each answer that says who the member is, before it shows anything of that answer |
 | `src/text.ts` | `text`, which gives a text by its key, in the language of the page |
+| `src/alerts.ts`, `src/alert-words.ts` | The alerts of whoever is signed in, how many are new, and what each kind says |
 | `src/text/en.ts`, `src/text/fr.ts` | The catalogs: every text, in English and in French |
 | `src/text/message.ts` | What the compiler asks of a catalog |
 | `src/client.css`, `src/index.html` | The colours and the document |
@@ -58,7 +68,7 @@ bash web/browser/run.sh <path of vilicus> <path of vilicus-testbed>
 bash web/browser/external.sh <path of vilicus> <path of vilicus-testbed>
 ```
 
-Both are built for Debian 13. What the browsers sign in the tests of passkeys is left in `browsers.json`, beside the screenshots. The Core and its oracle replay a copy of it, `crates/vilicus-proto/tests/data/webauthn/browsers.json`, which is written again when a browser changes what it sends.
+Both are built for Debian 13. `run.sh` takes a directory for the screenshots, and then one file of tests and one browser, to run a part of them: `passkeys.test.mjs chrome-current`. What the browsers sign in the tests of passkeys is left in `browsers.json`, beside the screenshots, by a run of all of them. The Core and its oracle replay a copy of it, `crates/vilicus-proto/tests/data/webauthn/browsers.json`, which is written again when a browser changes what it sends.
 
 ## Texts
 
@@ -74,6 +84,8 @@ A new text goes into both catalogs, under the same key; English is written first
 A place is a `text`, a `number` or an `instant`, and the browser's `Intl` writes the last two as the language does. The forms of a number are those of the language: French has a third, `many`, for whole millions. `text("list.lines", { count: 3 })` picks one. A place that is forgotten, in a catalog or in a call, does not compile, and `catalogs.mjs` names it.
 
 An error of the API has its text under its message key. `web/check.sh`, which CI runs, fails as soon as `vilicus-proto` declares one that a catalog does not have.
+
+A kind of alert has two texts in each language: what happened, under `alert.<audience>.<kind>`, and what the reader can do, under the same key with `.do`. Neither has a place, since a name stands apart as `Foreign`, and neither speaks of a password or a code. The types and `catalogs.mjs` name each kind of `vilicus-proto` that lacks one.
 
 A component extends `Component`, which writes it again when the language changes. `setLanguage` alone sets the language: `setLanguage("fr")` for the setting of a member, once `isLanguage` holds for what the API gave and before anything of the same answer is shown, and `setLanguage()` for the browser's, once the member signs out. The page says nothing from the moment it asks until its first answer, or for half a second when that takes longer, so that a member whose setting is not the browser's language does not see the other one flash. Whichever answer brings the language ends that silence, with `endSilence` of the shell, and the answers before it do not.
 

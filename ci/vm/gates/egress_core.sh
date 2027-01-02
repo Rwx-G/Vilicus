@@ -104,6 +104,23 @@ sudo systemctl restart $core
 wait_for "the rules after a restart of the Core" given 3
 echo "ok: the proxy has its rules again after a restart of either"
 
+# Story 11.6: the Core starts after the proxy, for the last record of its stop. A proxy that hangs before it is ready
+# holds it for the limit of its own unit, and not for the 90 seconds of systemd.
+override $egress ExecStart= "ExecStart=/usr/bin/sleep infinity" ExecPaths=/usr/bin/sleep
+sudo systemctl stop vilicus.target
+began=$SECONDS
+sudo systemctl --no-block start vilicus.target
+for _ in $(seq 80); do test "$(systemctl is-active $core)" != active || break; sleep 1; done
+took=$((SECONDS - began))
+is "the Core starts beside a proxy that hangs" "$(systemctl is-active $core)" active
+test "$took" -ge 10 -a "$took" -lt 60 || failed "it took $took seconds"
+echo "ok: after $took seconds"
+sudo rm -rf "$overrides/$egress.d"
+sudo systemctl daemon-reload
+before=$(lines $egress '^vilicus egress: control: rules in force, callers=1$')
+sudo systemctl restart $egress
+wait_for "the rules once the proxy starts again" given $((before + 1))
+
 # --- AC12: the helper's second socket
 socket=/run/vilicus/units/egress.sock
 ask_egress() { sudo -u "$1" perl -e "$client" $socket "$2

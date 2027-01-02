@@ -18,11 +18,14 @@ use vilicus_types::{Id, ModuleName, Partition};
 
 use crate::audit_chain::AuditChainKey;
 use crate::audit_parameters::AuditParametersKey;
+use crate::audit_sink::AuditSinkKey;
 use crate::audit_spool::AuditSpoolKey;
+use crate::aws_lc;
 use crate::core_rows::CoreRowsKey;
 use crate::derive::Label;
 use crate::error::CryptoError;
 use crate::key::{Slot, SymmetricKey};
+use crate::plugin_state::PluginStateRoot;
 use crate::wrapper::{WrapParams, Wrapper};
 use crate::wrapper_set::WrapperSetKey;
 
@@ -80,6 +83,12 @@ pub enum Role {
     AuditParametersKey,
     /// The key that seals the entries of the Core's audit spool, derived from the instance key.
     AuditSpoolKey,
+    /// The key that seals the records for the remote audit sink, derived from the instance key (D192).
+    AuditSinkKey,
+    /// The root of the state stores of one owner's plugins, derived from the instance key or a member's DEK (D95).
+    PluginStateRoot,
+    /// The SQLCipher key of the state store of one plugin (D95).
+    PluginStateKey,
     /// The private key of the temporary certificate, drawn at random (D138, D177).
     SetupCertificateKey,
     /// The key of the challenges of logins, drawn at random (D183).
@@ -131,6 +140,9 @@ impl Role {
             | (Self::CoreRowsKey, Self::CoreRowsKey)
             | (Self::AuditParametersKey, Self::AuditParametersKey)
             | (Self::AuditSpoolKey, Self::AuditSpoolKey)
+            | (Self::AuditSinkKey, Self::AuditSinkKey)
+            | (Self::PluginStateRoot, Self::PluginStateRoot)
+            | (Self::PluginStateKey, Self::PluginStateKey)
             | (Self::SetupCertificateKey, Self::SetupCertificateKey)
             | (Self::LoginChallengeKey, Self::LoginChallengeKey)
             | (Self::AuditDatabaseKey, Self::AuditDatabaseKey)
@@ -206,6 +218,13 @@ pub(crate) const AUDIT_SPOOL_KEY: Derivation = Derivation {
     label: crate::label!("vilicus/v1/core/audit-spool"),
     parent: Role::InstanceKey,
     child: Role::AuditSpoolKey,
+};
+
+/// The key that seals the records for the remote audit sink, from the instance key (D192).
+pub(crate) const AUDIT_SINK_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/core/audit-sink"),
+    parent: Role::InstanceKey,
+    child: Role::AuditSinkKey,
 };
 
 /// The key of `audit.db`, from the audit key (D114).
@@ -321,6 +340,31 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
     child: Role::BackupCommitmentKey,
 };
 
+/// The label of the root of the state stores of plugins, whichever key it derives from.
+const PLUGIN_STATE_ROOT_LABEL: Label = crate::label!("vilicus/v1/plugin/state-root");
+
+/// The root of the state stores of the household's plugins, from the instance key (D95).
+pub(crate) const INSTANCE_PLUGIN_STATE_ROOT: Derivation = Derivation {
+    label: PLUGIN_STATE_ROOT_LABEL,
+    parent: Role::InstanceKey,
+    child: Role::PluginStateRoot,
+};
+
+/// The root of the state stores of a member's plugins, from their DEK, with the member and the DEK version in the
+/// context (D95).
+pub(crate) const MEMBER_PLUGIN_STATE_ROOT: Derivation = Derivation {
+    label: PLUGIN_STATE_ROOT_LABEL,
+    parent: Role::MemberDek,
+    child: Role::PluginStateRoot,
+};
+
+/// The key of the state store of one plugin, from the root of its owner.
+pub(crate) const PLUGIN_STATE_KEY: Derivation = Derivation {
+    label: crate::label!("vilicus/v1/plugin/state/"),
+    parent: Role::PluginStateRoot,
+    child: Role::PluginStateKey,
+};
+
 /// Every derivation of the hierarchy. `every_derivation_is_registered` fails on a `Derivation`
 /// of the source that is not here; the tests read it, and each derivation of the code is checked
 /// against its own entry when the crate is built ([`derive_child!`]).
@@ -331,12 +375,13 @@ pub(crate) const AUDIT_BACKUP_COMMITMENT_KEY: Derivation = Derivation {
         reason = "the registry is read by the tests; the build checks each entry"
     )
 )]
-pub(crate) const DERIVATIONS: [Derivation; 20] = [
+pub(crate) const DERIVATIONS: [Derivation; 24] = [
     HOME_PARTITION_ROOT,
     CORE_METADATA_KEY,
     CORE_ROWS_KEY,
     AUDIT_PARAMETERS_KEY,
     AUDIT_SPOOL_KEY,
+    AUDIT_SINK_KEY,
     AUDIT_DATABASE_KEY,
     AUDIT_CHAIN_KEY,
     PERSONAL_FILE_KEY,
@@ -352,6 +397,9 @@ pub(crate) const DERIVATIONS: [Derivation; 20] = [
     MEMBER_WRAP_KEY,
     INSTANCE_BACKUP_COMMITMENT_KEY,
     AUDIT_BACKUP_COMMITMENT_KEY,
+    INSTANCE_PLUGIN_STATE_ROOT,
+    MEMBER_PLUGIN_STATE_ROOT,
+    PLUGIN_STATE_KEY,
 ];
 
 /// The purpose a member DEK wrapper is bound to; its context is the member and the DEK version.
@@ -463,13 +511,25 @@ fn key_from(source: &mut dyn Read) -> Result<SymmetricKey, CryptoError> {
 
 /// A key made for the credential of one unit: the instance key or the audit key of a new instance
 /// (D96, D170). Its bytes leave the process once, to what seals them for this host, and the key ends
-/// there: whoever needs it reads the credential back, which so proves that it opens.
+/// there: whoever needs it reads the credential back, which so proves that it opens. One that is sealed again
+/// under another secret of the host goes the same way (D197).
 pub struct NewCredentialKey(SymmetricKey);
 
 impl NewCredentialKey {
     /// A new random key.
     pub fn generate() -> Result<Self, CryptoError> {
         SymmetricKey::generate().map(Self)
+    }
+
+    /// The key of a credential that is to be sealed again, as [`InstanceKey::from_opened_credential`] reads it.
+    pub fn from_opened_credential(opened: &mut dyn Read) -> Result<Self, CryptoError> {
+        key_from(opened).map(Self)
+    }
+
+    /// Whether `other` is the same key, compared in constant time.
+    pub fn is_same_as(&self, other: &Self) -> Result<bool, CryptoError> {
+        let (one, other) = (self.0.slot(), other.0.slot());
+        Ok(one.with_key(|one| other.with_key(|other| aws_lc::equal(one, other)))??)
     }
 
     #[cfg(feature = "testing")]
@@ -570,6 +630,23 @@ impl InstanceKey {
     /// The key that seals the entries of the Core's audit spool, `vilicus/v1/core/audit-spool`.
     pub fn audit_spool_key(&self) -> Result<AuditSpoolKey, CryptoError> {
         derive_child!(self, Self, AUDIT_SPOOL_KEY, &[]).map(AuditSpoolKey::from_key)
+    }
+
+    /// The key that seals the records for the remote audit sink, `vilicus/v1/core/audit-sink` (D192). It outlives the
+    /// wipe of SIGTERM ([`AuditSinkKey`]).
+    pub fn audit_sink_key(&self) -> Result<AuditSinkKey, CryptoError> {
+        let key = derive_child!(self, Self, AUDIT_SINK_KEY, &[])?;
+        Ok(AuditSinkKey::from_key(key.keep_through_stop()?))
+    }
+
+    /// The root of the state stores of the plugins the household owns, `vilicus/v1/plugin/state-root` (D95).
+    pub fn plugin_state_root(&self) -> Result<PluginStateRoot, CryptoError> {
+        let key = derive_child!(self, Self, INSTANCE_PLUGIN_STATE_ROOT, &[])?;
+        Ok(PluginStateRoot::from_key(
+            key,
+            Partition::Home,
+            self.version,
+        ))
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -690,7 +767,7 @@ pub trait PartitionRoot: HoldsKey {
 /// The parts of a module file key's context after the module's name: the partition, encoded as a
 /// kind byte then, for a personal partition, the member id (the first `len` bytes of the array),
 /// the root version and the generation.
-fn file_key_context(
+pub(crate) fn file_key_context(
     partition: Partition,
     version: u32,
     generation: u32,
@@ -786,6 +863,15 @@ impl MemberDek {
     /// The member whose personal partition this DEK opens.
     pub fn member(&self) -> Id {
         self.member
+    }
+
+    /// The root of the state stores of the plugins this member owns, `vilicus/v1/plugin/state-root` with the member and
+    /// the DEK version in the context (D95).
+    pub fn plugin_state_root(&self) -> Result<PluginStateRoot, CryptoError> {
+        let (member, version) = (self.member.to_bytes(), self.version.to_be_bytes());
+        let key = derive_child!(self, Self, MEMBER_PLUGIN_STATE_ROOT, &[&member, &version])?;
+        let partition = Partition::Member(self.member);
+        Ok(PluginStateRoot::from_key(key, partition, self.version))
     }
 
     /// Wraps this DEK under `kek` with `params`, for the purpose `vilicus/v1/wrap/member-dek`, bound

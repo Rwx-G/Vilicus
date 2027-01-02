@@ -24,6 +24,7 @@ use vilicus_proto::changes::StreamId;
 use vilicus_proto::client::{ApiError, ClientJson, ROUTES, Route};
 use vilicus_proto::gateway::{GatewayReply, GatewayRequest, SessionRequest, TicketedContent};
 use vilicus_proto::one_time_token::OneTimeToken;
+use vilicus_proto::pairing::SentCode;
 use vilicus_types::{ClientFacingError, Id, InstanceName};
 
 use crate::changes::{self, Begun};
@@ -40,6 +41,7 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::QueryRefused
         | ApiError::BodyInvalid
         | ApiError::SetupCodeMistyped
+        | ApiError::PairingCodeMistyped
         | ApiError::SecretNotCopied
         | ApiError::PushHostRefused
         | ApiError::PushTopicRefused
@@ -49,28 +51,48 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::DestinationHostRefused
         | ApiError::DestinationPortRefused
         | ApiError::DestinationRangeRefused
+        | ApiError::SinkUrlRefused
         | ApiError::SetupNameRefused
-        | ApiError::SetupNameIsAddress => StatusCode::BAD_REQUEST,
+        | ApiError::SetupNameIsAddress
+        | ApiError::MemberNameRefused
+        | ApiError::PassphraseTooShort
+        | ApiError::PassphraseTooLong
+        | ApiError::PassphraseCharacter
+        | ApiError::PassphraseGuessable
+        | ApiError::PassphraseUnchanged
+        | ApiError::UnlockWindowRefused => StatusCode::BAD_REQUEST,
         // Not 401, which names a scheme of HTTP to sign in with: there is none here.
         ApiError::CrossSite
         | ApiError::SessionEnded
         | ApiError::SetupCodeRefused
+        | ApiError::PairingCodeRefused
         | ApiError::FromOutside
         | ApiError::SetupSessionEnded
         | ApiError::SessionUnproven
         | ApiError::RequestUnsigned
         | ApiError::RequestRefused
         | ApiError::DeviceNotPaired
+        | ApiError::LoginUnchecked
         | ApiError::DeviceOtherMember
         | ApiError::DeviceRefused
+        | ApiError::CheckOfMember
         | ApiError::LoginRefused
         | ApiError::PasskeyChanged
         | ApiError::RegistrationRefused
         | ApiError::InstanceAdminOnly
+        | ApiError::PassphraseRefused
+        | ApiError::PassphraseTriesUsed
+        | ApiError::KeysRefused
+        | ApiError::ClockNotTheirs
+        | ApiError::KillSwitchNotTheirs
+        | ApiError::AuditLogLocked
         | ApiError::StepUpRefused => StatusCode::FORBIDDEN,
-        ApiError::NotFound | ApiError::StepUpUnknown | ApiError::DestinationUnknown => {
-            StatusCode::NOT_FOUND
-        }
+        ApiError::NotFound
+        | ApiError::StepUpUnknown
+        | ApiError::DestinationUnknown
+        | ApiError::AdditionOver
+        | ApiError::AdditionAdmitted
+        | ApiError::SinkUnknown => StatusCode::NOT_FOUND,
         ApiError::NoInstanceName
         | ApiError::SetupCodeExpired
         | ApiError::SetupCodeUsed
@@ -78,6 +100,8 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::SecretOver
         | ApiError::PushTestOver
         | ApiError::LoginExpired
+        | ApiError::CheckNotAwaited
+        | ApiError::CheckPasskeyCopied
         | ApiError::RequestReplayed
         | ApiError::SessionRenewed
         | ApiError::RegistrationExpired
@@ -85,8 +109,24 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::StepUpUsed
         | ApiError::StepUpExpired
         | ApiError::StepUpFailed
-        | ApiError::DestinationsFull => StatusCode::CONFLICT,
-        ApiError::SetupTooManyTries | ApiError::PushTooMany => StatusCode::TOO_MANY_REQUESTS,
+        | ApiError::ClockNotSuspended
+        | ApiError::ClockMovedAgain
+        | ApiError::KillSwitchChanged
+        | ApiError::DestinationsFull
+        | ApiError::OtherHousehold
+        | ApiError::PasskeyLast
+        | ApiError::AccountBeingChecked
+        | ApiError::PasskeyConfirmsItself
+        | ApiError::NoRoomForKeys
+        | ApiError::NotAdmitted
+        | ApiError::OwnDataLocked
+        | ApiError::AuditLogPageOver
+        | ApiError::LockedMeanwhile => StatusCode::CONFLICT,
+        ApiError::SetupTooManyTries
+        | ApiError::PushTooMany
+        | ApiError::UnlockTooSoon
+        | ApiError::AuditLogInFlight
+        | ApiError::UnlockInFlight => StatusCode::TOO_MANY_REQUESTS,
         ApiError::OtherHost => StatusCode::MISDIRECTED_REQUEST,
         ApiError::BodyNotJson => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ApiError::BodyTooSlow => StatusCode::REQUEST_TIMEOUT,
@@ -98,7 +138,9 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
         | ApiError::Stopping
         | ApiError::Busy
         | ApiError::StorageUnavailable
+        | ApiError::KillSwitchNotKept
         | ApiError::PushNotSent
+        | ApiError::AuditLogUnread
         | ApiError::NotRecorded => StatusCode::SERVICE_UNAVAILABLE,
         ApiError::OutcomeUnknown
         | ApiError::NoAnswer
@@ -111,12 +153,12 @@ pub(crate) const fn status(error: ApiError) -> StatusCode {
 type Found = (&'static Route, Option<Id>);
 
 /// The route of `uri` for `method`, or the answer that there is none. The setup is where the entrance `has_setup`
-/// alone, and the recovery of the administrator everywhere else.
+/// alone, and what a token of root opens everywhere else.
 fn route(has_setup: bool, method: &Method, uri: &Uri) -> Result<Found, Box<Response<ClientJson>>> {
     let of_path = |route: &'static Route| route.of(uri.path()).map(|id| (route, id));
     let is_here = |route: &&Route| {
         let is_open = if has_setup {
-            !route.of_recovery
+            !route.by_token
         } else {
             !route.of_setup
         };
@@ -335,22 +377,34 @@ async fn answer_of(
             }
         }
         ask
-    } else if route.of_recovery {
+    } else if route.by_token {
         let ask = route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?;
-        if let GatewayRequest::OpenRecovery(token) = &ask.request {
+        if let GatewayRequest::OpenRecovery(token)
+        | GatewayRequest::OpenHostEnrollment(token)
+        | GatewayRequest::OpenReenrollment(token) = &ask.request
+        {
             // The admin recovery code is none either: it is typed at the host, and goes no further than this if somebody
             // has it sent here.
             if OneTimeToken::from_text(&token.code).is_none() {
                 return Err(ApiError::SetupCodeMistyped);
             }
-            if !core.recovery_tries.take(entrance.peer, Instant::now()) {
+            if !core.token_tries.take(entrance.peer, Instant::now()) {
                 return Err(ApiError::SetupTooManyTries);
             }
         }
         ask
     } else {
         let signed = shown.map(|shown| shown.of(head, body.as_deref()));
-        route.ask(id, body.as_deref(), signed)?
+        let ask = route.ask(id, body.as_deref(), signed)?;
+        if let GatewayRequest::OpenPairing(device) = &ask.request {
+            if SentCode::from_text(&device.code).is_none() {
+                return Err(ApiError::PairingCodeMistyped);
+            }
+            if !core.token_tries.take(entrance.peer, Instant::now()) {
+                return Err(ApiError::SetupTooManyTries);
+            }
+        }
+        ask
     };
     let links_of = |given: &TicketedContent| external::links_of(given, entrance.has_frame);
     // Before the Core has another stream.

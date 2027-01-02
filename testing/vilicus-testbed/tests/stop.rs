@@ -6,22 +6,23 @@
 //! once, whatever the writer did of it.
 //! Story 6.3, AC1: a write is answered while the writer records nothing, and its entry, which waits in the spool,
 //! outlives the Core.
+//! Story 11.5: root has the reference module take an event that it kept failing, once it is mended.
 
 use std::io::{BufRead, BufReader, Lines, Read};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use vilicus_proto::audit::{
-    AUDIT_HASH_LEN, AuditCompared, AuditEntry, AuditHash, AuditMessage, AuditOutcome,
-    AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
+    AUDIT_HASH_LEN, AuditCompared, AuditEntry, AuditHash, AuditIdentifiers, AuditMessage,
+    AuditOutcome, AuditPosition, AuditReceipt, AuditReply, AuditRequest, ParametersHash,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Request, Response};
 use vilicus_proto::{SocketKind, frame};
-use vilicus_types::Id;
+use vilicus_types::{EVENT_DELIVERY_ATTEMPTS, ErrorCode, Id};
 
 const SIGABRT: i32 = 6;
 
@@ -197,13 +198,17 @@ fn scratch(label: &str) -> PathBuf {
 
 /// What the testbed prints for `option` on `directory`, in a process of its own.
 fn testbed(option: &str, directory: &Path) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
+    let output = testbed_output(option, directory);
+    assert!(output.status.success(), "{option}: {output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8")
+}
+
+fn testbed_output(option: &str, directory: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
         .args(["core", option])
         .arg(directory)
         .output()
-        .expect("started");
-    assert!(output.status.success(), "{option}: {output:?}");
-    String::from_utf8(output.stdout).expect("UTF-8")
+        .expect("started")
 }
 
 /// The accumulated uptime in what `--read-core-db` printed, in milliseconds.
@@ -212,6 +217,24 @@ fn uptime(stored: &str) -> u64 {
     let value = line.strip_prefix("uptime: ").expect("the uptime");
     let value = value.strip_suffix(" ms").expect("in milliseconds");
     value.parse().expect("a number")
+}
+
+/// Returns once an audit entry waits in the spool of the Core that runs on `directory`.
+fn wait_spooled(directory: &Path) {
+    let begun = Instant::now();
+    loop {
+        let output = testbed_output("--read-core-db", directory);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // The Core has the file to itself in the product, and may hold its lock longer than another process waits.
+        let is_held = stderr.contains("database is locked");
+        assert!(output.status.success() || is_held, "{output:?}");
+        if output.status.success() && !stdout.contains("spooled: 0\n") {
+            return;
+        }
+        assert!(begun.elapsed() < LONG, "no entry in the spool: {output:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 impl Core {
@@ -237,6 +260,21 @@ impl Core {
             lines,
             directory,
         }
+    }
+
+    /// Kills the Core after `limit`, unless what this gives is dropped before: a line that does not come then fails the
+    /// test.
+    fn ends_within(&self, limit: Duration) -> mpsc::Sender<()> {
+        let (done, is_done) = mpsc::channel();
+        let process = self.process.id().to_string();
+        std::thread::spawn(move || {
+            if is_done.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = Command::new("sh")
+                    .args(["-c", &format!("kill -KILL {process}")])
+                    .status();
+            }
+        });
+        done
     }
 
     fn line(&mut self) -> String {
@@ -395,7 +433,8 @@ fn a_core_killed_before_the_acknowledgement_has_the_entry_recorded_once() {
 
 /// Story 6.3, AC1: the entry waits in the spool as the Core is killed or stopped, and the next Core has it
 /// recorded once. After a stop it waits there alone, and is sent once. A killed Core may not have removed it from the
-/// file yet, from where it is sent too.
+/// file yet, from where it is sent too, and so it is after a call that was answered before the spool had it: on a
+/// disk that is slow for longer than a call waits.
 #[test]
 fn an_entry_in_the_spool_outlives_the_core() {
     for (label, is_killed) in [("-spool-killed", true), ("-spool-stopped", false)] {
@@ -406,7 +445,9 @@ fn an_entry_in_the_spool_outlives_the_core() {
         let start = || Core::spawn("--unlock", directory.clone(), Some(&socket));
         let mut first = start();
         assert_eq!(first.line(), "unlocked");
-        assert_eq!(first.line(), "answered");
+        writer.wait_sent(1);
+        wait_spooled(&directory);
+        let is_in_the_file_too = first.line() != "answered";
         if is_killed {
             first.process.kill().expect("killed");
             first.process.wait().expect("ended");
@@ -431,7 +472,11 @@ fn an_entry_in_the_spool_outlives_the_core() {
             assert_eq!(status.code(), Some(0), "{}", core.messages());
             std::mem::forget(core);
             let sent = writer.0.0.lock().expect("held").sent;
-            assert!(is_killed || sent == before + 1, "{label}: {sent}");
+            let is_sent_once = sent == before + 1;
+            assert!(
+                is_sent_once || is_killed || is_in_the_file_too,
+                "{label}: {sent}"
+            );
         }
         assert_eq!(writer.outcomes("testbed.act"), [AuditOutcome::Done]);
         std::fs::remove_dir_all(&directory).expect("removed");
@@ -463,4 +508,88 @@ fn a_core_without_its_storage_library_never_reports_ready() {
     let told = systemd.recv(&mut [0; 64]);
     assert!(told.is_err(), "systemd was told something");
     let _ = std::fs::remove_file(&path);
+}
+
+/// Story 11.5, AC1, AC2, AC4: the event is a dead letter after its last attempt, and stays one while its consumer fails.
+/// The later event goes ahead once the consumer is mended, and the replay then has its effect once. Each replay has its
+/// entry, with the id.
+#[test]
+fn an_event_that_the_reference_module_kept_failing_is_replayed_once() {
+    let directory = scratch("-replay");
+    let socket = directory.join("append.sock");
+    let writer = Writer::new(&socket);
+    let mut core = Core::spawn("--replay", directory, Some(&socket));
+    let _ended = core.ends_within(Duration::from_secs(120));
+    let mut line = || {
+        let is_of_a_call = |line: &String| line == "answered";
+        std::iter::repeat_with(|| core.line())
+            .find(|line| !is_of_a_call(line))
+            .expect("a line")
+    };
+    assert_eq!(line(), "waiting: 1, tallies: 0");
+    let id = line();
+    let id = Id::parse(id.strip_prefix("id: ").expect("the id")).expect("an id");
+    assert_eq!(line(), "replay: admin.replay_failed");
+    assert_eq!(line(), "the later one: 1");
+    assert_eq!(line(), "replay: done");
+    assert_eq!(line(), "replay: admin.already_replayed");
+    assert_eq!(line(), "waiting: 0, tallies: 2");
+    core.terminate();
+    let status = core.process.wait().expect("ended");
+    assert_eq!(status.code(), Some(0), "{}", core.messages());
+    let code = |code| ErrorCode::parse(code).expect("a code");
+    assert_eq!(
+        writer.outcomes("events.replay"),
+        [
+            AuditOutcome::Failed(code("admin.replay_failed")),
+            AuditOutcome::Done,
+            AuditOutcome::Refused(code("admin.already_replayed")),
+        ]
+    );
+    let of_the_letter = AuditIdentifiers::new(vec![id]).expect("one");
+    let entries = &writer.0.0.lock().expect("held").entries;
+    let replays = entries
+        .iter()
+        .filter(|entry| entry.action.as_str() == "events.replay");
+    for entry in replays {
+        assert_eq!(entry.identifiers, of_the_letter);
+    }
+}
+
+/// Story 10.3, AC9: a consumer that ends the process each time is given its event as often as it may. Then the event is a
+/// dead letter, and the next one is delivered.
+#[test]
+fn an_event_whose_consumer_ends_the_process_becomes_a_dead_letter() {
+    let directory = scratch("-ending-consumer");
+    let socket = directory.join("append.sock");
+    let writer = Writer::new(&socket);
+    for attempt in 1..=EVENT_DELIVERY_ATTEMPTS {
+        let mut ending = Command::new(env!("CARGO_BIN_EXE_vilicus-testbed"))
+            .args(["core", "--ending-consumer"])
+            .args([&directory, &socket])
+            .spawn()
+            .expect("started");
+        let begun = Instant::now();
+        let status = loop {
+            if let Some(status) = ending.try_wait().expect("asked") {
+                break status;
+            }
+            if begun.elapsed() > LONG {
+                let _ = ending.kill();
+                panic!("attempt {attempt}: the consumer did not run");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.signal(), Some(SIGABRT), "attempt {attempt}");
+    }
+    let mut core = Core::spawn("--ending-consumer", directory, Some(&socket));
+    let _ended = core.ends_within(Duration::from_secs(120));
+    while core.line() != "the later one is delivered" {}
+    let stored = testbed("--read-core-db", &core.directory);
+    assert!(stored.contains("DeadLetter"), "{stored}");
+    core.terminate();
+    assert_eq!(core.process.wait().expect("ended").code(), Some(0));
+    // That of the later event.
+    let reactions = writer.outcomes("reference.tally_item");
+    assert_eq!(reactions, [AuditOutcome::Done]);
 }

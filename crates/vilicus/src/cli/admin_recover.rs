@@ -5,8 +5,8 @@
 //! browser takes in its place, so that the code is in no page and passes no Gateway. The Gateway is started again before
 //! the token is shown: one that was taken over could use it for a passkey of its own. That it may still have done so is
 //! what `vilicus bootstrap finish` finds out, which has to come next. Neither cleans the browser: what a Gateway that was
-//! taken over once left there can take the token, and show the number that root types (R165). So the command asks for a
-//! browser that never opened this instance, where there is one.
+//! taken over once left there can take the token, which shows as the passkey is checked in a private window (R165, D196).
+//! So the command asks for a browser that never opened this instance, where there is one.
 //!
 //! The code shows that whoever is root has the paper too. Root can write what the Core compares it with, so it keeps
 //! nobody out who is root and knows how.
@@ -32,17 +32,21 @@ const TRIES: usize = 3;
 
 /// The code was right, and the audit log does not have it yet.
 const UNRECORDED: &str = "the code is right and is still good, and no token can be shown now: the audit log has no entry of \
-     it yet, since the audit writer does not answer. Nothing was changed. Start the audit writer:\n  \
+     it yet, since the audit writer does not answer. Nothing was stored. Start the audit writer:\n  \
      sudo systemctl start vilicus-audit\n\n\
      If it does not start, `journalctl -u vilicus-audit` says why. Then run the command again, with the same code.";
+
+/// The code was right, and the Gateway did not come back for the token.
+pub(super) const NOT_RESTARTED: &str = "the code is right, and the Gateway could not be started again, so nothing more was \
+     done. `systemctl status vilicus-gateway` says why. The code is still good: then run the command again.";
 
 /// The code was right, and the audit log will not have its entry.
 const REFUSED_ENTRY: &str = "the code is right and is still good, and no token was shown. Run the command again, with the \
      same code.\n\nThe audit log refused the entry of it, since it holds another one under the same id. Somebody may \
      have written to the log: `journalctl -u vilicus-core` names the entry.";
 
-/// The administrator who can come back, or why no code can be good here.
-fn to_recover(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
+/// The administrator who has a code, or why none can be good here.
+pub(super) fn to_recover(host: &mut dyn Host) -> Result<AdministratorStatus, Failure> {
     let AdminReply::Status(status) = host.ask(AdminRequest::Status)? else {
         return Err(Failure::OtherAnswer(Server::Core));
     };
@@ -78,13 +82,8 @@ fn recover(host: &mut dyn Host) -> Result<(), Failure> {
     };
     host.hold_finish()?;
     let given = token(host, &administrator)?;
-    host.restart_gateway().map_err(|_| {
-        Failure::NotRecovered(
-            "the code is right, and the Gateway could not be started again, so nothing more was done. `systemctl status \
-             vilicus-gateway` says why. The code is still good: then run the command again."
-                .to_owned(),
-        )
-    })?;
+    host.restart_gateway()
+        .map_err(|_| Failure::NotRecovered(NOT_RESTARTED.to_owned()))?;
     host.answer(&format!(
         "\nThe code is right. The next step is on the device you want to sign in with. If you can, take a browser, \
          or a profile of one, that never opened this instance: what somebody left in one that did could show you a \
@@ -118,7 +117,7 @@ fn recover(host: &mut dyn Host) -> Result<(), Failure> {
 /// The token, once the operator typed the right code.
 fn token(host: &mut dyn Host, administrator: &AdministratorStatus) -> Result<AdminToken, Failure> {
     let shown = passkeys(host, administrator);
-    let mut question = format!(
+    let question = format!(
         "\
 This brings the administrator back who lost their passkey. You need:
   - the paper with the admin recovery code;
@@ -130,12 +129,28 @@ nothing, every browser of the administrator is signed out, and every adult of th
 
 The admin recovery code, which is not shown as you type it: "
     );
+    token_for(
+        host,
+        &AdminRequest::Recover,
+        question,
+        Failure::NotRecovered,
+    )
+}
+
+/// The token that `request` gives for the code that is typed after `question`; what a code that gives none is told with
+/// `fails`.
+pub(super) fn token_for(
+    host: &mut dyn Host,
+    request: &AdminRequest,
+    mut question: String,
+    fails: fn(String) -> Failure,
+) -> Result<AdminToken, Failure> {
     for _ in 0..TRIES {
         let typed = host.secret(&question)?;
-        match host.ask_with_secret(AdminRequest::Recover, &typed) {
+        match host.ask_with_secret(request.clone(), &typed) {
             Ok(AdminReply::AdminToken(given)) => return Ok(given),
             Ok(AdminReply::AdminCodeRefused(wrong)) => {
-                return Err(Failure::NotRecovered(refused(&wrong)));
+                return Err(fails(refused(&wrong)));
             }
             Ok(_) => return Err(Failure::OtherAnswer(Server::Core)),
             Err(failure) if is_refused(&failure, "admin.code_mistyped") => {
@@ -144,15 +159,15 @@ The admin recovery code, which is not shown as you type it: "
                     .to_owned();
             }
             Err(failure) if is_refused(&failure, "admin.done_unrecorded") => {
-                return Err(Failure::NotRecovered(UNRECORDED.to_owned()));
+                return Err(fails(UNRECORDED.to_owned()));
             }
             Err(failure) if is_refused(&failure, "admin.done_conflict") => {
-                return Err(Failure::NotRecovered(REFUSED_ENTRY.to_owned()));
+                return Err(fails(REFUSED_ENTRY.to_owned()));
             }
             Err(failure) => return Err(failure),
         }
     }
-    Err(Failure::NotRecovered(
+    Err(fails(
         "no code was given. An admin recovery code begins with A and has 7 groups of 5 characters. A secret that begins \
          with another letter is for something else. Nothing was changed."
             .to_owned(),

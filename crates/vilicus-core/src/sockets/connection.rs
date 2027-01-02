@@ -10,6 +10,7 @@ use tokio::time::timeout;
 use vilicus_crypto::{CryptoError, IncomingSecret, SecretText};
 use vilicus_peer::thread::ClientStream;
 use vilicus_peer::{PeerUnit, ProcessEnd};
+use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::message::{
     HelloReply, Message, ProtocolVersion, Request, RequestBody, Response, first_frame, negotiate,
 };
@@ -43,7 +44,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub(super) fn new(peer: Peer) -> Self {
+    pub(crate) fn new(peer: Peer) -> Self {
         Self {
             peer,
             bound: Mutex::new(Some(Vec::new())),
@@ -68,7 +69,13 @@ impl Connection {
         revoke();
     }
 
-    fn end(&self) {
+    /// Whether it ended, and what was bound to it is undone or about to be.
+    pub(crate) fn has_ended(&self) -> bool {
+        let bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
+        bound.is_none()
+    }
+
+    pub(crate) fn end(&self) {
         let bound = self
             .bound
             .lock()
@@ -102,12 +109,19 @@ pub trait Service: Send + Sync + 'static {
     /// The kind of the socket, which bounds its frames.
     const KIND: SocketKind;
 
+    /// Told of each connection once its `Hello` was accepted, before a request of it is read. Gives the capability
+    /// tokens to send there, on a socket whose peer acts with them.
+    fn connected(&self, connection: &Arc<Connection>) -> Option<mpsc::Receiver<CapabilityToken>> {
+        let _ = connection;
+        None
+    }
+
     /// Answers `request`, which came over `connection`.
     ///
     /// It runs on the runtime, so it does not block, beside the other requests of the connection. It is
     /// dropped, wherever it waits, when the peer cancels the request or the connection ends. What must
     /// not stop halfway therefore runs in a task that does not depend on it: a write to a module's file
-    /// goes through [`Execution::act`](crate::execution::Execution::act), which goes on to its audit
+    /// goes through `Execution::act`, which goes on to its audit
     /// entry.
     fn handle(
         &self,
@@ -272,9 +286,12 @@ impl<S: Service> Conversation<'_, S> {
             First::B(Err(refusal)) => return Err(refusal),
             First::B(Ok(true)) => {}
         }
+        let to_give = self.service.connected(&self.connection);
         let (outgoing, to_send) = mpsc::channel(self.limits.requests);
-        match first(self.send(to_send), self.receive(outgoing)).await {
-            First::A(ended) | First::B(ended) => ended,
+        let giving = Self::give(to_give, outgoing.clone());
+        let talking = first(giving, self.receive(outgoing));
+        match first(self.send(to_send), talking).await {
+            First::A(ended) | First::B(First::A(ended) | First::B(ended)) => ended,
         }
     }
 
@@ -303,6 +320,20 @@ impl<S: Service> Conversation<'_, S> {
         }
     }
 
+    /// Has the capability tokens that come sent. It ends for a fault alone.
+    async fn give(
+        to_give: Option<mpsc::Receiver<CapabilityToken>>,
+        outgoing: mpsc::Sender<Outgoing>,
+    ) -> Result<(), Refusal> {
+        if let Some(mut to_give) = to_give {
+            while let Some(token) = to_give.recv().await {
+                let token = encoded::<S>(&Message::Token(token)).map_err(|_| Refusal::Io)?;
+                let _ = outgoing.send((token, None)).await;
+            }
+        }
+        std::future::pending().await
+    }
+
     /// Sends what is given to it, in order, until the peer stops reading.
     async fn send(&self, mut to_send: mpsc::Receiver<Outgoing>) -> Result<(), Refusal> {
         while let Some((message, place)) = to_send.recv().await {
@@ -329,7 +360,9 @@ impl<S: Service> Conversation<'_, S> {
                     requests.cancel(id);
                     None
                 }
-                Message::Pong | Message::Response(_) => return Err(Refusal::UnexpectedMessage),
+                Message::Pong | Message::Response(_) | Message::Token(_) => {
+                    return Err(Refusal::UnexpectedMessage);
+                }
                 Message::Request(request) => {
                     // Read whatever becomes of the request: the next frame comes after it.
                     let secret = if request.body.carries_secret() {

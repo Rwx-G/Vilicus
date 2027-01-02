@@ -23,8 +23,7 @@ use tokio::time::{sleep, timeout};
 use vilicus_peer::thread::{ClientStream, ClosedThere, SocketThread, is_passing};
 use vilicus_peer::{Evidence, ExpectedUnit, PeerUnit, UnitCgroups, Unverified, Waits};
 use vilicus_proto::audit::{
-    AUDIT_ADMIN_PROTOCOL, AUDIT_PROTOCOL, AuditAdminReply, AuditAdminRequest, AuditError,
-    AuditReply, AuditRequest,
+    AUDIT_ADMIN_PROTOCOL, AUDIT_PROTOCOL, AuditAdminRequest, AuditError, AuditRequest,
 };
 use vilicus_proto::frame::{self, IncomingFrame};
 use vilicus_proto::message::{
@@ -42,9 +41,9 @@ const KIND: SocketKind = SocketKind::Control;
 /// The unit whose processes give entries.
 const CORE_UNIT: &str = "vilicus-core.service";
 
-/// Clients of one socket at once: the Core's one connection, the next while the last ends, and whoever is
-/// refused.
-const CONNECTIONS: u32 = 4;
+/// Clients of one socket at once: the three connections of the Core, for its entries, for the weekly check and for what
+/// members read, the next of each while the last ends, and whoever is refused.
+const CONNECTIONS: u32 = 8;
 
 /// Wait for the `Hello` of a client, for the rest of a frame, and for an answer to be taken.
 /// `[ASSUMPTION]`.
@@ -111,8 +110,12 @@ pub(crate) struct Writer {
     /// The user the administration socket serves: root.
     admin: u32,
     store: Arc<Mutex<Store>>,
-    /// What root asks is answered one after the other, so that a check leaves a thread for the entries.
+    /// What root asks is answered one after the other, and so is each step of a check or of a reading that the Core asks
+    /// for, so that they leave a thread for the entries.
     root_turn: Semaphore,
+    /// One step of the Core at a time waits for that turn, however many connections it has: root waits for one
+    /// step of it at most.
+    core_check: Semaphore,
     stop: Stop,
 }
 
@@ -132,6 +135,7 @@ impl Writer {
             admin,
             store,
             root_turn: Semaphore::new(1),
+            core_check: Semaphore::new(1),
             stop,
         })
     }
@@ -219,10 +223,13 @@ impl Writer {
             &conversation,
             AUDIT_PROTOCOL,
             Some(CORE_UNIT),
-            None,
-            |store, request: Request<AuditRequest>| -> Result<AuditReply, _> {
-                Store::held(store).serve(request)
+            |body: &AuditRequest| match body {
+                AuditRequest::CheckChain(_) | AuditRequest::Read(_) => {
+                    vec![&self.core_check, &self.root_turn]
+                }
+                AuditRequest::Append(_) | AuditRequest::Check | AuditRequest::Compare(_) => vec![],
             },
+            Store::serve_core,
         );
         let why = match first(evidence.end.come(), served).await {
             First::A(()) => "its process ended".to_owned(),
@@ -240,10 +247,8 @@ impl Writer {
                 &conversation,
                 AUDIT_ADMIN_PROTOCOL,
                 None,
-                Some(&self.root_turn),
-                |store, request: Request<AuditAdminRequest>| -> Result<AuditAdminReply, _> {
-                    Store::administer(store, request)
-                },
+                |_: &AuditAdminRequest| vec![&self.root_turn],
+                Store::administer,
             );
             if let Err(error) = served.await {
                 log::line(format_args!("admin: a connection ended: {error}"));
@@ -254,13 +259,13 @@ impl Writer {
     }
 
     /// Serves one client of `protocol`, which calls itself `unit` where one is given, until it leaves. A
-    /// request waits for its `turn` where there is one.
-    async fn converse<B, R>(
-        &self,
+    /// request waits for its `turns`, one after the other.
+    async fn converse<'a, B, R>(
+        &'a self,
         conversation: &Conversation,
         protocol: &str,
         unit: Option<&str>,
-        turn: Option<&Semaphore>,
+        turns: impl Fn(&B) -> Vec<&'a Semaphore>,
         answer: fn(&Mutex<Store>, Request<B>) -> Result<R, AuditError>,
     ) -> io::Result<()>
     where
@@ -288,20 +293,20 @@ impl Writer {
                 Message::Ping => Message::Pong,
                 // Each request is answered before the next is read: nothing is left to give up.
                 Message::Cancel(_) => continue,
-                Message::Pong | Message::Response(_) => {
+                Message::Pong | Message::Response(_) | Message::Token(_) => {
                     return Err(io::Error::other("a message only the writer sends"));
                 }
                 Message::Request(request) => {
                     let request_id = request.request_id;
                     let store = Arc::clone(&self.store);
-                    let turn = match turn {
-                        Some(turn) => Some(turn.acquire().await.map_err(io::Error::other)?),
-                        None => None,
-                    };
+                    let mut taken = Vec::new();
+                    for turn in turns(&request.body) {
+                        taken.push(turn.acquire().await.map_err(io::Error::other)?);
+                    }
                     // It waits for the disk. Whoever asked may leave meanwhile: it ends all the same.
                     let answered = tokio::task::spawn_blocking(move || answer(&store, request));
                     let result = answered.await.map_err(io::Error::other)?;
-                    drop(turn);
+                    drop(taken);
                     Message::Response(Response {
                         request_id,
                         result: result.map_err(|error| error.to_client_error()),

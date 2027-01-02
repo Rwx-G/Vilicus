@@ -35,7 +35,9 @@
 //! [`ByteString`]: crate::wire::ByteString
 
 use unicode_normalization::UnicodeNormalization;
-use vilicus_types::{CertificateSource, Id, Language, UtcMillis};
+use vilicus_types::{
+    CertificateSource, DeadlineKind, Id, Language, Principal, SuspensionCause, Tier, UtcMillis,
+};
 
 use crate::wire::ByteString;
 
@@ -231,8 +233,20 @@ macro_rules! second {
     };
 }
 
+mod alert;
 #[cfg(any(test, feature = "testing"))]
 pub mod sample;
+
+pub use alert::{
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutAdmittedAdult, AboutClocks,
+    AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
+    AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
+    AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
+    AboutReenrollment, AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer,
+    AboutSocket, AboutSpace, AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject,
+    AlertToAdministrator, AlertToAdults, SeenAlert, SeenAlerts, ShownAccountChange, ShownActor,
+    ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+};
 
 client_type! {
     /// What anybody who reaches the Gateway may know of the instance.
@@ -267,6 +281,9 @@ client_type! {
     SetupName {
         /// It, as a browser has it in an address.
         name: String,
+        /// Whether root acknowledged that the memory of Vilicus can reach swap that is not known to be encrypted, and
+        /// the Core started with that (Story 11.4).
+        is_swap_accepted: Option<bool>,
     }
 }
 
@@ -359,7 +376,8 @@ client_type! {
 }
 
 client_type! {
-    /// What a browser gives `navigator.credentials.create` to make the first passkey of the instance.
+    /// What a browser gives `navigator.credentials.create` to make the first passkey of the instance, or that of a new
+    /// member.
     NewPasskey {
         /// Comes back with the passkey. The key of the browser is signed for it.
         registration: ByteString,
@@ -371,8 +389,12 @@ client_type! {
         user_handle: ByteString,
         /// The algorithms its key may have, the preferred one first.
         algorithms: Vec<PasskeyAlgorithm>,
-        /// The id this browser has as a device of the administrator, once the passkey is stored.
+        /// The id this browser has as a device of whoever the passkey is of, once that is stored.
         device: Id,
+        /// What the new member is called, as it was confirmed. The administrator has no name.
+        name: Option<String>,
+        /// How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`].
+        seconds_left: Option<u16>,
         /// How long the browser may ask the person, in seconds.
         timeout_seconds: u16,
     }
@@ -389,8 +411,8 @@ client_type! {
 }
 
 client_type! {
-    /// The first passkey of the instance and the key of the browser that made it. Both are stored, or neither is.
-    NewAdministrator {
+    /// A new passkey and the key of the browser that made it, for the account that both are of.
+    MadePasskey {
         /// The id of the registration.
         registration: ByteString,
         /// `clientDataJSON`.
@@ -420,6 +442,95 @@ client_type! {
         /// They have it, and nothing of what they had before is good any more.
         Recovered => "recovered",
     ]
+}
+
+client_type! {
+    /// How far a member is who lost every passkey and kept their passphrase, for the browser that brought the token from
+    /// the host. Nothing of what they had changes before the last step.
+    Reenrollment {
+        /// The name the others know them by.
+        name: String,
+        /// The language they chose.
+        language: Language,
+        /// How many seconds are left. What is not finished within them is over, and changed nothing.
+        seconds_left: u16,
+        /// What comes next.
+        step: ReenrollmentStep,
+    }
+}
+
+client_type! {
+    /// What a re-enrollment waits for. The order is fixed, and none is left out.
+    ReenrollmentStep [
+        /// The passphrase of the member.
+        Passphrase => "passphrase",
+        /// Another passkey, and the key of this browser.
+        Passkey => "passkey",
+        /// A test of where they are alerted when no page is open.
+        Destination(ReenrollmentDestination) => "destination",
+        /// What of theirs is to stay. The rest goes as they answer.
+        Keep(ReenrollmentChoice) => "keep",
+        /// They have their passkey and this browser. They sign in on it once the command at the host says so.
+        Done => "done",
+    ]
+}
+
+client_type! {
+    /// What a member who is re-enrolled is shown as their notifications are tested.
+    ReenrollmentDestination {
+        /// Where they are alerted. Absent when it is nowhere.
+        stored: Option<OwnDestination>,
+        /// The push server that the administrator uses.
+        server: Option<PushServer>,
+    }
+}
+
+client_type! {
+    /// Which destination a member who is re-enrolled has tested.
+    ReenrollmentTest [
+        /// The one they have.
+        Stored => "stored",
+        /// Another one, which takes its place as the re-enrollment ends.
+        Another(PushDestination) => "another",
+    ]
+}
+
+client_type! {
+    /// The ways in that a member had before they were re-enrolled.
+    ReenrollmentChoice {
+        /// Their passkeys.
+        passkeys: Vec<OwnPasskey>,
+        /// Their devices, but for one that nobody checked yet: that one goes.
+        devices: Vec<ListedDevice>,
+    }
+}
+
+client_type! {
+    /// The ways in that stay, by the word of their member. Each other one goes, and every session with them.
+    KeptWaysIn {
+        /// The credential ids of passkeys.
+        passkeys: Vec<ByteString>,
+        /// The ids of devices.
+        devices: Vec<Id>,
+    }
+}
+
+client_type! {
+    /// The passphrase of a member, typed to show that they are the one a token is for. It unlocks nothing.
+    TypedPassphrase {
+        /// It.
+        passphrase: String,
+    }
+}
+
+client_type! {
+    /// What a browser gives an authenticator, to make the passkey of a member who is re-enrolled.
+    ReenrollmentPasskey {
+        /// It. An authenticator that has a passkey the instance still knows makes no other.
+        asked: AnotherPasskey,
+        /// The id this browser has as a device of theirs, once all is done.
+        device: Id,
+    }
 }
 
 client_type! {
@@ -463,6 +574,47 @@ client_type! {
 }
 
 client_type! {
+    /// A browser that is to be paired with a member, by the code that the terminal of the host shows.
+    DeviceToPair {
+        /// The pairing code without its last group, which stays in the browser. Spaces and hyphens do not count.
+        code: String,
+        /// The public key of this browser, an uncompressed point of P-256.
+        device_key: ByteString,
+        /// That this browser holds its private half: its signature for this pairing, whose context is the digits of
+        /// `code`.
+        device_proof: ByteString,
+    }
+}
+
+client_type! {
+    /// That the code was right. The browser is paired with nobody before the number of its key was typed at the host.
+    PendingDevice {
+        /// The id this browser has as a device from then on.
+        device: Id,
+    }
+}
+
+client_type! {
+    /// What became of a browser that brought a pairing code.
+    PairingState [
+        /// Nobody typed its number yet.
+        Waiting => "waiting",
+        /// It is paired. Its member signs in with a passkey.
+        Paired(PairedDevice) => "paired",
+        /// It is not paired, and will not be with that code.
+        Over => "over",
+    ]
+}
+
+client_type! {
+    /// What a paired browser keeps beside its key.
+    PairedDevice {
+        /// What the passkeys of its member keep, to say whose they are. It opens nothing.
+        user_handle: ByteString,
+    }
+}
+
+client_type! {
     /// That a login comes from a paired device.
     DeviceProof {
         /// The id of the device.
@@ -487,14 +639,269 @@ client_type! {
 }
 
 client_type! {
+    /// A passkey that is checked while `vilicus bootstrap finish` runs, in a window that has nothing of the instance
+    /// (D196). It opens no session.
+    PasskeyCheck {
+        /// The token of the challenge.
+        token: ByteString,
+        /// What the passkey gave for it.
+        assertion: PasskeyAssertion,
+    }
+}
+
+client_type! {
+    /// That the passkey is that of the administrator.
+    CheckNumber {
+        /// What the command at the host asks for.
+        number: String,
+    }
+}
+
+client_type! {
     /// Who is logged in.
     SessionState {
-        /// The member.
+        /// Their id. The administrator has one of their own, whoever they are as a member.
         member: Id,
+        /// Which account it is.
+        account: Account,
         /// How often the member is asked to show, with a passkey, that it is still them, in minutes.
         proof_minutes: u16,
         /// What the setup of the instance waits for, told to its administrator alone. Absent once it is finished.
         setup: Option<SetupStep>,
+        /// What the enrollment waits for that this session is of. Absent in any other.
+        enrollment: Option<EnrollmentStep>,
+        /// How many seconds are left to end it, for a member whom another one adds: it is stored within them or not at
+        /// all. Absent when the times of the session alone count.
+        enrollment_seconds_left: Option<u16>,
+        /// What every page says to them until they did something about it.
+        notices: Vec<AccountNotice>,
+    }
+}
+
+client_type! {
+    /// Something about their own account that a member has to know. It keeps them from nothing.
+    AccountNotice [
+        /// They have one passkey: without it, or once it is refused, they have to be enrolled again or to use their
+        /// recovery secret.
+        OnePasskey => "one_passkey",
+        /// Nothing told to them out of the browser has arrived for a day.
+        NoDestination => "no_destination",
+    ]
+}
+
+client_type! {
+    /// What somebody sees of their own account, beside who they are.
+    Profile {
+        /// Their passkeys, in the order they were registered.
+        passkeys: Vec<OwnPasskey>,
+        /// How many browsers and devices are paired with them.
+        devices: u16,
+        /// Where they are alerted when no page is open. Absent when it is nowhere.
+        destination: Option<OwnDestination>,
+    }
+}
+
+client_type! {
+    /// A passkey, to the member it is of.
+    OwnPasskey {
+        /// Its credential id.
+        credential: ByteString,
+        /// When it was registered.
+        registered_at: UtcMillis,
+        /// When it last opened a session. Absent when it never did.
+        signed_in_at: Option<UtcMillis>,
+        /// Whether whoever keeps it may copy it to other devices.
+        is_synced: bool,
+    }
+}
+
+client_type! {
+    /// Where somebody is alerted, to themselves. The topic and the token are told to nobody again.
+    OwnDestination {
+        /// The host name of the server.
+        host: String,
+        /// Its port.
+        port: u16,
+        /// The language of what is sent there.
+        language: Language,
+        /// Since when it is this one: when what a test showed there was typed.
+        confirmed_at: UtcMillis,
+        /// Whether the last notification did not arrive.
+        is_failing: bool,
+    }
+}
+
+client_type! {
+    /// What a browser gives an authenticator, to make another passkey for whoever is logged in.
+    AnotherPasskey {
+        /// Comes back with the passkey.
+        registration: ByteString,
+        /// What the passkey is made for.
+        challenge: ByteString,
+        /// The relying party: the name of the instance.
+        rp_id: String,
+        /// What the passkey keeps, to say whose it is: the same as the others of its member.
+        user_handle: ByteString,
+        /// The algorithms its key may have, the preferred one first.
+        algorithms: Vec<PasskeyAlgorithm>,
+        /// The passkeys there are. An authenticator that has one of them makes no other.
+        held: Vec<ByteString>,
+        /// How long the browser may ask the person, in seconds.
+        timeout_seconds: u16,
+    }
+}
+
+client_type! {
+    /// Another passkey, as an authenticator made it. It is good for nothing before its member confirmed it.
+    PasskeyToAdd {
+        /// The id of the registration.
+        registration: ByteString,
+        /// `clientDataJSON`.
+        client_data: ByteString,
+        /// `attestationObject`.
+        attestation_object: ByteString,
+    }
+}
+
+client_type! {
+    /// A passkey that its member wants to remove.
+    PasskeyToRemove {
+        /// Its credential id.
+        credential: ByteString,
+    }
+}
+
+client_type! {
+    /// Another passphrase in the place of the one there is. Both are in this request alone, and nothing stores them.
+    PassphraseChange {
+        /// The one there is.
+        current: String,
+        /// The next one.
+        chosen: String,
+        /// Whether somebody else may know the one there is. The key of the member is another then too, and so is their
+        /// recovery secret.
+        with_keys: bool,
+    }
+}
+
+client_type! {
+    /// What comes next for a passphrase that was taken. Nothing changed yet.
+    PassphraseNext [
+        /// The next recovery secret, which is written down first.
+        RecoverySecret(ShownSecret) => "recovery_secret",
+        /// The member confirms the change.
+        Confirmed(StepUpPrompt) => "confirmed",
+    ]
+}
+
+client_type! {
+    /// The language a member wants to read.
+    ChosenLanguage {
+        /// It.
+        language: Language,
+    }
+}
+
+client_type! {
+    /// Which account a session is of.
+    Account [
+        /// That of the administration of the instance. It has no data of the household.
+        Administrator => "administrator",
+        /// That of a member of the household.
+        Member(MemberAccount) => "member",
+    ]
+}
+
+client_type! {
+    /// A member, to themselves.
+    MemberAccount {
+        /// The name the others know them by.
+        name: String,
+        /// The language they chose, which the client uses from now on.
+        language: Language,
+        /// For how many minutes their data stays unlocked, rounded up. Absent when it is locked.
+        unlocked_minutes: Option<u16>,
+        /// The window that is proposed to them as they unlock, in minutes.
+        window_minutes: u16,
+        /// Whether they have what the household shares. A member who was added has their own data alone until an adult lets
+        /// them in.
+        has_household: bool,
+    }
+}
+
+client_type! {
+    /// An unlock, or another end for what is unlocked.
+    UnlockRequest {
+        /// The passphrase. It is in this request alone, and nothing stores it.
+        passphrase: String,
+        /// For how many minutes the data of the member is unlocked from now on: a day at most.
+        minutes: u16,
+    }
+}
+
+client_type! {
+    /// What a member locks.
+    LockScope [
+        /// Their own data, in every browser of theirs and for what works for them.
+        OwnData => "own_data",
+    ]
+}
+
+client_type! {
+    /// What an enrollment waits for once the new member has a passkey. The order is fixed, and none is left out.
+    EnrollmentStep [
+        /// The passphrase that unlocks their data.
+        Passphrase => "passphrase",
+        /// The secret that stands in for the passphrase when it is lost.
+        RecoverySecret => "recovery_secret",
+        /// Where Vilicus alerts them when no page is open.
+        Destination(DestinationStep) => "destination",
+    ]
+}
+
+client_type! {
+    /// What a new member is offered as they say where they are to be alerted.
+    DestinationStep {
+        /// The push server that the administrator uses.
+        server: Option<PushServer>,
+    }
+}
+
+client_type! {
+    /// A push server.
+    PushServer {
+        /// Its host name.
+        host: String,
+        /// Its port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// Who is to be enrolled as a member.
+    NewMember {
+        /// The name the others are to know them by. It need not be the one they were given at birth.
+        name: String,
+        /// The language of their pages and of their alerts.
+        language: Language,
+    }
+}
+
+client_type! {
+    /// Whom an enrollment token is for.
+    NamedMember {
+        /// As they were named at the host.
+        member: NewMember,
+        /// How many seconds are left to end the enrollment, as in [`SessionState::enrollment_seconds_left`].
+        seconds_left: Option<u16>,
+    }
+}
+
+client_type! {
+    /// The passphrase of a new member. It is in this request alone, and nothing stores it.
+    NewPassphrase {
+        /// It.
+        passphrase: String,
     }
 }
 
@@ -503,19 +910,26 @@ client_type! {
     SetupStep [
         /// The administrator goes on at the server, which makes the admin recovery code.
         Server(ServerStep) => "server",
+        /// The command at the server looks whether the administrator signed in with this browser, and ends there.
+        SignedIn => "signed_in",
         /// Where Vilicus alerts the administrator when no page is open.
         Destination => "destination",
         /// The secret that opens the backups.
         BackupSecret => "backup_secret",
+        /// After a recovery: whether the place where the administrator is alerted is still theirs, or which other one it
+        /// is to be. It takes nothing from them meanwhile.
+        DestinationAgain => "destination_again",
         /// The first member of the household.
         FirstMember => "first_member",
+        /// Nothing that can be done here: the files on the server have a household that this instance does not know.
+        OtherHousehold => "other_household",
     ]
 }
 
 client_type! {
     /// What the administrator does at the server.
     ServerStep {
-        /// The number of this session, which the server asks for. Absent until the server waits for it.
+        /// The number of this session. Absent until the server waits for one of a session (D196).
         number: Option<String>,
         /// Whether there is an admin recovery code, which works until the server has made the next one.
         has_code: bool,
@@ -541,7 +955,7 @@ client_type! {
 }
 
 client_type! {
-    /// Where the administrator wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+    /// Where somebody wants to be alerted when no page is open: a topic of a push server that takes what ntfy
     /// takes. Whoever knows the topic and the token reads what comes there.
     PushDestination {
         /// The host name of the server.
@@ -560,15 +974,15 @@ client_type! {
 client_type! {
     /// What comes next for a destination that was given.
     DestinationNext [
-        /// A test notification went there. The administrator types the reference it shows.
+        /// A test notification went there. Whoever it is for types the reference it shows.
         Typed => "typed",
-        /// It would take the place of another one, so the administrator confirms that first. The test goes there then.
+        /// It would take the place of another one, so its owner confirms that first. The test goes there then.
         Confirmed(StepUpPrompt) => "confirmed",
     ]
 }
 
 client_type! {
-    /// What the administrator read in the test notification.
+    /// What was read in the test notification.
     TypedReference {
         /// The characters between its brackets.
         reference: String,
@@ -712,6 +1126,363 @@ client_type! {
     NamedDestinations {
         /// They are in the order they were named.
         destinations: Vec<NamedDestination>,
+    }
+}
+
+client_type! {
+    /// Until when an addition waits.
+    AdditionDelay {
+        /// It, on the clock of the server. While that clock is not trusted it may last longer.
+        ends_at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// How far the addition of an adult is.
+    AdditionState [
+        /// The delay in which an adult may refuse them lasts.
+        Delay(AdditionDelay) => "delay",
+        /// The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest.
+        Unreached(AdditionDelay) => "unreached",
+        /// The delay goes on since an adult is suspended: until they are not any more, and then at the latest.
+        AdultSuspended(AdditionDelay) => "adult_suspended",
+        /// They are suspended. The delay begins anew once that is lifted.
+        Suspended => "suspended",
+        /// No adult answers for them since a suspension. They wait until one takes the addition over.
+        Orphaned => "orphaned",
+        /// The delay is over, and nobody said at the server that they are the person who was named.
+        Unchecked => "unchecked",
+        /// They are admitted at the next unlock of an adult.
+        Due => "due",
+    ]
+}
+
+client_type! {
+    /// An adult who was added, and has nothing of the household yet.
+    PendingAddition {
+        /// Who.
+        member: Id,
+        /// Their name, as it was given at the server.
+        name: String,
+        /// The name of the adult who answers for them. Absent for whoever waits themselves, and when that adult is no
+        /// member any more.
+        added_by: Option<String>,
+        /// Whether the reader is that adult.
+        is_own: bool,
+        /// Whether the reader may refuse them.
+        may_refuse: bool,
+        /// When they enrolled.
+        enrolled_at: UtcMillis,
+        /// Whether somebody said at the server that they are the person who was named.
+        is_checked: bool,
+        /// How far it is.
+        state: AdditionState,
+    }
+}
+
+client_type! {
+    /// A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
+    /// (D5, D214).
+    ListedMember {
+        /// The name they chose, which somebody else typed.
+        name: String,
+        /// Whether their data is unlocked now.
+        is_unlocked: bool,
+        /// Whether they are suspended.
+        is_suspended: bool,
+        /// Whether they were added and wait to be admitted: they have no key of what the household shares yet.
+        is_waiting: bool,
+    }
+}
+
+client_type! {
+    /// Every adult who was added and waits. An adult who waits sees themselves alone.
+    PendingAdditions {
+        /// They are in the order they were added.
+        additions: Vec<PendingAddition>,
+    }
+}
+
+client_type! {
+    /// An adult who was added, of whom another one decides.
+    AdditionToSettle {
+        /// Who.
+        member: Id,
+    }
+}
+
+client_type! {
+    /// The members of the household.
+    MemberList {
+        /// They are in the order they became members.
+        members: Vec<ListedMember>,
+    }
+}
+
+client_type! {
+    /// A browser or another device that is paired with the member who asks (D220).
+    ListedDevice {
+        /// Its id, to remove it by.
+        id: Id,
+        /// When it was paired.
+        paired_at: UtcMillis,
+        /// When somebody last signed in on it, unless nobody did since it was paired.
+        signed_in_at: Option<UtcMillis>,
+        /// Whether somebody is signed in on it now.
+        is_signed_in: bool,
+        /// Whether it is the one that asks.
+        is_this: bool,
+    }
+}
+
+client_type! {
+    /// Every device of the member who asks.
+    DeviceList {
+        /// They are in the order they were paired.
+        devices: Vec<ListedDevice>,
+    }
+}
+
+client_type! {
+    /// A device of the member who asks that is to be theirs no more.
+    DeviceToRemove {
+        /// Its id.
+        device: Id,
+    }
+}
+
+client_type! {
+    /// A device was removed, with its sessions.
+    RemovedDevice {
+        /// Whether it is the one that asked: nobody is signed in on it any more, and its key is good for nothing.
+        was_this: bool,
+    }
+}
+
+client_type! {
+    /// A remote audit sink that is to be set, in the place of the one there is.
+    SinkToSet {
+        /// Where it takes the records: `https://`, a DNS name, a port unless it is 443, and a path.
+        url: String,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is to be removed.
+    SinkToRemove {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+    }
+}
+
+client_type! {
+    /// The remote audit sink that is in force. Its path is not told: whoever knows it may be able to send there.
+    SinkInForce {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// When it was set.
+        set_at: UtcMillis,
+        /// When it last took a record; absent when it took none yet.
+        taken_at: Option<UtcMillis>,
+        /// Since when it takes none, while it does not.
+        failing_since: Option<UtcMillis>,
+    }
+}
+
+client_type! {
+    /// Whether the instance has a remote audit sink.
+    SinkStatus {
+        /// The one it has.
+        sink: Option<SinkInForce>,
+    }
+}
+
+client_type! {
+    /// Whom an entry of the audit log is of, for the member who reads it.
+    AuditedFor [
+        /// The member who reads it did it, or it was done for them, or somebody tried it in their name.
+        Own => "own",
+        /// Somebody at the host did it, or tried to, and typed a passphrase as that of the member who reads it. Whether it
+        /// was them nobody knows.
+        AtHost => "at_host",
+        /// Vilicus did it by itself, to what is of the member who reads it.
+        Itself => "itself",
+        /// Nobody is named: somebody at the host did it, also where it is about the member who reads it, or somebody who
+        /// showed no account.
+        Nobody => "nobody",
+        /// The instance admin did it, for the whole household.
+        Administrator => "administrator",
+        /// Somebody else who has an account did it, to everybody. Who it was is not said.
+        SomebodyElse => "somebody_else",
+    ]
+}
+
+client_type! {
+    /// How an action of the audit log ended.
+    AuditedOutcome [
+        /// It was carried out.
+        Done => "done",
+        /// It was refused, for the reason of this code, and had no effect.
+        Refused(String) => "refused",
+        /// It failed, for the reason of this code.
+        Failed(String) => "failed",
+        /// Nobody knows whether it had its effect.
+        Unknown => "unknown",
+    ]
+}
+
+client_type! {
+    /// The server of a private destination, which the instance admin named or took back. They wrote it, and not the
+    /// member who reads it.
+    AuditedServer {
+        /// Its DNS name.
+        host: String,
+        /// The port.
+        port: u16,
+        /// The private range its addresses must fall in; absent for one that was taken back.
+        range: Option<String>,
+    }
+}
+
+client_type! {
+    /// An entry of the audit log, as a member reads it. What the action was given is there as a hash alone.
+    AuditedAction {
+        /// When, on the clock of the server.
+        at: UtcMillis,
+        /// The kind of principal that acted.
+        principal: Principal,
+        /// Whom it is of.
+        whose: AuditedFor,
+        /// The name of the action, which may be of a tool that this client has no words for.
+        name: String,
+        /// Its tier.
+        tier: Tier,
+        /// How it ended.
+        outcome: AuditedOutcome,
+        /// What stands for its parameters: a hash under a key of the Core, which nobody else can compare with
+        /// anything. Absent when the Core had no key then.
+        parameters_hash: Option<ByteString>,
+        /// The private destination it named or took back, for these two actions alone.
+        server: Option<AuditedServer>,
+    }
+}
+
+client_type! {
+    /// Whether a remote audit sink takes copies of the log. Where it is is told to the instance admin alone.
+    SinkTaking [
+        /// There is none.
+        Absent => "absent",
+        /// There is one, and it has not taken anything yet.
+        NotYet => "not_yet",
+        /// It takes them, and did last at this time.
+        Takes(UtcMillis) => "takes",
+        /// It has taken nothing since this time.
+        TakesNothing(UtcMillis) => "takes_nothing",
+    ]
+}
+
+client_type! {
+    /// Some of the entries of the audit log that a member may read: their own, and those of the whole instance.
+    AuditView {
+        /// The entries, in the order the log took them, the last one first. One can be of an earlier time than the one
+        /// after it: it had waited. There can be none, and more with `before`: they are looked for a while at a time.
+        entries: Vec<AuditedAction>,
+        /// What the entries before these are asked for with. Absent when there are none.
+        before: Option<Id>,
+        /// The hash of the last record of the whole log as this was read. It changes with each entry, also with those
+        /// this member is not shown.
+        head_hash: ByteString,
+        /// Whether copies of the log go to another server.
+        sink: SinkTaking,
+    }
+}
+
+client_type! {
+    /// A suspension of the security delays, as an adult is shown it: none of them ends before it is acknowledged.
+    DelaysSuspended {
+        /// What names it, for its acknowledgement.
+        suspension: u64,
+        /// Names the last time the clocks came in doubt, for the same.
+        last_doubt: u64,
+        /// Why.
+        cause: SuspensionCause,
+        /// When it began, on the clock that was in doubt.
+        since: UtcMillis,
+        /// What the clock of the server showed before it moved, or would show without that. Absent when the server saw
+        /// no such time.
+        before: Option<UtcMillis>,
+        /// What it showed after.
+        after: UtcMillis,
+        /// Whether the difference of the two was measured. When it was not, how far the clock moved is not known.
+        is_measured: bool,
+        /// The delays that are held up, by what each is for.
+        delays: Vec<DeadlineKind>,
+        /// Whether one of them is for a change that the member themselves asked for.
+        is_own: bool,
+        /// Whether the member may acknowledge it. Somebody whose account is being recovered may not.
+        may_acknowledge: bool,
+    }
+}
+
+client_type! {
+    /// Whether the server trusts its clock.
+    ClockStatus {
+        /// What the clock of the server shows.
+        now: UtcMillis,
+        /// The suspension that lasts.
+        suspended: Option<DelaysSuspended>,
+    }
+}
+
+client_type! {
+    /// The suspension that an adult acknowledges, as they were shown it.
+    ClockToAcknowledge {
+        /// What names it.
+        suspension: u64,
+        /// The last time the clocks came in doubt, which came with it.
+        last_doubt: u64,
+    }
+}
+
+client_type! {
+    /// What the kill switch stops.
+    KillSwitchScope [
+        /// Every assistant, every plugin, and what every member unlocked.
+        Everything => "everything",
+    ]
+}
+
+client_type! {
+    /// The kill switch, while it holds.
+    KillSwitchInForce {
+        /// Names the last time it was triggered, for the one who lifts it.
+        switch: Id,
+        /// When that was. Absent when it is not stored.
+        since: Option<UtcMillis>,
+        /// Whether it is stored. If not, it holds until the server restarts, and no longer.
+        is_kept: bool,
+        /// Whether the member may lift it: an adult whose account is not being recovered.
+        may_lift: bool,
+    }
+}
+
+client_type! {
+    /// Whether the kill switch holds.
+    KillSwitchStatus {
+        /// The one that holds.
+        in_force: Option<KillSwitchInForce>,
+    }
+}
+
+client_type! {
+    /// The kill switch that an adult lifts, as they were shown it.
+    KillSwitchToLift {
+        /// Names the last time it was triggered.
+        switch: Id,
     }
 }
 

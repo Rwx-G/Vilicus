@@ -26,6 +26,11 @@ fn minute(number: i64) -> UtcMillis {
     UtcMillis::from_millis(noon().as_millis() + number * MINUTE).expect("a time")
 }
 
+/// A moment before which the Core had not run.
+pub(crate) const fn at_once(wall: UtcMillis) -> Moment {
+    Moment { wall, uptime: 0 }
+}
+
 pub(crate) fn destination(recipient: AlertRecipient, is_second: bool) -> PushDestinationRow {
     PushDestinationRow {
         recipient,
@@ -58,7 +63,7 @@ pub(crate) fn passkey(member: Id) -> PasskeyRow {
         sign_count: 0,
         backup_eligible: false,
         backed_up: false,
-        registered_at: noon(),
+        registered_at: at_once(noon()),
         signed_in_at: None,
     }
 }
@@ -146,6 +151,7 @@ fn a_member_sees_their_alerts_and_their_ways_in() {
         member,
         public_key: [number; 65],
         registered_at: noon(),
+        signed_in_at: None,
     };
     within(&mut store, |tables| {
         tables.insert_passkey(&passkey(ella()))?;
@@ -159,13 +165,15 @@ fn a_member_sees_their_alerts_and_their_ways_in() {
     raise(&mut store, security(2), minute(1));
     raise(&mut store, security(1), minute(2));
     assert!(is_quiet(&mut store, minute(2)), "they are addressed");
-    let list = within(&mut store, |tables| queue::list(tables, ella()));
-    let seen: Vec<_> = list
-        .alerts
-        .iter()
-        .map(|one| (one.alert.clone(), one.times))
+    let listed = within(&mut store, |tables| queue::of_account(tables, ella()));
+    let seen: Vec<_> = listed
+        .into_iter()
+        .map(|one| (one.queued.alert, one.queued.times))
         .collect();
     assert_eq!(seen, [(security(1), 2), (security(2), 1)]);
+    let list = within(&mut store, |tables| {
+        crate::alert::shown::of_account(tables, ella())
+    });
     assert_eq!((list.passkeys, list.devices), (1, 2));
 }
 
@@ -286,7 +294,7 @@ fn a_push_that_fails_is_sent_again() {
         let mut due = due(&mut store, minute(number));
         let push = due.pushes.pop().expect("sent again");
         let since = push.destinations[0].failing_since;
-        assert_eq!(since, (number > 0).then(noon));
+        assert_eq!(since, (number > 0).then(|| at_once(noon())));
         ended(&mut store, &push, &[Sent::Refused], minute(number));
     }
     told(&mut store, minute(20));
@@ -379,8 +387,8 @@ fn an_alert_raised_again_is_for_the_adults_there_are_then() {
     assert!(is_quiet(&mut store, minute(1)), "it was before them");
     raise(&mut store, security(1), minute(2));
     assert_eq!(told(&mut store, minute(2)).recipient, member(noe()));
-    let list = within(&mut store, |tables| queue::list(tables, noe()));
-    assert_eq!(list.alerts.len(), 1);
+    let listed = within(&mut store, |tables| queue::of_account(tables, noe()));
+    assert_eq!(listed.len(), 1);
 
     let deliveries = |store: &mut CoreStore| {
         let queued = within(store, queue::all);
@@ -430,7 +438,10 @@ fn a_push_that_the_second_destination_took_arrived() {
         let row = kept.iter().find(|one| one.is_second == is_second);
         row.expect("kept").failing_since
     };
-    assert_eq!((failing(false), failing(true)), (Some(noon()), None));
+    assert_eq!(
+        (failing(false), failing(true)),
+        (Some(at_once(noon())), None)
+    );
     assert_eq!(DestinationState::of(&kept), DestinationState::Working);
 }
 
@@ -453,29 +464,43 @@ fn a_destination_set_during_a_push_is_not_what_failed() {
 /// AC7: an adult without a working destination has a day.
 #[test]
 fn a_day_without_a_working_destination_is_too_long() {
+    /// After `wall` minutes of the wall clock, and `uptime` of the Core.
+    fn of(wall: i64, uptime: i64) -> Moment {
+        let uptime = u64::try_from(uptime * MINUTE).expect("no debt");
+        let wall = minute(wall);
+        Moment { wall, uptime }
+    }
     let state = |failing: &[Option<i64>]| {
         let rows: Vec<PushDestinationRow> = failing
             .iter()
             .map(|since| PushDestinationRow {
-                failing_since: since.map(minute),
+                failing_since: since.map(|since| of(since, since)),
                 ..destination(ADMIN, false)
             })
             .collect();
         DestinationState::of(&rows)
     };
     let day = 24 * 60;
-    let lasts = |state: DestinationState, now| state.lasts_too_long(noon(), minute(now));
+    let lasts_at = |state: DestinationState, now| state.lasts_too_long(of(0, 0), now);
+    let lasts = |state, now| lasts_at(state, of(now, now));
     assert_eq!(state(&[]), DestinationState::Missing);
     assert!(!lasts(state(&[]), day - 1));
     assert!(lasts(state(&[]), day));
     let failing = state(&[Some(5), Some(9)]);
-    assert_eq!(failing, DestinationState::Failing { since: minute(9) });
+    assert_eq!(failing, DestinationState::Failing { since: of(9, 9) });
     assert!(!lasts(failing, day + 8));
     assert!(lasts(failing, day + 9));
     assert!(
-        lasts(failing, 8),
+        lasts_at(failing, of(8, 10)),
         "a clock that was put back shortens nothing"
     );
+    // Story 11.9: nor does one that was put back to a time after the first failure.
+    assert!(!lasts_at(failing, of(10, day + 8)));
+    assert!(lasts_at(failing, of(10, day + 9)));
+    assert!(!lasts_at(state(&[]), of(10, day - 1)));
+    assert!(lasts_at(state(&[]), of(10, day)));
+    // Time the Core did not run is of the wall clock alone.
+    assert!(lasts_at(failing, of(day + 9, 10)));
     assert!(!lasts(state(&[Some(5), None]), 100 * day));
 }
 
@@ -501,6 +526,43 @@ fn the_state_of_each_destination_is_told() {
         of(member(noe()), DestinationState::Working, false),
     ];
     assert_eq!(told, expected);
+}
+
+/// Story 11.9: which of several moments came first or last is said by the uptime, since the wall clock may have been put
+/// back between them.
+#[test]
+fn moments_are_ordered_by_the_uptime() {
+    let of = |wall, uptime| Moment {
+        wall: minute(wall),
+        uptime,
+    };
+    let (ahead, put_back) = (of(100, 1), of(0, 2));
+    let failing = [ahead, put_back].map(|since| PushDestinationRow {
+        failing_since: Some(since),
+        ..destination(ADMIN, false)
+    });
+    assert_eq!(
+        DestinationState::of(&failing),
+        DestinationState::Failing { since: put_back }
+    );
+
+    let mut store = for_admin("push-joined");
+    within(&mut store, |tables| {
+        for (number, registered_at) in [(1, ahead), (2, put_back)] {
+            tables.insert_passkey(&PasskeyRow {
+                credential_id: vec![number],
+                registered_at,
+                ..passkey(ella())
+            })?;
+        }
+        Ok(())
+    });
+    let mut is_too_long = |now| {
+        let told = within(&mut store, |tables| reached(tables, minute(now)));
+        told[1].is_too_long
+    };
+    assert!(!is_too_long(24 * 60 + 99));
+    assert!(is_too_long(24 * 60 + 100));
 }
 
 /// AC1: a public topic that can be guessed is refused, and so is what is no name, topic or token.
@@ -746,6 +808,62 @@ fn the_instance_admin_is_no_adult() {
     });
 }
 
+/// Story 9.10: a suspended member is told on, and counts for nothing else. While no other adult is left, the instance admin
+/// is told beside them, and has in their list what is raised then.
+#[test]
+fn a_suspended_adult_is_told_and_counts_for_nothing_else() {
+    let mut store = for_admin("push-suspended");
+    let admin = Id::new_v7(noon(), [9; 10]).expect("an id");
+    within(&mut store, |tables| {
+        let row = vilicus_storage::AdministratorRow::new(admin, noon());
+        assert!(tables.insert_administrator(&row)?);
+        for member in [ella(), noe()] {
+            tables.insert_passkey(&passkey(member))?;
+            tables.insert_member(&vilicus_storage::MemberRow {
+                id: member,
+                name: member.to_string(),
+                language: Language::English,
+                enrolled_at: noon(),
+            })?;
+            tables.set_push_destination(&destination(AlertRecipient::Member(member), false))?;
+        }
+        assert!(tables.suspend_member(ella(), noon())?);
+        assert_eq!(queue::adults(tables)?, [ella(), noe()]);
+        assert_eq!(queue::active_adults(tables)?, [noe()]);
+        Ok(())
+    });
+    let to = |store: &mut CoreStore, at| {
+        let pushes = due(store, at).pushes;
+        for push in &pushes {
+            ended(store, push, &[Sent::Taken], at);
+        }
+        let recipients = pushes.iter().map(|push| push.recipient);
+        recipients.collect::<Vec<_>>()
+    };
+    let members = [ella(), noe()].map(AlertRecipient::Member);
+    raise(&mut store, security(1), noon());
+    let told = to(&mut store, noon());
+    assert!(told.len() == 2 && members.iter().all(|one| told.contains(one)));
+    let reached = within(&mut store, |tables| reached(tables, minute(1)));
+    let counted: Vec<_> = reached.iter().map(|one| one.recipient).collect();
+    assert_eq!(counted, [ADMIN, members[1]]);
+
+    within(&mut store, |tables| {
+        assert!(tables.suspend_member(noe(), minute(2))?);
+        assert_eq!(queue::active_adults(tables)?, []);
+        Ok(())
+    });
+    raise(&mut store, security(2), minute(100));
+    let told = to(&mut store, minute(100));
+    let expected = [members[0], members[1], ADMIN];
+    assert!(
+        told.len() == 3 && expected.iter().all(|one| told.contains(one)),
+        "{told:?}"
+    );
+    let listed = within(&mut store, |tables| queue::of_account(tables, admin));
+    assert!(listed.iter().any(|one| one.queued.alert == security(2)));
+}
+
 /// D189: while there is no adult, what is for the adults is told to the instance admin, whose account has it in its list.
 /// The first adults have what is open then, and alone what is raised from then on.
 #[test]
@@ -757,8 +875,8 @@ fn the_instance_admin_stands_in_for_the_first_adults() {
         tables.insert_administrator(&admin).map(drop)
     });
     let listed = |store: &mut CoreStore, account| {
-        let list = within(store, |tables| queue::list(tables, account));
-        let alerts = list.alerts.into_iter().map(|one| one.alert);
+        let list = within(store, |tables| queue::of_account(tables, account));
+        let alerts = list.into_iter().map(|one| one.queued.alert);
         alerts.collect::<Vec<Alert>>()
     };
     let over: Alert = AdultsAlert::CertificateExpiring { not_after: noon() }.into();
@@ -796,8 +914,7 @@ fn what_is_named_is_let_through() {
     let core = Core::start(&files(&[]), &servers);
     let named = private_destination("push.home.arpa");
     let core_db = core.core_db.get().expect("open");
-    let store =
-        core_db.private_destinations(move |tables, _| tables.set_private_destination(&named));
+    let store = core_db.transaction(move |tables, _| tables.set_private_destination(&named));
     core.runtime.block_on(store).expect("stored");
     until(|| servers.state().named == ["push.home.arpa"]);
 }
@@ -960,7 +1077,7 @@ fn a_destination_is_kept_once_its_test_was_seen() {
     core.raise(OF_SECURITY);
     let new = destination(ADMIN, false);
     let was_failing = PushDestinationRow {
-        failing_since: Some(noon()),
+        failing_since: Some(at_once(noon())),
         ..new.clone()
     };
     let test = |of: &PushDestinationRow| core.runtime.block_on(core.stage.test(of.clone()));
@@ -1007,6 +1124,102 @@ fn a_destination_is_kept_once_its_test_was_seen() {
     assert_eq!(confirm(reference), Err(NotConfirmed::NoTest));
 }
 
+fn topics(store: &mut CoreStore) -> Vec<String> {
+    let rows = within(store, |tables| former::still_told(tables, noon()));
+    rows.into_iter().map(|row| row.topic).collect()
+}
+
+/// D207: the places that were replaced wait to be told, as many as there is room for, the earliest first: whoever changes it
+/// again and again does not keep the place of its owner from hearing of it.
+#[test]
+fn a_place_that_was_replaced_is_told_of_it() {
+    let mut store = store("push-former");
+    let of = |topic: &str| PushDestinationRow {
+        topic: topic.to_owned(),
+        ..destination(ADMIN, false)
+    };
+    let change = |store: &mut CoreStore, new: PushDestinationRow| {
+        within(store, |tables| {
+            former::replaced(tables, &new, noon())?;
+            tables.set_push_destination(&new)
+        });
+    };
+    change(&mut store, of("own"));
+    assert!(topics(&mut store).is_empty(), "it replaces nothing");
+    let other_token = PushDestinationRow {
+        token: Some(WipedText::new("b-token".to_owned())),
+        ..of("own")
+    };
+    change(&mut store, other_token);
+    assert!(topics(&mut store).is_empty(), "it is the same place");
+    for number in 0..former::OF_ONE_RECIPIENT + 3 {
+        change(&mut store, of(&format!("other-{number}")));
+    }
+    let waiting = topics(&mut store);
+    assert_eq!(waiting.len(), former::OF_ONE_RECIPIENT);
+    assert_eq!(waiting[0], "own");
+
+    // Nobody waits longer than for a day, and somebody else has places of their own.
+    let member = destination(AlertRecipient::Member(ella()), false);
+    let next = PushDestinationRow {
+        topic: "of-ella".to_owned(),
+        ..member.clone()
+    };
+    change(&mut store, member);
+    change(&mut store, next);
+    assert_eq!(topics(&mut store).len(), waiting.len() + 1);
+    let day = i64::try_from(former::TOLD_WITHIN.as_millis()).expect("short");
+    let after = UtcMillis::from_millis(noon().as_millis() + day).expect("a time");
+    let left = within(&mut store, |tables| former::still_told(tables, after));
+    assert!(left.is_empty());
+}
+
+/// AC5: the place before gets the text of any alert about security, until its server takes it, and once. What is pushed to
+/// the next one waits for nothing.
+#[test]
+fn the_place_before_is_told_until_its_server_takes_it() {
+    let servers = Servers::default();
+    let old = destination(ADMIN, false);
+    let new = PushDestinationRow {
+        host: "three.example.org".to_owned(),
+        ..old.clone()
+    };
+    let core = Core::start(&files(std::slice::from_ref(&old)), &servers);
+    servers.set("one.example.org", Sent::Refused);
+    assert_eq!(core.runtime.block_on(core.stage.test(new)), Ok(()));
+    let asked = servers.asked("three.example.org");
+    let (_, rest) = asked[0].split_once('(').expect("a reference");
+    let typed = rest.trim_end_matches(')').to_owned();
+    assert!(servers.asked("one.example.org").is_empty());
+    let confirmed = core.stage.confirm(ADMIN, false, &typed);
+    assert_eq!(core.runtime.block_on(confirmed), Ok(()));
+
+    until(|| servers.asked("one.example.org").len() > 2);
+    for body in servers.asked("one.example.org") {
+        let (text, _) = body.split_once(" (").expect("a reference");
+        let expected = text::body(
+            Severity::Security,
+            Language::English,
+            reference().expect("one"),
+        );
+        assert_eq!(Some(text), expected.split_once(" (").map(|(text, _)| text));
+    }
+    servers.state().ill.clear();
+    let waiting = || {
+        let former = core.core_db.get().expect("open").former_destinations();
+        core.runtime.block_on(former).expect("read").len()
+    };
+    until(|| waiting() == 0);
+    servers.wait_looks();
+    let told = servers.asked("one.example.org").len();
+    servers.wait_looks();
+    assert_eq!(
+        servers.asked("one.example.org").len(),
+        told,
+        "once it was taken"
+    );
+}
+
 /// While a push is on its way, nothing else goes to its recipient: the next one tells of what came meanwhile.
 #[test]
 fn one_push_at_a_time_goes_to_a_recipient() {
@@ -1016,7 +1229,8 @@ fn one_push_at_a_time_goes_to_a_recipient() {
     core.raise(ORDINARY);
     until(|| servers.asked("one.example.org").len() == 1);
     core.raise(OF_SECURITY);
-    until(|| core.states().len() == 1);
+    // Both alerts are addressed, and the second one could go.
+    until(|| core.states().len() == 2);
     servers.wait_looks();
     assert_eq!(servers.asked("one.example.org").len(), 1);
     servers.state().stuck.clear();

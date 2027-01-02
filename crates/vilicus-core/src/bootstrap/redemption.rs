@@ -6,6 +6,9 @@
 //! There is a household now, so the browser that brings it has nothing of the instance and may do one thing: make the
 //! administrator another passkey, within [`SESSION_IDLE`].
 //!
+//! The token of a member who is enrolled from the host, and that of one who comes back with their passphrase, are each
+//! such a one too, in a place of their own.
+//!
 //! Whoever is on the network can bring anything here at any time. A token that is not the right one is refused in the
 //! same words, with the same entry and after the same work whether one waits or not, so nobody learns that a recovery is
 //! under way. Whoever has a token that was good is told what became of it.
@@ -16,7 +19,7 @@ use vilicus_proto::admin::{AdminTokenState, AdminTokenStatus};
 use vilicus_proto::client::ApiError;
 use vilicus_proto::one_time_token::OneTimeToken;
 use vilicus_proto::session::SessionSecret;
-use vilicus_types::UtcMillis;
+use vilicus_types::{SESSION_IDLE, UtcMillis};
 
 use crate::passkeys::access::RegistrationId;
 
@@ -82,6 +85,16 @@ impl Redemption {
     /// Whether the browser of `session` may still do it.
     pub(crate) fn is_held_by(&mut self, session: SetupSession, now: Duration) -> bool {
         matches!(self.pending.holder(now), Holder::Browser(held) if held.secret == session.0)
+    }
+
+    /// How much time is left to the browser of `session`.
+    pub(crate) fn left(&mut self, session: SetupSession, now: Duration) -> Option<Duration> {
+        match self.pending.holder(now) {
+            Holder::Browser(held) if held.secret == session.0 => {
+                Some(SESSION_IDLE.saturating_sub(now.saturating_sub(held.used)))
+            }
+            _ => None,
+        }
     }
 
     /// The passkey that the browser of `session` made for `registration` is stored.

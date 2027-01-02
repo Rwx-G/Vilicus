@@ -8,11 +8,12 @@ use vilicus_proto::changes::{HeldStream, MAX_CHANGED_RECORDS, MAX_STREAMS, Strea
 use vilicus_proto::client::{BY_ITSELF, Changed, ChangedRecord};
 use vilicus_types::{SESSION_LIFETIME, SESSION_PROOF};
 
-use super::requests::{Page, RECORD, STATE, signed_in};
+use super::requests::{CLOCK, Page, RECORD, STATE, signed_in};
 use super::*;
 use crate::passkeys::changes::{Readers, STREAMS_OF_ONE_MEMBER, UNASKED};
 
 const CHANGES: &str = "/api/v1/changes";
+const ALERTS: &str = "/api/v1/alerts";
 
 /// Whether whoever waits was woken.
 #[derive(Default)]
@@ -25,7 +26,7 @@ impl Wake for Woken {
 }
 
 /// A question of the Gateway that waits.
-struct Question<'a> {
+pub(super) struct Question<'a> {
     core: &'a Core,
     answer: Pin<Box<dyn Future<Output = Vec<StreamNews>> + 'a>>,
     woken: Arc<Woken>,
@@ -33,7 +34,7 @@ struct Question<'a> {
 
 impl Question<'_> {
     /// What it is answered now, if it is. It does not wait.
-    fn answer(&mut self) -> Option<Vec<StreamNews>> {
+    pub(super) fn answer(&mut self) -> Option<Vec<StreamNews>> {
         let _runtime = self.core.runtime.enter();
         let waker = Waker::from(Arc::clone(&self.woken));
         match self.answer.as_mut().poll(&mut Context::from_waker(&waker)) {
@@ -42,13 +43,13 @@ impl Question<'_> {
         }
     }
 
-    fn is_woken(&self) -> bool {
+    pub(super) fn is_woken(&self) -> bool {
         self.woken.0.load(Ordering::SeqCst)
     }
 }
 
 impl Core {
-    fn stream(&self, page: &mut Page) -> Result<StreamId, ApiError> {
+    pub(super) fn stream(&self, page: &mut Page) -> Result<StreamId, ApiError> {
         let by = self.admit(&page.get(CHANGES))?;
         let opened = self.access.open_stream(&by)?;
         assert!(opened.first.everything && opened.first.records.is_empty());
@@ -65,7 +66,7 @@ impl Core {
     }
 
     /// The question about `held`, which has nothing to tell yet.
-    fn wait_for_news<'a>(&'a self, held: &'a [HeldStream]) -> Question<'a> {
+    pub(super) fn wait_for_news<'a>(&'a self, held: &'a [HeldStream]) -> Question<'a> {
         let mut question = self.ask(held);
         assert_eq!(question.answer(), None);
         assert!(!question.is_woken());
@@ -110,7 +111,7 @@ fn news(stream: StreamId, number: u64, records: &[(Id, u64)]) -> StreamNews {
     }
 }
 
-fn everything(stream: StreamId, number: u64) -> StreamNews {
+pub(super) fn everything(stream: StreamId, number: u64) -> StreamNews {
     StreamNews {
         stream,
         number,
@@ -258,7 +259,7 @@ fn a_stream_ends_with_its_session() {
             core.access.end_sessions_of(ella());
         }),
         ("the device", |core, _, page| {
-            let removed = core.wait(core.access.remove_device(page.device.id));
+            let removed = core.wait(core.access.remove_device(ella(), page.device.id));
             assert_eq!(removed, Ok(true));
         }),
         ("another login on the device", |core, soft, page| {
@@ -366,6 +367,11 @@ fn what_a_page_asks_by_itself_is_no_use_of_the_session() {
         (CHANGES.to_owned(), false),
         (by_itself(CHANGES), false),
         (by_itself(STATE), false),
+        (CLOCK.to_owned(), false),
+        (by_itself(CLOCK), false),
+        (ALERTS.to_owned(), true),
+        (by_itself(ALERTS), false),
+        (format!("{ALERTS}/unseen"), false),
         (by_itself(RECORD), false),
         (RECORD.to_owned(), true),
     ] {
@@ -475,4 +481,50 @@ fn a_question_holds_nobody_up() {
     let asked = [held(core.stream(&mut page).expect("opened"), 0)];
     let _question = core.wait_for_news(&asked);
     assert_eq!(core.trail.actions().count(), 0);
+}
+
+/// Story 11.9: every page reads again once a suspension of the security delays began, changed or ended, and not for a
+/// jump that changed nothing twice.
+#[test]
+fn every_page_is_told_of_a_clock_jump() {
+    let core = Core::new("stream-clock");
+    let (of_ella, of_noe) = (core.register(ella(), 1), core.register(noe(), 2));
+    let mut pages = [&of_ella, &of_noe].map(|soft| core.page(soft));
+    let streams = pages
+        .each_mut()
+        .map(|page| core.stream(page).expect("opened"));
+    let db = core.core_db.get().expect("open");
+    let by = noe();
+    let veto = crate::deadlines::StartDeadline::AdultVeto { change: by, by };
+    core.wait(db.start_deadline(veto)).expect("started");
+    let holding = |told| streams.map(|stream| held(stream, told));
+    // The jump and its alert may be told together or one after the other.
+    let told_since = |before: u64| {
+        let number = core.told(&holding(before))[0].number;
+        let news = streams.map(|stream| everything(stream, number));
+        assert!(number > before);
+        assert_eq!(core.told(&holding(before)), news);
+        drop(core.wait_for_news(&holding(number)));
+        number
+    };
+    drop(core.wait_for_news(&holding(0)));
+    let mut told = 0;
+    for _ in 1..=2 {
+        core.clocks.move_wall(60 * 60 * 1000);
+        core.wait(db.clock_state()).expect("read");
+        told = told_since(told);
+    }
+    let shown = core.wait(db.clock_state()).expect("read");
+    let id = shown.suspension.expect("it lasts").id;
+    let done = core.wait(db.acknowledge_as_adult(id, shown.last_doubt, ella(), false));
+    done.expect("acknowledged");
+    // Who acknowledged it is an alert, which is stored at the next look.
+    core.wait(db.clock_state()).expect("read");
+    told_since(told);
+
+    // A stream that is opened after a jump begins with everything, and hears nothing of it again.
+    core.clocks.move_wall(60 * 60 * 1000);
+    core.wait(db.clock_state()).expect("read");
+    let late = core.stream(&mut core.page(&of_ella)).expect("opened");
+    drop(core.wait_for_news(&[held(late, 0)]));
 }

@@ -79,6 +79,10 @@ pub enum StepUp {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proving {}
 
+/// Of a challenge: whoever is at the host has the passkey of the administrator checked, and nobody signs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checking {}
+
 /// What an authenticator is to sign once, for the purpose `P`.
 ///
 /// One that is for another purpose does not compile:
@@ -87,6 +91,14 @@ pub enum Proving {}
 /// use vilicus_core::passkeys::ceremony::{Assertion, Challenge, RelyingParty, StepUp};
 ///
 /// fn sign_in(party: &RelyingParty, challenge: &Challenge<StepUp>, assertion: Assertion<'_>) {
+///     let _ = party.verify_sign_in(challenge, &[], assertion);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use vilicus_core::passkeys::ceremony::{Assertion, Challenge, Checking, RelyingParty};
+///
+/// fn sign_in(party: &RelyingParty, challenge: &Challenge<Checking>, assertion: Assertion<'_>) {
 ///     let _ = party.verify_sign_in(challenge, &[], assertion);
 /// }
 /// ```
@@ -148,6 +160,17 @@ impl Challenge<Proving> {
     }
 }
 
+impl Challenge<Checking> {
+    /// That of the check `nonce`, given at `at`.
+    pub fn of(
+        key: &LoginChallengeKey,
+        nonce: &[u8; LOGIN_NONCE_LEN],
+        at: u64,
+    ) -> Result<Self, CryptoError> {
+        key.passkey_check(nonce, at).map(Self::new)
+    }
+}
+
 impl Challenge<StepUp> {
     /// That of `request`, the canonical bytes of what is confirmed, in the session of the handle `session` (D124).
     pub fn of(session: &[u8; SHA256_LEN], request: &[u8]) -> Self {
@@ -202,7 +225,13 @@ pub enum Refusal {
     KnownCredential,
     /// The signature counter did not go up: a copy of the passkey may have been used.
     Counter,
+    /// The passkey signed, and its member is suspended (D208). Whoever verifies an assertion finds this, in the
+    /// transaction that would store its use.
+    Suspended,
 }
+
+/// What the audit log says of whatever was refused because its member is suspended (D208).
+pub(crate) const SUSPENDED: &str = "member.suspended";
 
 impl Refusal {
     /// The name of the refusal, for the audit log.
@@ -227,6 +256,7 @@ impl Refusal {
             Self::Signature => "passkey.signature",
             Self::KnownCredential => "passkey.known_credential",
             Self::Counter => "passkey.counter",
+            Self::Suspended => SUSPENDED,
         }
     }
 
@@ -443,6 +473,16 @@ impl RelyingParty {
         assertion: Assertion<'_>,
     ) -> Result<Accepted<Proving>, Refusal> {
         self.verify_assertion(challenge, Some(member), passkeys, assertion)
+    }
+
+    /// The same for a check, made with any of `passkeys`: the caller looks whose it is.
+    pub fn verify_check(
+        &self,
+        challenge: &Challenge<Checking>,
+        passkeys: &[Passkey],
+        assertion: Assertion<'_>,
+    ) -> Result<Accepted<Checking>, Refusal> {
+        self.verify_assertion(challenge, None, passkeys, assertion)
     }
 
     fn verify_assertion<P>(

@@ -214,6 +214,8 @@ pub enum OutboxRow {
 /// Where the delivery of one event to one consumer stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeliveryState {
+    /// An attempt began and nothing says how it ended: it runs, or the process ended in it. It counts.
+    Started,
     /// At least one attempt failed, and attempts are left.
     Failing,
     /// The consumer recorded the event.
@@ -224,14 +226,29 @@ pub enum DeliveryState {
 
 impl DeliveryState {
     /// Every state, in declaration order.
-    pub const ALL: [Self; 3] = [Self::Failing, Self::Delivered, Self::DeadLetter];
+    pub const ALL: [Self; 4] = [
+        Self::Started,
+        Self::Failing,
+        Self::Delivered,
+        Self::DeadLetter,
+    ];
 
     /// The stored form.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Started => "started",
             Self::Failing => "failing",
             Self::Delivered => "delivered",
             Self::DeadLetter => "dead_letter",
+        }
+    }
+
+    /// Whether the event is still to be delivered in its turn. One that is not is delivered, or is a dead letter,
+    /// which only its replay delivers: this alone tells the two apart, so no event is of both.
+    pub const fn is_due(self) -> bool {
+        match self {
+            Self::Started | Self::Failing => true,
+            Self::Delivered | Self::DeadLetter => false,
         }
     }
 
@@ -247,7 +264,7 @@ pub struct DeliveryRow {
     pub event: Id,
     /// The consumer, as the Core names it.
     pub consumer: String,
-    /// The failed attempts.
+    /// The attempts that failed, and the one that began last if it did not end.
     pub attempts: u32,
     /// Where it stands.
     pub state: DeliveryState,
@@ -268,10 +285,12 @@ pub struct DeadLetter {
     pub attempts: u32,
     /// When the last attempt failed.
     pub failed_at: UtcMillis,
+    /// When it was replayed; `None` while it waits for that.
+    pub replayed_at: Option<UtcMillis>,
 }
 
-/// What an outbox retention purge did: the rows it deleted from `_outbox` and `_deliveries`,
-/// and the TRUNCATE checkpoint attempts it took until the WAL was empty.
+/// What an outbox retention purge did: the rows it deleted from `_outbox`, `_deliveries` and
+/// `_dead_letter`, and the TRUNCATE checkpoint attempts it took until the WAL was empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxPurge {
     /// The rows deleted.
@@ -427,6 +446,17 @@ fn delivery_of(connection: &Connection, event: Id, consumer: &str) -> Result<Opt
     .next())
 }
 
+/// The delivery of `event` to `consumer`, if any attempt was recorded, held to one that is
+/// [due](DeliveryState::is_due), of an event the file has.
+fn due_delivery(connection: &Connection, event: Id, consumer: &str) -> Result<Option<DeliveryRow>> {
+    outbox_state(connection, event, EVENT_KIND)?.ok_or(Error::OutboxRowNotFound)?;
+    let delivery = delivery_of(connection, event, consumer)?;
+    match delivery {
+        Some(delivery) if !delivery.state.is_due() => Err(Error::OutboxRowNotPending),
+        delivery => Ok(delivery),
+    }
+}
+
 fn write_delivery(connection: &Connection, delivery: &DeliveryRow) -> Result<()> {
     connection.execute(
         "INSERT INTO _deliveries (event_id, consumer, attempts, state, updated_at) \
@@ -445,13 +475,30 @@ fn write_delivery(connection: &Connection, delivery: &DeliveryRow) -> Result<()>
 }
 
 /// The rows the retention purge deletes, older than `?1`: closed events and link requests, and
-/// `done` effect intents, except an event that still has a dead letter, whose payload a replay
-/// needs. A `pending`, `failed` or `unknown` effect intent is kept: the Core still performs,
+/// `done` effect intents, except an event that has a dead letter nobody replayed, whose payload the
+/// replay needs. A `pending`, `failed` or `unknown` effect intent is kept: the Core still performs,
 /// retries or reports it.
 const EXPIRED_OUTBOX_ROWS: &str = "created_at < ?1 \
      AND ((kind IN ('event', 'link') AND state IN ('delivered', 'refused')) \
           OR (kind = 'effect' AND state = 'done')) \
-     AND id NOT IN (SELECT event_id FROM _dead_letter)";
+     AND id NOT IN (SELECT event_id FROM _dead_letter WHERE replayed_at IS NULL)";
+
+const DEAD_LETTER_COLUMNS: &str = "id, event_id, consumer, attempts, failed_at, replayed_at";
+
+fn dead_letter_row(row: &Row<'_>) -> Result<DeadLetter> {
+    let is_replayed = row.get::<_, Option<i64>>(5)?.is_some();
+    Ok(DeadLetter {
+        id: read_id(row, 0, "_dead_letter", "id")?,
+        event: read_id(row, 1, "_dead_letter", "event_id")?,
+        consumer: row.get(2)?,
+        attempts: u32::try_from(row.get::<_, i64>(3)?)
+            .map_err(|_| malformed("_dead_letter", "attempts"))?,
+        failed_at: read_time(row, 4, "_dead_letter", "failed_at")?,
+        replayed_at: is_replayed
+            .then(|| read_time(row, 5, "_dead_letter", "replayed_at"))
+            .transpose()?,
+    })
+}
 
 impl Handle<Write> {
     /// Writes `event` to `_outbox` as `pending`, inside the write transaction the caller holds,
@@ -656,10 +703,77 @@ impl Handle<Write> {
         })
     }
 
+    /// Records, at `at` and in a transaction of its own, that an attempt to deliver `event` to `consumer` begins, before
+    /// anything of the consumer runs: so an attempt that ends the process counts. One that a process ended in
+    /// counted already, and this is the next one. With `max_attempts` counted there is none left: nothing changes, and
+    /// `false` is returned with the delivery. One that is not [due](DeliveryState::is_due) is refused with
+    /// [`Error::OutboxRowNotPending`], and an event the file does not hold with [`Error::OutboxRowNotFound`].
+    pub fn start_delivery(
+        &self,
+        event: Id,
+        consumer: &str,
+        at: UtcMillis,
+        max_attempts: u32,
+    ) -> Result<(DeliveryRow, bool)> {
+        self.under_core_policy(|connection| {
+            let mut recorded = None;
+            handle::in_transaction(connection, || {
+                let earlier = due_delivery(connection, event, consumer)?;
+                recorded = Some(match earlier {
+                    Some(spent) if spent.attempts >= max_attempts => (spent, false),
+                    earlier => {
+                        let delivery = DeliveryRow {
+                            event,
+                            consumer: consumer.to_owned(),
+                            attempts: earlier.map_or(0, |delivery| delivery.attempts) + 1,
+                            state: DeliveryState::Started,
+                            updated_at: at,
+                        };
+                        write_delivery(connection, &delivery)?;
+                        (delivery, true)
+                    }
+                });
+                Ok(())
+            })?;
+            recorded.ok_or(Error::OutboxRowNotFound)
+        })
+    }
+
+    /// Takes back, at `at` and in a transaction of its own, the attempt to deliver `event` to `consumer` that
+    /// [`start_delivery`](Self::start_delivery) began: the consumer did not run to an end of its own, for a reason that is
+    /// not its. A delivery with no attempt left to it has no row any more. One that did not begin is refused with
+    /// [`Error::OutboxRowNotPending`].
+    pub fn give_delivery_back(&self, event: Id, consumer: &str, at: UtcMillis) -> Result<()> {
+        self.under_core_policy(|connection| {
+            handle::in_transaction(connection, || {
+                let delivery = due_delivery(connection, event, consumer)?
+                    .filter(|delivery| delivery.state == DeliveryState::Started)
+                    .ok_or(Error::OutboxRowNotPending)?;
+                let attempts = delivery.attempts.saturating_sub(1);
+                if attempts > 0 {
+                    return write_delivery(
+                        connection,
+                        &DeliveryRow {
+                            attempts,
+                            state: DeliveryState::Failing,
+                            updated_at: at,
+                            ..delivery
+                        },
+                    );
+                }
+                connection.execute(
+                    "DELETE FROM _deliveries WHERE event_id = ?1 AND consumer = ?2",
+                    rusqlite::params![event.to_bytes(), consumer],
+                )?;
+                Ok(())
+            })
+        })
+    }
+
     /// Records, at `at` and in a transaction of its own, one failed attempt to deliver `event`
-    /// to `consumer`. The attempt that reaches `max_attempts` moves the event to the dead letters
+    /// to `consumer`: the one that began, or else one more. The attempt that reaches `max_attempts` moves the event to the dead letters
     /// in the same transaction, as `_dead_letter` row `dead_letter` (AD-29), and the delivery is
-    /// then [`DeliveryState::DeadLetter`]. A delivery that is no longer failing is refused with
+    /// then [`DeliveryState::DeadLetter`]. A delivery that is not [due](DeliveryState::is_due) is refused with
     /// [`Error::OutboxRowNotPending`], and an event the file does not hold with
     /// [`Error::OutboxRowNotFound`].
     pub fn record_failed_delivery(
@@ -673,15 +787,11 @@ impl Handle<Write> {
         self.under_core_policy(|connection| {
             let mut recorded = None;
             handle::in_transaction(connection, || {
-                outbox_state(connection, event, EVENT_KIND)?.ok_or(Error::OutboxRowNotFound)?;
-                let earlier = delivery_of(connection, event, consumer)?;
-                if earlier
-                    .as_ref()
-                    .is_some_and(|delivery| delivery.state != DeliveryState::Failing)
-                {
-                    return Err(Error::OutboxRowNotPending);
-                }
-                let attempts = earlier.map_or(0, |delivery| delivery.attempts) + 1;
+                let earlier = due_delivery(connection, event, consumer)?;
+                let attempts = match earlier {
+                    Some(begun) if begun.state == DeliveryState::Started => begun.attempts,
+                    earlier => earlier.map_or(0, |delivery| delivery.attempts) + 1,
+                };
                 let spent = attempts >= max_attempts;
                 let delivery = DeliveryRow {
                     event,
@@ -731,14 +841,7 @@ impl Handle<Write> {
         self.under_core_policy(|connection| {
             let mut recorded = None;
             handle::in_transaction(connection, || {
-                outbox_state(connection, event, EVENT_KIND)?.ok_or(Error::OutboxRowNotFound)?;
-                let earlier = delivery_of(connection, event, consumer)?;
-                if earlier
-                    .as_ref()
-                    .is_some_and(|delivery| delivery.state != DeliveryState::Failing)
-                {
-                    return Err(Error::OutboxRowNotPending);
-                }
+                let earlier = due_delivery(connection, event, consumer)?;
                 let delivery = DeliveryRow {
                     event,
                     consumer: consumer.to_owned(),
@@ -791,23 +894,90 @@ impl Handle<Write> {
         })
     }
 
-    /// Every dead letter of the file, oldest first.
+    /// Every dead letter of the file, replayed or not, oldest first.
     pub fn dead_letters(&self) -> Result<Vec<DeadLetter>> {
         self.under_core_policy(|connection| {
             query(
                 connection,
-                "SELECT id, event_id, consumer, attempts, failed_at FROM _dead_letter \
-                 ORDER BY failed_at, id",
+                &format!("SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter ORDER BY failed_at, id"),
                 &[],
-                |row| {
-                    Ok(DeadLetter {
-                        id: read_id(row, 0, "_dead_letter", "id")?,
-                        event: read_id(row, 1, "_dead_letter", "event_id")?,
-                        consumer: row.get(2)?,
-                        attempts: u32::try_from(row.get::<_, i64>(3)?)
-                            .map_err(|_| malformed("_dead_letter", "attempts"))?,
-                        failed_at: read_time(row, 4, "_dead_letter", "failed_at")?,
-                    })
+                dead_letter_row,
+            )
+        })
+    }
+
+    /// The dead letters of the file that nobody replayed: the oldest, at most `limit` of them, and how many there are.
+    pub fn waiting_dead_letters(&self, limit: u32) -> Result<(Vec<DeadLetter>, u64)> {
+        self.under_core_policy(|connection| {
+            let count: i64 = connection.query_row(
+                "SELECT count(*) FROM _dead_letter WHERE replayed_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            let oldest = query(
+                connection,
+                &format!(
+                    "SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter WHERE replayed_at IS NULL \
+                     ORDER BY failed_at, id LIMIT ?1"
+                ),
+                &[SqlValue::Integer(i64::from(limit))],
+                dead_letter_row,
+            )?;
+            Ok((oldest, u64::try_from(count).unwrap_or(0)))
+        })
+    }
+
+    /// The dead letter `id`, replayed or not, if the file holds it.
+    pub fn dead_letter(&self, id: Id) -> Result<Option<DeadLetter>> {
+        self.under_core_policy(|connection| {
+            let found = query(
+                connection,
+                &format!("SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter WHERE id = ?1"),
+                &[id_value(id)],
+                dead_letter_row,
+            )?;
+            Ok(found.into_iter().next())
+        })
+    }
+
+    /// The event `id`, whatever its state; a column outside its stored form is [`Error::MalformedCoreRow`], and an id
+    /// of no event [`Error::OutboxRowNotFound`].
+    pub fn outbox_event(&self, id: Id) -> Result<EventRow> {
+        self.under_core_policy(|connection| {
+            let found = events_where(connection, "id = ?1", &[id_value(id)])?;
+            found.into_iter().next().ok_or(Error::OutboxRowNotFound)
+        })
+    }
+
+    /// Records at `at` that the dead letter `id` was replayed, and its delivery made, inside the write transaction the
+    /// caller holds, so that the audit entry of the replay commits with it. It is done after the transaction of the
+    /// consumer, which is in another file (AD-10). One that was replayed already is refused with
+    /// [`Error::OutboxRowNotPending`], and one the file does not hold with [`Error::OutboxRowNotFound`].
+    pub fn record_replayed(&self, id: Id, at: UtcMillis) -> Result<()> {
+        self.under_core_policy(|connection| {
+            require_transaction(connection)?;
+            let found = query(
+                connection,
+                &format!("SELECT {DEAD_LETTER_COLUMNS} FROM _dead_letter WHERE id = ?1"),
+                &[id_value(id)],
+                dead_letter_row,
+            )?;
+            let letter = found.into_iter().next().ok_or(Error::OutboxRowNotFound)?;
+            if letter.replayed_at.is_some() {
+                return Err(Error::OutboxRowNotPending);
+            }
+            connection.execute(
+                "UPDATE _dead_letter SET replayed_at = ?2 WHERE id = ?1",
+                rusqlite::params![id.to_bytes(), at.as_millis()],
+            )?;
+            write_delivery(
+                connection,
+                &DeliveryRow {
+                    event: letter.event,
+                    consumer: letter.consumer,
+                    attempts: letter.attempts,
+                    state: DeliveryState::Delivered,
+                    updated_at: at,
                 },
             )
         })
@@ -815,8 +985,8 @@ impl Handle<Write> {
 
     /// The retention purge of the outbox (AD-26): deletes, in a transaction of its own, every
     /// closed event and link request and every `done` effect intent created before `cutoff`,
-    /// with the delivery rows of those events, except an event that still has a dead letter;
-    /// then checkpoints the WAL in TRUNCATE mode until it is empty, as the journal's purge does
+    /// with the delivery rows and the replayed dead letters of those events, except an event that has
+    /// a dead letter nobody replayed; then checkpoints the WAL in TRUNCATE mode until it is empty, as the journal's purge does
     /// ([`purge_journal`](Self::purge_journal)), so payloads leave the file and the WAL (D132).
     /// A `done` intent that is gone no longer blocks a repeat of its key (AD-28). The cutoff is
     /// the Core's, never a module's. Refuses to run inside an open transaction
@@ -835,6 +1005,14 @@ impl Handle<Write> {
                     ),
                     at,
                 )?;
+                deleted += connection.execute(
+                    &format!(
+                        "DELETE FROM _dead_letter WHERE event_id IN \
+                         (SELECT id FROM _outbox WHERE {EXPIRED_OUTBOX_ROWS})"
+                    ),
+                    at,
+                )?;
+                // Last: the two before find their events by it.
                 deleted += connection.execute(
                     &format!("DELETE FROM _outbox WHERE {EXPIRED_OUTBOX_ROWS}"),
                     at,

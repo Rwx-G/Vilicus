@@ -2,7 +2,8 @@
 //! what the frame of external content is asked for with.
 
 use vilicus_proto::client::{
-    Call, Method, ROUTES, RetypedGroups, SessionProof, read_signed, sample, to_json,
+    Call, KillSwitchScope, LockScope, Method, ROUTES, Route, SessionProof, read_signed, sample,
+    to_json,
 };
 use vilicus_proto::gateway::{CONTENT_TICKET_LEN, ContentTicket, SessionRequest};
 use vilicus_proto::signed::{
@@ -36,13 +37,7 @@ impl Core {
     pub(super) fn page_on(&self, device: SoftDevice, soft: &SoftPasskey) -> Page {
         let login = login_for(&self.begin_login(), soft, self.proof_of(&device));
         let opened = self.wait(self.access.login(&login));
-        let NewSession { secret, told } = opened.expect("logged in");
-        Page {
-            device,
-            secret,
-            id: told.session.0.try_into().expect("an id"),
-            counter: 0,
-        }
+        Page::of(device, opened.expect("logged in"))
     }
 
     /// Whether `signed` is let in, as the Gateway reads it.
@@ -109,7 +104,7 @@ impl Core {
     }
 }
 
-fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
+pub(super) fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
     SessionProof {
         token: begun.token.clone(),
         assertion: of(soft.assert(&challenge_in(&begun.challenge))),
@@ -117,11 +112,13 @@ fn proof_for(begun: &LoginChallenge, soft: &SoftPasskey) -> SessionProof {
 }
 
 pub(super) const STATE: &str = "/api/v1/session";
+pub(super) const CLOCK: &str = "/api/v1/clock";
 const ID: &str = "/api/v1/session/id";
 const CHALLENGE: &str = "/api/v1/session/proof/challenge";
 /// This one too.
 const BACKUP_SECRET: &str = "/api/v1/admin/setup/backup-secret";
 const REPLACE_CODE: &str = "/api/v1/admin/recovery-code/replace";
+const TEST_AGAIN: &str = "/api/v1/admin/destination/again";
 pub(super) const RECORD: &str = "/api/v1/external-content/017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
 
 const NO_TICKET: ContentTicket = ContentTicket::from_bytes([0; CONTENT_TICKET_LEN]);
@@ -133,6 +130,80 @@ fn record() -> Id {
 }
 
 impl Page {
+    /// That of the browser of `device`, which was answered `opened`.
+    pub(super) fn of(device: SoftDevice, opened: NewSession) -> Self {
+        let NewSession { secret, told } = opened;
+        Self {
+            device,
+            secret,
+            id: told.session.0.try_into().expect("an id"),
+            counter: 0,
+        }
+    }
+
+    /// Its next request for `route`, whatever a session may ask. A new route panics here until it has one.
+    pub(super) fn asks(
+        &mut self,
+        route: &Route,
+        proof: &SessionProof,
+        step_up: &StepUp,
+    ) -> SignedRequest {
+        let path = route.path;
+        match (route.method, route.name) {
+            (Method::Get, _) if route.takes_id => self.get(&format!("{path}/{}", record())),
+            (Method::Get, _) => self.get(path),
+            (
+                Method::Post,
+                "proofChallenge"
+                | "beginBackupSecret"
+                | "replaceRecoveryCode"
+                | "beginMemberPasskey"
+                | "testDestinationAgain"
+                | "beginPasskey"
+                | "beginRecoverySecret",
+            ) => self.next("POST", path, b""),
+            (Method::Post, "logout") => self.logout(),
+            (Method::Post, "stepUp") => self.post(path, step_up),
+            (Method::Post, "prove") => self.post(path, proof),
+            (Method::Post, "namePrivateDestination") => {
+                self.post(path, &sample::destination_to_name())
+            }
+            (Method::Post, "removePrivateDestination") => {
+                self.post(path, &sample::destination_to_remove())
+            }
+            (Method::Post, "setAuditSink") => self.post(path, &sample::sink_to_set()),
+            (Method::Post, "removeAuditSink") => self.post(path, &sample::sink_to_remove()),
+            (Method::Post, "acknowledgeClock") => self.post(path, &sample::clock_to_acknowledge()),
+            (Method::Post, "markAlertsSeen") => self.post(path, &sample::seen_alerts()),
+            (Method::Post, "testDestination" | "testMemberDestination") => {
+                self.post(path, &sample::push_destination())
+            }
+            (Method::Post, "confirmDestination" | "finishEnrollment") => {
+                self.post(path, &sample::typed_reference())
+            }
+            (
+                Method::Post,
+                "confirmBackupSecret" | "confirmRecoverySecret" | "confirmNewRecoverySecret",
+            ) => self.post(path, &sample::retyped_groups()),
+            (Method::Post, "setLanguage") => self.post(path, &sample::chosen_language()),
+            (Method::Post, "addPasskey") => self.post(path, &sample::passkey_to_add()),
+            (Method::Post, "removePasskey") => self.post(path, &sample::passkey_to_remove()),
+            (Method::Post, "removeDevice") => self.post(path, &sample::device_to_remove()),
+            (Method::Post, "changePassphrase") => self.post(path, &sample::passphrase_change()),
+            (Method::Post, "beginEnrollment") => self.post(path, &sample::new_member()),
+            (Method::Post, "openEnrollment") => self.post(path, &sample::made_passkey()),
+            (Method::Post, "setPassphrase") => self.post(path, &sample::new_passphrase()),
+            (Method::Post, "unlock") => self.post(path, &sample::unlock_request()),
+            (Method::Post, "lock") => self.post(path, &LockScope::OwnData),
+            (Method::Post, "triggerKillSwitch") => self.post(path, &KillSwitchScope::Everything),
+            (Method::Post, "resume") => self.post(path, &sample::kill_switch_to_lift()),
+            (Method::Post, "refuseAddition" | "takeOverAddition") => {
+                self.post(path, &sample::addition_to_settle())
+            }
+            (Method::Post, name) => panic!("a request of this test for {name}"),
+        }
+    }
+
     /// `request` with the signature that goes with what it says.
     fn sign(&self, mut request: SignedRequest) -> SignedRequest {
         let hash = sha256(&request.body);
@@ -157,7 +228,7 @@ impl Page {
 
     /// Its next request for `path`, which has no body.
     pub(crate) fn get(&mut self, path: &str) -> SignedRequest {
-        let method = if [CHALLENGE, BACKUP_SECRET, REPLACE_CODE].contains(&path) {
+        let method = if [CHALLENGE, BACKUP_SECRET, REPLACE_CODE, TEST_AGAIN].contains(&path) {
             "POST"
         } else {
             "GET"
@@ -667,6 +738,27 @@ fn a_member_shows_again_that_it_is_them() {
     assert!(core.admit(&page.logout()).is_ok());
 }
 
+/// Story 9.8: who sits down at a session that waits for a passkey neither reads the list of the devices nor removes one.
+#[test]
+fn a_session_that_waits_for_a_passkey_removes_no_device() {
+    let (core, _, mut page) = signed_in("requests-devices");
+    let asked = sample::device_to_remove();
+    let requests = |page: &mut Page| {
+        [
+            page.get("/api/v1/devices"),
+            page.post("/api/v1/devices/remove", &asked),
+        ]
+    };
+    for request in requests(&mut page) {
+        assert!(core.admit(&request).is_ok());
+    }
+    core.access.end_proofs_for_tests();
+    for request in requests(&mut page) {
+        let answer = core.admit(&request).map(drop);
+        assert_eq!(answer, Err(ApiError::SessionUnproven));
+    }
+}
+
 /// AC6, AC7: a proof is of a passkey of the member, for this session, once and in time.
 #[test]
 fn a_proof_is_of_the_member_for_this_session_and_good_once() {
@@ -851,44 +943,20 @@ fn only_what_brings_or_asks_for_a_passkey_goes_on_unproven() {
     };
     let mut taken = Vec::new();
     for route in ROUTES.iter().filter(|route| route.needs_session) {
-        let request = match route.method {
-            Method::Get => {
-                let path = if route.takes_id { RECORD } else { route.path };
-                Some(page.get(path))
-            }
-            Method::Post if route.path == CHALLENGE => Some(page.get(CHALLENGE)),
-            Method::Post if route.path == BACKUP_SECRET => Some(page.get(BACKUP_SECRET)),
-            Method::Post if route.path == REPLACE_CODE => Some(page.get(REPLACE_CODE)),
-            Method::Post if route.path == "/api/v1/logout" => Some(page.logout()),
-            Method::Post if route.path == "/api/v1/step-up" => {
-                Some(page.post(route.path, &step_up))
-            }
-            Method::Post if route.name == "namePrivateDestination" => {
-                Some(page.post(route.path, &sample::destination_to_name()))
-            }
-            Method::Post if route.name == "removePrivateDestination" => {
-                Some(page.post(route.path, &sample::destination_to_remove()))
-            }
-            Method::Post if route.name == "testDestination" => {
-                Some(page.post(route.path, &sample::push_destination()))
-            }
-            Method::Post if route.name == "confirmDestination" => {
-                Some(page.post(route.path, &sample::typed_reference()))
-            }
-            Method::Post if route.path == "/api/v1/session/proof" => {
-                Some(page.post(route.path, &proof))
-            }
-            Method::Post if route.path == "/api/v1/admin/setup/backup-secret/confirm" => {
-                let groups = RetypedGroups { groups: Vec::new() };
-                Some(page.post(route.path, &groups))
-            }
-            Method::Post => None,
-        };
-        let request = request.expect("a request of this test for each route");
+        let request = page.asks(route, &proof, &step_up);
         if core.admit(&request).is_ok() {
             taken.push(route.name);
         }
     }
-    let free = ["sessionId", "proofChallenge", "prove", "logout", "stepUp"];
+    let free = [
+        "sessionId",
+        "proofChallenge",
+        "prove",
+        "lock",
+        "logout",
+        "stepUp",
+        // Story 10.9: whoever is in a hurry is asked for nothing.
+        "triggerKillSwitch",
+    ];
     assert_eq!(taken, free);
 }

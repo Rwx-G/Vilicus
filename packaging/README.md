@@ -42,10 +42,17 @@ says what to do. One that was interrupted is run again: it ends what the first b
 key and the `wrappers.db` of a household that lost its `core.db`, it makes `core.db` alone, once you confirmed it;
 put a backup of `core.db` back instead if you have one. It makes nothing beside a key that does not open.
 
+**On a host without a TPM, never change `/etc/machine-id` once the instance is made, and keep a copy of two files away
+from the host.** systemd then deletes what opens both keys. Vilicus keeps a second copy on the same disk, and a command brings
+the keys back from it, but a lost disk takes both ("The machine id" below).
+
 There is no repository and no automatic upgrade: `apt install` of a newer file upgrades, and keeps the data, the
 keys and your changes to the settings. Vilicus is stopped meanwhile, so every member unlocks again. As with any
 package of Debian, an upgrade does not start again what you disabled: after `systemctl disable vilicus.target`,
 Vilicus stays stopped until you start it.
+
+On a host without a TPM, the first start of a version that has it makes a second copy of the secret the keys are sealed
+under, and says so in the journal ("The machine id" below). There is nothing to do for it.
 
 ## Setting up a new instance
 
@@ -70,6 +77,8 @@ It shows the addresses of the page, the SHA-256 fingerprint of its temporary cer
    8444 closes.
 6. Make another code with `vilicus bootstrap token`, open `https://<the name>` and type it there.
 
+The code is shown at a terminal alone. Without one, `vilicus bootstrap token` makes a new code and prints it.
+
 Set the instance up soon after you installed it, in one go, and from a device on the host's own network. What the browser
 shows and what you type passes through the Gateway: if that process were taken over while the setup lasts, it could make
 itself the administrator, and comparing the fingerprint would not show it. The command of step 8 finds out most of that, and not all ("The administrator").
@@ -84,29 +93,75 @@ sudo vilicus bootstrap finish
 
 9. Go on in the browser, which says what is next: where Vilicus alerts you ("Alerts" below), and the backup secret, for
    which you need paper again.
+10. Add the first member of the household, yourself most likely, in the same browser. The administrator reaches no data of
+    anybody, so you get a second account, with a passkey of its own. You need a passphrase, a third sheet of paper for the
+    recovery secret, and the phone again. Nothing is stored before the last step: whoever stops there starts again. If the
+    administrator cannot sign in, or the first member has a browser of their own, root can let them in ("The first member from
+    the host" below).
 
 ### The administrator
 
 From the passkey on there is no setup code any more, and nobody can go on with the setup but who signs in with that passkey.
-Nothing replaces the passkey before the admin recovery code exists, so make the code at once. `vilicus bootstrap finish`:
+Nothing replaces the passkey before the admin recovery code exists, so make the code at once. You need two windows for it: first a private one, to show that the passkey is yours, and at the end your own
+browser, the one you made it with, to sign in. `vilicus bootstrap finish`:
 
 - **starts the Gateway again,** so that one that was taken over while the passkey was made is gone;
-- **has you close every tab of Vilicus, open a new one, reload it, sign in, and type the number that it shows.** Each session
-  has another number. A tab from before may be from a Gateway that was taken over, and could show you the number of
-  somebody else, and so could a page that the browser kept, which a reload gets past. Use the button of the browser, with
-  the Shift key held if there is one. Type what you see there, and nothing that a message or a person gave you;
+- **has you show in a private window that the passkey is yours.** Close every private window, open a new one, go to
+  `https://<the name>/check`, use the passkey you made, and type the number that the page shows. A private window has nothing that your
+  browser kept from before the Gateway was started again: a page from then could be false, and show you the number of somebody
+  else. It is no session, and nobody signs in there. Type what you see in that window, and nothing that a message or a person
+  gave you. A guest window does not do: some browsers use no passkey of the device there;
 - **shows the admin recovery code** on the terminal of root and nowhere else: not in the browser, a file, the journal or the
-  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper;
+  output of the command, which may be a pipe. The code counts once you typed parts of it back from the paper. Keep that
+  paper at home, but not beside this host;
+- **has you sign in once with the browser you made the passkey with,** after you closed every tab of Vilicus there, opened a new
+  one and reloaded it with the browser's own button, with the Shift key held if there is one. The Core then says at the
+  terminal whether you did. If you cannot, the browser that is stored beside your passkey may be somebody else's:
+  `sudo vilicus admin recover` with the code you just wrote down ends what is stored;
 - **leaves the code on that terminal.** What it shows stays in the scrollback of the window, over SSH of the one on
   the device you sit at. Clear it and close the window; the command does not do that for you.
 
-What it does not find: a Gateway that was taken over again after its restart, and one that left a page or a service
-worker in your browser before it. The new tab and the reload end some of what can be left there, and not all. Either can
-show you a number that is not yours, and you would approve a passkey of somebody else. The Gateway and your browser also
-see the backup secret as it is shown. That is why the setup is done soon, in one go.
+**If the private window offers no passkey,** press Enter alone. It may be that your passkey is kept by one browser alone. **It is
+also what you see when the Gateway was somebody else's and stored a passkey of theirs:** the one you have is then not for this
+instance, and no window offers it. The command cannot tell which, and first asks you whether the page refused your passkey. If it
+did not, look once more where the passkey should be:
+
+- allow the extension of your password manager in private windows, in the settings of the browser, and open a new one;
+- use any browser that never opened this instance and has the passkey: that of a phone it is synchronised to, or of another
+  computer with the same security key.
+
+If it is offered nowhere, take a security key or the passkey of a phone, which any window can use:
+
+- in the setup, set up a new instance ("A new instance" below). There is no household in it yet, so it costs you minutes;
+- when you replace the code or came back, `sudo vilicus admin recover` with the code you have, which is still good.
+
+Type `stop` to end the command for one of these. The last way is not to check it. The command goes on without once you typed a sentence that says so. It then takes the number of
+the browser you made the passkey with. If the Gateway was somebody else's before, that number may be theirs, and they would be the
+administrator without your seeing it. Every adult is told that it was not checked, and so are you, and `vilicus status` says it
+until you ask for another admin recovery code and finish that one with a private window. **No page of Vilicus ever tells you to
+go on without the check. If one does, it is false: stop there.**
+
+**If the page says that your passkey is not the administrator's,** take it that somebody put theirs in its place. Answer yes when the
+command asks whether the page refused it, whatever its words were. It ends then, makes no code, and says at its next run that this happened. If you only took another passkey by
+mistake, run it again. The command also shows when the page last refused a passkey. That alone closes nothing, since anybody who
+reaches the instance can cause it: it is you who know whether it was yours. Two other answers say something else: that the
+passkey is a member's, which is a mistake if you have one of each and a reason to stop if you have only this one, and that there may
+be a copy of the administrator's.
+
+**If you do not sign in at the end,** the code is good, and nothing else goes on: `vilicus status` says since when it waits. Run the
+command again, which then asks for that sign-in alone. If the page does not know your browser, come back with the code instead. You
+can also go on without the sign-in, by a sentence of its own. Whoever signs in next with that passkey and the browser that is stored
+has the role then, so it is for an operator who knows why they cannot sign in now. `vilicus status` says it until the next code. The
+command does not offer it while somebody is signed in as the administrator: if you say that it is not you, somebody else has that
+session, and only the recovery ends it.
+
+What it does not find: a Gateway that is taken over again after its restart, while the command runs. It can show you a number
+that is not yours. The last sign-in shows less than the private window does: a false page that is left in your own browser can
+pass it on. The Gateway and your browser also see the backup secret as it is shown. That is why the setup is done soon, in one go.
 
 Without a terminal it does nothing, and says so. A second one that runs at the same time is refused. When it is cut short at any
-point, run it again: nothing is stored before its last question, and a code that you wrote down until then is good for nothing.
+point, run it again: nothing is stored before you typed the parts of the code, and one that you wrote down until then is good for
+nothing.
 Its last words say whether the code on your paper is good, opens nothing, or that this is not known and how to find out.
 
 `vilicus status` says at each call, until the setup is finished, that it is not, since when the instance has its administrator, and
@@ -118,8 +173,8 @@ the time of the host. Compare that with what you did.
 | The browser, the device or the network failed before the passkey was stored | No administrator; the setup is open | Another code with `vilicus bootstrap token`, and step 7 again. A passkey that stayed on the device is good for nothing: delete it there |
 | The answer was lost after the passkey was stored | An administrator, you | Sign in with the same browser, and step 8 |
 | The passkey is lost, or the data of the browser is, before the admin recovery code | An instance that nobody can sign in to | A new instance (below) |
-| You cannot sign in although you made a passkey, or `vilicus status` shows a passkey or a sign-in that is not yours | An instance that may be somebody else's | A new instance (below) |
-| `vilicus bootstrap finish` was cut short | No admin recovery code | The same command again |
+| The check page or the login refuses the passkey you made, or `vilicus status` shows a passkey or a sign-in that is not yours | An instance that may be somebody else's | A new instance (below) |
+| `vilicus bootstrap finish` was cut short | No admin recovery code, or a good one and a sign-in that is awaited; `vilicus status` says which | The same command again |
 | The passkey is lost after the admin recovery code | The code on your paper | `sudo vilicus admin recover` ("The passkey of the administrator is lost" below) |
 | The paper with the code is lost, or somebody else read it | A passkey that works | Replace the code ("Another admin recovery code" below) |
 | Both are lost | An instance that runs and that nobody can administer | Nothing brings the administrator back |
@@ -143,9 +198,9 @@ certificate again before they open it ("HTTPS alone" below).
 You need the paper with the admin recovery code, root at a terminal of the host, and a device that can make a passkey.
 
 If you can, take a browser, or a profile of one, that never opened this instance. A Gateway that was taken over once can have left a
-false page in a browser it served, and a new start of the Gateway does not take that away: such a page could take the token, and then
-show you the number of somebody else. If you have a single browser, use it, close every tab of Vilicus first, and reload the page
-once it is open. That ends some of what can be left there, and not all. Take none that a member of the household uses: they
+false page in a browser it served, and a new start of the Gateway does not take that away: such a page could take the token for a
+passkey of somebody else, which shows only at step 3. If you have a single browser, use it, close every tab of Vilicus first, and
+reload the page once it is open. That ends some of what can be left there, and not all. Take none that a member of the household uses: they
 would have to pair it again.
 
 ```
@@ -156,8 +211,8 @@ sudo vilicus admin recover
    instance.
 2. The command starts the Gateway again and shows the address of a page and a token, which works once, for 15 minutes. Type the token
    into that page, and make the passkey.
-3. Run `sudo vilicus bootstrap finish`, sign in, and type the number that your browser shows. Then the next recovery code is on the
-   terminal. Until this is done the administrator can do nothing.
+3. Run `sudo vilicus bootstrap finish`, use the new passkey in a private window, and type the number that it shows there ("The
+   administrator" above). Then the next recovery code is on the terminal. Until this is done the administrator can do nothing.
 
 Once the new passkey is stored, every passkey, device and session the administrator had is over, and every adult of the household is
 told. Nothing of a member or of the household becomes readable. A member who is the administrator too keeps their own account as it is.
@@ -174,8 +229,156 @@ told. Nothing of a member or of the household becomes readable. A member who is 
 The code keeps out who has the page or a copy of `core.db`. It does not keep out root, who can replace what is stored of it.
 `vilicus status` shows a token that waits, and a recovery that is not finished. A token is over as you run `vilicus bootstrap finish`.
 
-**If the phone you lost got your alerts, choose another place for them now.** A recovery does not change it: whoever has that phone sees
-when there is an alert, and you do not. Sign in, and choose "Change where Vilicus alerts you".
+**One step is left in the browser: where you are alerted.** A recovery leaves your alerts where they went, which may be the phone you
+lost: whoever has it sees when there is an alert, and not what about. Send a test there and type what it shows, or choose another
+place, which your new passkey confirms. Nothing else waits for this step, except the first member of a household that has none.
+If the push server is away for days, use the instance meanwhile, or choose a server that answers. The page shows the step first, and
+`vilicus status` says so at each call, until a test arrived. The alert that says that the administrator came back still goes to the place before.
+
+### The first member from the host
+
+The administrator adds the first member in the browser. Take this way instead when they cannot, for example since the setup was
+left at that step and their browser is gone, or when the first member is somebody else, with a device of their own. You need root at a
+terminal of the host, the paper with the admin recovery code, and the person beside you.
+
+```
+sudo vilicus member enroll-first
+```
+
+1. Type the name and the language of the first member, then the code, which the prompt does not show. It is typed there and nowhere
+   else: a page that asks for it is not this instance.
+2. The command starts the Gateway again and shows the address of a page and a token, which works once, for 15 minutes. **The member
+   types the token on their own device** and makes their passkey there. A browser that never opened this instance is best, as above.
+3. The page goes on with the passphrase, the recovery secret and the notifications, which are theirs alone. They need pen and paper,
+   and the phone the notifications go to. Press Enter at the terminal once the page says that they are a member. Before that, Enter
+   says how far the token has come.
+4. The command starts the Gateway once more and signs the member out. **In the same browser they made the passkey with, they close
+   every tab of Vilicus, open the instance in a new one, reload it and sign in with the passkey they just made.** Type yes only when
+   you see on their device that they are signed in, and no if they cannot. **Only what you see there counts.** Somebody whose
+   passkey a false page stored can sign in as well, from anywhere, so that Vilicus knows of a sign-in proves nothing.
+
+It is there while the instance has its administrator, no other step of the setup is open, and nobody is a member: the first member who
+is stored ends it for good, but for the check of step 4. An adult of the household adds the others ("Another adult" below). An enrollment that was begun in a browser ends as the token is made, and leaves nothing.
+
+| What happened | What to do |
+|---|---|
+| The code was wrong | Again, after the time the command names. The tries count together with those of `vilicus admin recover` |
+| The token is over, or another browser brought it | The command again. It takes the token before back, and whatever was begun with it |
+| The page stopped before the last step, or lost its answer | The command again. Nothing was stored. Delete the passkey that begins with "Member" on the device |
+| The command ended before the last step, by itself or since you ended it, and there is a member now | Nobody checked who it is. Run the command again: it asks whether to check, and goes straight to step 4. `vilicus status` says until then that nobody checked. Nobody signs in as that member meanwhile, and the page they were enrolled in is signed out after 15 minutes |
+| They cannot sign in at step 4 with the passkey they made | First make sure that it is the same browser, no private window, and the passkey that begins with "Member" ("Membre" in French). A private window that was closed has lost the key for good, and cannot be told from what follows. If they still cannot, somebody else may be the member: a false page used the token. Trust neither the browser it was typed in nor this Gateway. Stop `vilicus.target`, find out how it came there, and set up a new instance ("A new instance" above). This one has no data yet |
+| An alert says that there is a first member from the host, and you did not run the command | Somebody is root on this host and has your code. Stop `vilicus.target`, find out who, and set up a new instance |
+
+Step 4 does not find a false page that the browser keeps over a reload, which is why a browser that never opened this instance is best.
+
+The administrator is told that the member was enrolled from the host, and so is the member. The token shows nobody anything of the
+household, and neither does the code: they let a person begin, and that person chooses what opens their data.
+
+### Another adult
+
+An adult of the household adds another one, at a terminal of the host. You need root there, an adult who types their own passphrase, and
+the person to add beside you, with their device, pen and paper, a dictionary, and the phone their notifications go to. Neither root
+nor the administrator adds anybody alone.
+
+```
+sudo vilicus member add
+```
+
+1. Type the name and the language of the new adult. With more than one adult, say who adds them. **That adult types their own
+   passphrase, which the prompt does not show, and lets nobody see it.** It is typed there and nowhere else: a page that asks for it
+   is not this instance. It unlocks nothing.
+2. The command starts the Gateway again and shows the address of a page and a token. **The new adult types the token on their own
+   device**, in a browser where nobody signs in to this instance, best one that never opened it.
+3. The page goes on with a passkey, the passphrase, the recovery secret and the notifications, which are theirs alone. It shows how
+   much of the 15 minutes is left, which are for all of it. Press Enter at the terminal once the page says that they are a member.
+4. As for the first member, the command starts the Gateway once more and signs the new member out, and they sign in again in the same
+   browser, with every tab of Vilicus closed before. Type yes only when you see on their device that they are signed in, and no if they
+   cannot. **Only what you see there counts.** Nobody signs in as them before this step.
+
+Every adult gets a notification when somebody was added. It says that there is something, and not what: tell them yourself. Who was
+added, and with whose passphrase, is in the log of the Core, which root reads with `journalctl -u vilicus-core`, by their ids.
+The new member has their own data at once. They get what the household shares once three things are so: step 4 was done, 24 hours passed since they enrolled, and an adult of the household unlocked after
+that. If their own data is unlocked at that moment, they lock it and unlock it again. When the notifications of an adult do not arrive
+as the 24 hours are over, it goes on until they do, for 7 days at most. So it does while an adult is suspended, who cannot refuse
+them: 7 days, unless that suspension ends before.
+
+**Until then any adult can refuse them**, and the one who added them can take it back: on the page "Adults who were added", with a
+passkey, or at a terminal of the host, with their own passphrase:
+
+```
+sudo vilicus member veto
+```
+
+Whoever is refused is signed out at once and cannot sign in any more, and **what they stored since they enrolled is lost for good**.
+They can be added again from the beginning. If the adult who added them is suspended, they wait until another adult takes the addition over on that page, and the 24 hours begin again then.
+`vilicus status` lists who waits, for what, and whose keys are still to be deleted.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment that grows with each wrong one. The host has a delay of its own: wrong ones in a browser do not count here, nor these there. It is in the audit log |
+| The time is over, the adult who adds locked their data or their time to be unlocked ended, or Vilicus stopped meanwhile | The command again. Nothing of the new one is stored, and what they wrote down opens nothing. Every adult gets a notification of this too. Delete the passkey that begins with "Member" on the device |
+| The command says that an adult is being added already | One at a time. Type `end` to end that one, so that its token enrolls nobody |
+| The page says that the token was used, and it was not you | Type `stop` at the terminal, which ends it, and find out who had it before you begin again |
+| The command ended before step 4, and there is a new member | Run it again: it names them, goes straight to that step, and adds nobody else before. Nobody signs in as them meanwhile, and the page they were enrolled in is signed out after 15 minutes |
+| They cannot sign in at step 4 | As for the first member: the same browser, no private window, the right passkey. If they still cannot, somebody else may be the member. Take the host off the network and find out what changed it. That member has none of the data of the household, and gets none. `sudo vilicus member veto` refuses them, and their name is free again. `sudo vilicus member suspend` (below) keeps them out at once and deletes nothing, until you know more |
+| The command says that the new member is suspended | Another adult did it meanwhile. Nobody checks them while they are |
+| A notification comes that nobody can explain, and the log of the Core says that an adult was added whom none of you added | Somebody is root on this host and has the passphrase of the adult it names. Lock, stop `vilicus.target`, and find out who |
+
+### Suspending a member
+
+If the account of a member may be in other hands, or an adult leaves the household, suspend them. It works at once:
+
+```
+sudo vilicus member suspend
+```
+
+1. The command lists the members. Type the number of the one to suspend.
+2. Choose whose passphrase is typed: that of another adult, or that of the member for their own account. They type it themselves,
+   and the prompt does not show it.
+3. Read what it does, and type yes.
+
+The member is signed out of every browser, none of their browsers and devices is paired any more, and their data is locked. They
+cannot sign in, pair or unlock. Every adult is told, the member too. `vilicus status` lists them as suspended.
+
+- **Nothing is deleted.** Their data, passkeys and keys stay. What they saw or copied before stays with them, and their passphrase
+  still opens a copy of the files of this server that they can get at, such as a backup.
+- **Their name stays taken,** so nobody else can be added under it.
+- **The way back takes another adult**, who lifts the suspension in Vilicus with their passkey. It takes effect after a delay in
+  which any adult can object, and the member then pairs their devices again. **This version cannot do that yet:** the member stays
+  suspended until an update brings it.
+- **The last adult can suspend themselves, and then nobody can lift it,** neither the administrator nor root. The command says so
+  before it goes on.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment. Each wrong one makes the next wait longer, up to five minutes |
+| The command says that the Core is busy | Others unlock at this moment. Run the command again |
+| The keys of the member are not what the Core wrote | The passphrase of another adult may do. If somebody has to be kept out now, stop `vilicus.target` |
+| The audit log takes nothing | Nobody is suspended without a record. Bring `vilicus-audit` back first, or stop `vilicus.target` |
+| An alert says that a member was suspended, and none of you did it | Somebody is root on this host and knows the passphrase of an adult; the audit log has which one. Stop `vilicus.target` and find out who |
+
+### Stopping every assistant and plugin
+
+If an assistant or a plugin does what it should not, anybody who is signed in stops all of them on the first page of Vilicus, with
+"Stop all assistants". Where no page is at hand, or the page does not answer, root does the same:
+
+```
+sudo vilicus killswitch
+```
+
+It asks nothing and works at once. No assistant and no plugin may do anything from then on, their processes are stopped, and what
+every member unlocked is locked. Members can sign in, unlock and pair a browser as before. Every adult is told.
+
+- **An adult has them act again**, in Vilicus, with their passkey. Neither root nor the administrator can: whoever stops them by
+  mistake asks an adult. What they were doing is not taken up again.
+- **It holds over a restart**, unless the command says that it could not be stored: then it holds until Vilicus is started again.
+  Settle what keeps the Core from its data directory, a full disk for instance, and run the command once more before any restart.
+- **`sudo vilicus status` says that it holds**, since when, and how it is resumed, and ends with 5 until then. It also says when it is
+  not stored. Who triggered it is in the alert that the adults get.
+- **When no adult can sign in any more**, the assistants stay stopped until one has a passkey again.
+- **What they already sent or changed stays as it is.** A change that was being made at that moment may still be made.
+- When the command gets no answer, run it again, which does no harm. If no answer comes again, stop `vilicus.target`: that stops
+  everything, the members included.
 
 ### Another admin recovery code
 
@@ -207,8 +410,10 @@ devices of the household to this host, and comes from one of three places:
   through the DNS (DNS-01), so no port of the host has to be open to the internet.
 - **A private network** (an overlay such as Tailscale), which gives the host a name and its certificate. Every device of
   the household joins it. Android runs one VPN at a time, so its app and the tunnel of Vilicus exclude each other there.
-  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface; `vilicus
-  instance listen` is to do that in a later version.
+  Most of these networks give addresses in 100.64.0.0/10, which are refused until you name their interface: `sudo vilicus
+  instance listen --private-addresses tailscale0` ("Where Vilicus listens" below). The first steps of the setup are not on
+  that network: if you reach this host through it alone, run `ssh -L 8444:127.0.0.1:8444 <this host>` on your computer and
+  open `https://127.0.0.1:8444` there.
 - **An authority of your own**, which you install on every device of the household, for a name that the DNS at home knows.
 
 ### The check
@@ -260,6 +465,110 @@ The setup page is then at the address again, port 8444, with a new code from `vi
 - **Through a tunnel,** such as `ssh -L`, forward port 8444 to the same port 8444 of your device. From another port the
   page opens, and its check of the name always fails.
 
+## One more browser
+
+A browser that is not paired lets nobody in, not even with their passkey. A member pairs one more with their own passphrase, typed
+at a terminal of the host. You need root there, the member, and the new browser, best with its screen in sight.
+
+Log in as root at the console if you can, or with an account that does nothing else. In a desktop session every program of your account
+can read what is typed after `sudo`, also where it is not shown.
+
+**The passkey first.** A paired browser still asks for a passkey, so the member has to be able to use theirs in it:
+
+| Where the passkey is | What to do |
+|---|---|
+| It follows an account or a password manager | Sign in to that on the new device first. If that is not possible there, use the phone that has the passkey, as below |
+| On a phone, and the new browser is on a computer or on another phone | Have the phone there, with Bluetooth on for both. As the browser asks for the passkey, choose to use another phone and scan the code it shows. If the browser does not offer that, take another browser |
+| On a security key | Have the key there: it is plugged in, or held to a phone |
+| On another computer alone | It cannot be used here. Pair a browser on a device that has the passkey |
+
+```
+sudo vilicus device pair
+```
+
+1. Type the name of the member. It may also stand after the command, as with `vilicus unlock`; the history of the shell keeps it then, and
+   other users of the host can see it while the command runs. The command starts the Gateway again, and whoever uses Vilicus waits a moment. It does so once each time
+   it is run, also when no browser is paired in the end, and once more in step 7.
+2. Open the page it names in the new browser, and reload it. A browser that never opened this instance is best: what a Gateway that was
+   taken over once left in another could show a false page. Take no private window: it forgets its key as it is closed.
+3. The member types their own passphrase at the terminal, which does not show it. That of another adult is refused. **The pairing
+   asks for it there and nowhere else: a page `/pair` that asks for it is not this instance.** It unlocks nothing.
+4. Type the code that is shown into the page, within two minutes. The page then shows a number.
+5. **Read the number from the screen of the new browser** and type it at the terminal. It shows that the key Vilicus was sent is the one
+   of that browser. If it is refused although you typed what the page shows, type `stop` and run the command again: the last four digits
+   of the code may have been mistyped in the browser, which is the only one to know them. If a code that was typed right is refused so,
+   somebody sent another key: do not use that browser.
+6. Wait until the page goes on by itself, then press Enter. Nobody signs in there yet: Vilicus refuses it until step 7.
+7. The command starts the Gateway again. The member closes every tab of Vilicus in the new browser, opens the address in a new one,
+   reloads it and signs in with their passkey. **They type no passphrase into that browser before the command has ended well.** Look at
+   their page, and type `yes` when it says that they are signed in. After two times `no` the command takes the browser away again.
+
+The last step finds a false page that paired another browser and showed the same: Vilicus does not know the one in front of the member
+then. It does not find one that keeps a copy of the key of this browser. Such a copy opens nothing without the passkey. A command that was
+cut off before this step begins there when it is run again. Until then nobody signs in in the new browser, no other one is paired, and
+`vilicus status` says that one waits.
+
+The terminal says how many passkeys and paired devices the member has now, and so does an alert to every adult.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong | Again, after a moment. The wait doubles with each wrong one up to five minutes, and nothing locks for good |
+| The code is refused | It is over after two minutes, after a few wrong ones, and once it was used. Run the command again |
+| The page was closed or loaded again before the number was typed | Type `stop` and run the command again: the key went with the page |
+| The command says that it is not known whether the number had an effect | The page goes on by itself if it did. Run the command again: it begins with the check then |
+| The member cannot sign in at the end | Type `no` twice: the browser is taken away. If the page said that Vilicus does not know this browser, take it that somebody is between it and Vilicus, and do not use it. If the member typed their passphrase into it, they change it |
+| The member has more passkeys or devices than they know of | One is of somebody else, or of a browser that lost its key. The member signs in and opens "Your browsers and devices" from "Your account": it shows when each was paired and last used, and removes any of them. They remove what they do not know. If a passkey is not theirs either, they remove it in "Your account" too: it is good in any browser that is paired with them. `sudo vilicus member suspend` takes all browsers of the member away at once and keeps them out, and no command lifts that yet |
+| The page says that the browser is paired with a member already | Two members who share a computer each take a browser profile of their own |
+| The member has no passkey any more | `sudo vilicus member reenroll`, in the next section |
+| More than one member has the name | The command does not guess, and pairs nothing |
+| The command says that the member is suspended | Nobody pairs a browser with them until another adult lifts that |
+| An alert says that a browser was paired, and it was not you | Somebody knows your passphrase and is root on this host. Stop `vilicus.target` and find out who |
+
+A page that is false from the beginning can show a number that fits. That is why the Gateway is started again before the page is opened
+and once more before the member signs in, and why the sign-in is looked at.
+
+## A member who lost every passkey
+
+This is for a member who can sign in nowhere any more and still knows the passphrase they unlock with: their phone is gone, or their
+passkeys stopped working after the instance was renamed or restored. If one of their passkeys still works, they need a browser and not
+this: `vilicus device pair` above. Without the passphrase only their recovery secret helps. The administrator comes back with
+`sudo vilicus admin recover`.
+
+You need root, the member, the browser they want to use from now on, and the phone that their notifications go to, or another one. As for
+one more browser, log in as root at the console if you can.
+
+```
+sudo vilicus member reenroll
+```
+
+1. Type the name of the member. It may also stand after the command; the history of the shell keeps it then.
+2. The command starts the Gateway again. Then the member types their own passphrase. Yours does not work for somebody else.
+3. The member opens the page that the command names, in the browser they want to use, best in one that never opened this instance, and
+   reloads it. They type the token that the terminal shows. It works once, and for 15 minutes.
+4. **The page asks for the token first and for the passphrase second.** A page that asks for the passphrase first is not this instance.
+   From the token on there are 15 minutes for all the steps.
+5. The member makes a passkey, has a test sent to where they are alerted, and types what it shows. They may choose another place there.
+6. The page shows the passkeys and browsers that the member had. **All of it stops working that they do not tick**, and nothing is ticked
+   beforehand. They are signed out everywhere, and their data is locked. Every adult gets an alert with the numbers.
+7. Once the page says that it is done, press Enter. The rest is as for one more browser: the command starts the Gateway again, the member
+   signs in from a new tab with the new passkey, and types no passphrase before the command has ended well. Type `yes` when you see that
+   they are signed in. After two times `no` the command takes the browser away.
+
+Until step 6 is done nothing of the member changes, and whoever stops before it leaves them as they were. The next run of the command ends the
+one before, for whichever member that was.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong in the page | Again, after a moment. After a few wrong ones the token is over: run the command again |
+| The page was closed or loaded again | It goes on where it was. If it asks for the token, type the same one again. If it has to make the passkey again, delete the one before from the device |
+| No test arrives | Choose another place on that page. Without a place that reaches the member it does not end |
+| The page says that the chosen device has a passkey already | Vilicus still knows one that is on it. If it works, pair a browser instead. If not, make the new one on another device |
+| The page says that another member signs in with this browser | Take another browser, and run the command again |
+| The member cannot sign in at the end | Type `no` twice. The browser is taken away, and the passkey that was made is still one of theirs. Run the command again and keep nothing that is not theirs: that revokes it |
+| The command says that the member is suspended | They come back once another adult lifts that |
+| The command says that a browser still waits for its check | Finish that first: it begins with it |
+| An alert says that somebody came back, and it was not you | Somebody knows your passphrase and is root on this host, or stood beside somebody who is. Have another adult suspend you, and find out who |
+
 ## The two keys
 
 `/etc/credstore.encrypted/vilicus.instance-key` opens `core.db`, and `vilicus.audit-key` beside it the audit log.
@@ -274,11 +583,139 @@ Each is sealed by `systemd-creds`, and systemd gives each to its own unit alone.
   is switched off in the firmware, and to the system that looks as if there were none: switch it on first. No later
   command seals the keys to a TPM.
 
+### The machine id
+
+This is for a host without a TPM. `/var/lib/systemd/credential.secret` belongs to the machine id under which systemd made
+it, that of `/etc/machine-id`. When systemd reads it under another one, it takes it for a file that was left over from
+another machine, and **deletes it**, also when the first machine id is back later. Two things stand against that:
+
+- **No start of Vilicus has it deleted.** `vilicus-host-secret.service` runs before the Core, the audit writer and the
+  Gateway, and compares the file with the machine id without having systemd read it. When they do not fit, none of the three
+  starts, nothing is lost, and `journalctl -u vilicus-host-secret` says why. Whatever else that check finds wrong, a full
+  disk for one, is said there and holds no start back. If the check itself is cut off or cannot run, the three do not start
+  either: `systemctl status vilicus-host-secret` shows it.
+- **There is a second copy**, `/var/lib/vilicus-host/credential.secret`, for root alone. `vilicus instance create` makes it, or
+  the first start of an instance from before, once both keys opened. A secret that does not open them never takes its place.
+  As the check finds a file that does not fit, it keeps that one too, as `credential.secret.before-1` beside the copy.
+
+Neither helps against another service of the host that has a sealed credential: systemd deletes the file as it starts. The copy
+is for that. `sudo vilicus status` says what is wrong, and works without the Core. Then there are two ways:
+
+- **The machine id changed by mistake, or `/etc/machine-id` is empty or gone.** Put the one of before back, and start the host again.
+  If you do not know it any more, the directory of the journal in `/var/log/journal` has it as its name. If Vilicus then
+  says that the secret is gone, go on with the next way.
+- **The host keeps its new machine id, or the secret is gone.** As root, at a terminal:
+
+  ```
+  systemctl stop vilicus.target
+  vilicus host-secret restore
+  systemctl start vilicus.target
+  ```
+
+  It opens each key with whichever secret this host still has for it, the copy or the file of systemd, and seals it again
+  under the secret the host has now. The household and the audit log stay as they are. It can be run again if it was cut off.
+  Before it asks, it says what will not open any more: what other services sealed under a secret that systemd deleted, or
+  deletes now, and the key of a certificate that you sealed yourself (`vilicus.tls-key`), which you seal again.
+
+**The secrets of before are kept**, as `/var/lib/vilicus-host/credential.secret.before-1` and so on, for root alone. None is
+overwritten, and a purge erases them with the copy. With one of them you can still open what another service sealed. Never
+name the file itself to systemd, which would delete it, but a copy with the head of the secret of now, as root:
+
+```
+umask 077
+{ head -c 16 /var/lib/systemd/credential.secret; tail -c +17 /var/lib/vilicus-host/credential.secret.before-1; } >/run/secret-of-before
+chmod 0400 /run/secret-of-before
+SYSTEMD_CREDENTIAL_SECRET=/run/secret-of-before systemd-creds decrypt --name=<name> <sealed file> -
+shred -u /run/secret-of-before
+```
+
+The name is mostly that of the sealed file. It writes the credential in clear to the terminal. If the secret of now is gone,
+`systemd-creds setup` makes one. Delete a secret of before once Vilicus starts, `sudo vilicus status` says nothing of the secret of
+the host, and every other credential you need opens: with it and a copy of the disk of then, the keys open.
+
+**A clone of a virtual machine is a second host with the keys of the household.** With a machine id of its own it does not start
+Vilicus by itself. After `vilicus host-secret restore` it does, and the household runs twice: both send to one push destination
+and to one remote audit sink, and the passkeys work at both. Nothing notices a clone that keeps its machine id.
+
+The copy is on the disk of this host, and is lost with it, or with a new installation that does not bring
+`/var/lib/vilicus-host` back. So as soon as the instance is made, copy these two together to a place away from the host, and
+again after each `vilicus host-secret restore`. Keep them as you would keep the keys, since with a copy of the disk they open them:
+
+```
+/etc/machine-id
+/var/lib/systemd/credential.secret
+```
+
+- **A system that was installed again** has another machine id. Put both files back together with the data and
+  `/etc/credstore.encrypted`, before Vilicus is started for the first time. With `/var/lib/vilicus-host` in place of the two,
+  `vilicus host-secret restore` does it as well.
+- **If both the secret and the copy are gone**, stop Vilicus, put both files back from away, the secret with the owner root and the
+  mode 0400, and start it again. Without them the keys are lost ("When a key does not open" below).
+
+What the file of systemd looks like is no promise of systemd's. All this was tried with systemd 257, the one of Debian 13. On any
+other version a file that does not fit holds no start back, since nobody knows what it means there. It is kept as
+`credential.secret.before-1` first, for `vilicus host-secret restore`. The journal and `vilicus status` name such a version also
+while all is well.
+
 **With a TPM, hold back updates of the lists of Secure Boot** (`db`, the authorities, and `dbx`, the revocations),
 which `fwupd` or a new firmware can bring. PCR 7 measures these lists, so after such an update the keys no longer
 open, and it often cannot be undone: `dbx` is made to grow only. A later version seals the keys again before one.
 Until then, and without a backup, such an update can cost `core.db` for good. `fwupdmgr get-updates` lists what would
 come; update the firmware and these lists by hand, never automatically.
+
+## Swap
+
+Vilicus does not start by itself on a host where its memory can reach swap that is not encrypted: `vilicus-swap.service`
+runs before the Core, and `journalctl -u vilicus-swap` and `vilicus status` say what it found. An installation of Debian
+with a swap partition is such a host, and the installation of Vilicus says so. There are two ways for it, as measured on
+Debian 13:
+
+- **When the host hibernates**, all of its memory is written to the swap, the keys and what the members have open
+  included, and it stays there after the host is back. Nothing that Vilicus does keeps its memory out of that.
+  `nohibernate` among the parameters of the kernel rules it out. A host with swap can hibernate without it, whether it
+  ever does or not, unless the kernel is locked down, as Debian has it with Secure Boot.
+- **While the host runs**, the kernel keeps the memory of the processes of Vilicus out of swap (`MemorySwapMax=0`). A
+  kernel does not if its memory controller is off, by `cgroup_disable=memory` for one, and then what the members have
+  open can be written there at any time. systemd shows the line all the same, so the check asks the kernel.
+
+Where neither is so, Vilicus starts, and `vilicus status` names the swap. One thing is left there: a command of root at
+a terminal is none of these processes, and what it has in memory can be written to the swap, but for the secrets you
+type.
+
+Otherwise you can do one of these:
+
+- **Encrypt the swap.** A swap in an encrypted volume is encrypted. So is one with a new key at each start, by a line in
+  `/etc/crypttab` with `/dev/urandom` and the option `swap`; the host cannot come back from hibernation with that.
+- **Turn it off for good:** `sudo swapoff -a`, and take its line out of `/etc/fstab`. Then `sudo systemctl start
+  vilicus.target`.
+- **Rule out hibernation**, if that is all it says: add `nohibernate` to `GRUB_CMDLINE_LINUX` in `/etc/default/grub`,
+  run `sudo update-grub`, and restart the host.
+- **Take the risk:** `sudo vilicus host acknowledge-swap` shows what it is for this host, asks, starts Vilicus and has
+  it in the audit log, with the number of areas and without their names. It holds for the areas and the risks you were
+  shown, and is asked for again when there is more: another area, or a kernel that can hibernate and could not before.
+  An area is known again by what stays over a restart: the identity of its volume, its disk and partition number, or the
+  path of the file and the disk that is on. Where a disk tells no such name, as that of some virtual machines, the
+  acknowledgement is for every swap device without one, or for that path on any disk; the command and `vilicus status`
+  say so. The setup page says that it was accepted, before the passkey of the administrator is made. `vilicus status`
+  shows it as long as it stands, also when the swap is encrypted later. To take it back: `sudo rm
+  /var/lib/vilicus-host/swap-acknowledged`; the next start is without it.
+
+To encrypt the swap or to turn it off does nothing about what was written there before. Overwrite the old area, or treat
+the disk as one that has the keys.
+
+Each active area counts, a file as well as a partition. It is encrypted if every device it is on is, below a volume, a
+RAID or a loop device too. Compressed memory (zram) is no disk, unless it has a device behind it (`backing_dev`), which
+then counts. What the check cannot make out counts as not encrypted, and it says why. A disk that encrypts by itself
+does not say so, and counts as not encrypted, and so does a volume on encrypted ZFS. What is not noticed: a device
+mapper that encrypts with no key (`cipher_null`), and a volume that is still being encrypted in place. The check looks
+from its sandbox, which cannot enter a directory that is closed to other users, nor `/tmp` and `/var/tmp`: keep a swap
+file elsewhere, such as in `/`. The look is a unit of its own, `vilicus-swap-look.service`. The command and `vilicus
+status` have it run and tell what it saw, and it neither fails nor fills the journal for what it finds. The check runs
+at each start of the Core. **What becomes possible after that is not seen while the Core runs:** swap that you add, or
+hibernation. A service that turns swap on by itself, and not by a swap unit or `/etc/fstab`, may do so after the check:
+that start passes, and the next is held back. And while a program holds memory that no image may have (`memfd_secret`),
+the kernel says that it cannot hibernate: it can once that program ends. `vilicus status` looks again each time, and
+tells you before the next start is held back, which may be one after a crash.
 
 ## When a key does not open
 
@@ -292,7 +729,9 @@ too. Delete nothing, and move nothing away, before you know it.
 - *The TPM is off:* enable it in the firmware.
 - *The disk is in another host, or the TPM or the mainboard was replaced:* the keys are lost here. Take them from a
   backup.
-- *`/var/lib/systemd/credential.secret` is lost, on a host without a TPM:* the same.
+- *`/var/lib/systemd/credential.secret` is lost or another one, on a host without a TPM:* `sudo vilicus status` says which, and
+  whether the copy on this host opens the keys. If it does, `vilicus host-secret restore` seals them again ("The machine id"
+  above). If not, put your copy from away back, with the machine id it belongs to. Without any, the same as in another host.
 
 This version makes no backup of its own, and a copy of a key that is sealed to a TPM opens on no other host.
 
@@ -371,7 +810,7 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   Nor does the file show that its end was cut, or that an older copy was put back, while the writer was stopped. Only a
   hash kept elsewhere shows it. The Core keeps one in `core.db`, and tells the instance admin when the log has it no
   more. That misses the entries of about the last minute before a crash of the Core, and `core.db` and the log put back
-  together. Nothing leaves this host by itself: note the entry count and the head hash that
+  together. Unless a remote audit sink is set (below), nothing leaves this host by itself: note the entry count and the head hash that
   `vilicus audit verify` shows, off this host, and `vilicus audit compare` asks for them and checks that the log still
   has that entry. One that does not match may be mistyped: the command says that first, and what `vilicus audit verify`
   found last stays. A running writer sees a change of its files at the next
@@ -392,12 +831,118 @@ install -m 0600 -o vilicus-audit -g vilicus-audit /dev/null /var/lib/vilicus/aud
   meanwhile is not noticed. The journal of the Core has why the first attempt failed, and says when the log is
   compared again.
 
+## The remote audit sink
+
+Whoever is root on this host can write another audit log that is whole. A server elsewhere, the **remote audit sink**,
+keeps the end that the log had every quarter of an hour: a log that is cut or written again afterwards no longer has
+those. The instance admin sets its URL in Vilicus, on the page `/audit-sink` that the home page leads to, with a passkey, and every adult is told. There is none until then.
+
+**What it needs.** An HTTPS server with TLS 1.3, under a name whose certificate this host trusts. A sink on the network
+of the household is first named as a private destination on the page `/private-destinations`, as for a push server. It takes a `POST` to the path of the
+URL, with a body of 512 bytes at most, and answers with a status of 200 to 299 once it has kept the record, and never
+before. For each record it adds one line to a file: the time by its own clock (RFC 3339), a space, and the body in
+hexadecimal.
+
+**It must only ever add.** Vilicus asks for no right to read, change or delete there: give it none. If the sink runs on
+this host, or if a key or a password on this host lets somebody delete there, it proves nothing.
+`/usr/share/doc/vilicus/examples/audit-sink.py` is such a receiver, for Python 3.11 or later. Copy it to the other
+host, choose a long random path, write it to a file that only the user of the receiver can read, and put a web server with
+a certificate in front of it, which passes that path on and no other. The access log of that web server has the path of each
+request: turn it off for this one. Whoever knows the path can add lines, not change any: they are told apart from the records of this instance,
+and they fill the file. When the disk of the sink is full, it takes nothing more, says so, and Vilicus tells every
+adult after a day.
+
+**What its operator learns.** The address that your connection comes from, or that of this host if the sink is at home;
+when Vilicus runs, stops, and has no network; and when a backup is made, with its number and hash. Not when something
+happened in the household: a record goes at the same interval and with the same length whether or not anything was
+recorded, and what it says of the log is encrypted.
+
+**Without the instance key the copy is worth nothing**: it cannot be opened. This version makes no backup, so whoever loses
+this host, or its TPM, cannot use the copy any more.
+
+**To compare**, bring a copy of the sink's file to the host as `/path/to/records.txt`, and as root:
+
+```
+vilicus audit compare-sink
+```
+
+It asks for the path, checks the whole log as `vilicus audit verify` does, and says whether the log still has each
+place that the sink was sent. If one is missing, it gives the last record that holds and the first that does not, with
+the times of the sink: what was changed was changed after the second of the two was taken. If the sink began a new file, join
+its files in their order first: otherwise the first record of the new one names one that is not there.
+
+A log that has every place may still not be well. The command ends with status 5 when the file is not what a host and a sink
+that always run leave behind: more than half an hour without a record, the same entry named for more than a day, records that
+go back, that name no place any more, that are there twice or are missing, or a file that ends long before the log does. It
+says how many of each there are, and shows each up to a bound, the longest times first of all. **A hole counts like the end
+of the file**: what was changed in the log of that time is not found. A host that was off, an outage of the network, a holiday
+or the time since the file was copied are good explanations. Look for one for **each** of the times, not for the longest alone.
+
+A shorter hole or stay is not one of those, but the command always shows the longest of each, and how many entries the log
+has after the last one that the file names.
+
+**A difference stays** once it was found: `vilicus audit verify` cannot see it, and does not end it. What ends it is a
+comparison with a file that has that entry again and in which nothing needs an explanation, or `vilicus audit acknowledge`
+at a terminal, once you know the reason.
+
+- **After a break-in, do not trust the answer of that host**: whoever is root there can have the command say anything.
+  Compare on a system that was not broken into. Which one can open the keys depends on how they were sealed ("The two keys"
+  above):
+  - *With a TPM*, this very machine and no other, started from a clean medium in the state of Secure Boot in which the keys
+    were made, such as a live image of the same distribution. This way was not tried with this version yet.
+  - *Without one*, any clean host of the same distribution, with the steps below.
+  - *If neither is possible*, there is no comparison that proves the log whole: another host in the place of one with a TPM
+    needs a backup, which this version does not make. Keep the copies and the file of the sink.
+- **Without a TPM, on a clean host.** It is for this alone: it takes the machine id of the suspect host, so the two are never on
+  one network, and it is erased afterwards. The steps were tried once with this version, between two virtual machines of Debian 13, from
+  the copy to a comparison that found every place. Best is to take the copy from the disk while another system runs. On the suspect host itself:
+
+  ```
+  systemctl stop vilicus.target
+  tar -C / -cpf /path/to/away.tar var/lib/vilicus etc/credstore.encrypted etc/machine-id var/lib/systemd/credential.secret
+  ```
+
+  Whoever has that file can open the household as root of that host can: keep it as you would keep the keys. On the clean host, as
+  root, with the package, that file and the copy of the file of the sink:
+
+  ```
+  DEBIAN_FRONTEND=noninteractive apt install ./vilicus_<version>.deb
+  systemctl stop vilicus.target
+  ```
+
+  Take it off the network now, before Vilicus runs with the copies: it would send records of its own to the sink. Then:
+
+  ```
+  mv /var/lib/vilicus /var/lib/vilicus.empty
+  tar -C / --same-owner -xpf /path/to/away.tar
+  systemctl start vilicus.target
+  vilicus audit compare-sink
+  ```
+
+  The package has to be there first: its users have other numbers on each host, and `tar` gives the files to the users of those
+  **names**, which it can only if there are any. Unpack the whole file before the first start, with the machine id in it: without it
+  Vilicus does not start, and another service of that host can have the secret deleted that opens the keys ("The machine id" above).
+  Unpack the file again if that happened. That
+  the file ends some time before the log is to be expected here: the time since the copy of it was made is the explanation.
+- **A comparison on the suspect host itself** can only accuse. A difference, or a hole that nobody can explain, is a reason to
+  act on, since nobody who hides a change shows one. That it finds nothing proves nothing.
+- **What a result does not say.** Nothing of the entries after the last record, nor of those in a hole: up to a quarter of
+  an hour, or as long as the sink was away. Nothing of what was written falsely while it happened: somebody who is root can have false
+  entries recorded, and false records sent, from then on. They hold the key of the records, so they can also make some
+  that look old. They cannot change what the sink has, nor the times and the order in which it took them, and the
+  command goes by those alone, not by the time that a record says of itself.
+- **Records missing from the file** are counted: each record names the last one that the sink said it took. A sink that
+  lost some, or says that it took what it did not, shows this way, as soon as a later record is there. Only the record that Vilicus sends at its stop is named by none.
+- **When the sink takes nothing**, Vilicus goes on and tries again, for as long as it lasts. Nothing waits for it, and
+  nothing is kept for it: the next record says where the log is by then, which covers all that is before. Every adult
+  is told once it lasted a day.
+
 ## Removing
 
 - `apt remove vilicus` stops Vilicus and removes the programs. The data, the keys and the settings stay, and
   an installation takes them up again.
 - `apt purge vilicus` **erases the household**, once you confirmed it twice at a terminal: the data of every member,
-  the audit log, both keys, `/etc/vilicus` and the users `vilicus-*` with their groups. It shows what the host has
+  the audit log, both keys with the copy of the secret of the host, `/etc/vilicus` and the users `vilicus-*` with their groups. It shows what the host has
   first. The first answer is `yes`, the second `erase everything`, typed in full. Without a backup nothing brings the
   household back, and this version makes none.
 - Any other answer, Enter, the end of the input or an interrupt keeps the household, and the purge still ends. Under
@@ -416,7 +961,7 @@ later, install the package again and purge it at a terminal. There is no command
 
 A purge refuses, and erases nothing, when `/var/lib/vilicus` is a link, when something is mounted inside a directory
 it would erase, or on a key, or cannot be ruled out, as in a chroot without `/proc`, while the lock of the data is
-held, by the Core or by `vilicus instance create`, or while a process of one of the four users runs. It does not look
+held, by the Core, by `vilicus instance create` or by `vilicus host-secret restore`, or while a process of one of the four users runs. It does not look
 for another process that has a file of the data open, such as a backup run by root. It says what it found; set that
 right and run it again. It looks before the questions and once more after them. Then it erases in a view of the mounts
 of its own: something mounted in that last moment is unmounted by it, and not erased. The data may have a file system
@@ -441,7 +986,7 @@ What stays, and is named at the end:
 What an erasure is, and is not:
 
 - **It overwrites nothing.** The blocks of the files can stay on an SSD, in a snapshot, on a file system that copies on
-  write, and in any copy of the disk, the two sealed keys included.
+  write, and in any copy of the disk, the two sealed keys and the copy of the secret of the host included.
 - Without the instance key, `core.db` does not open, and without the audit key the audit log does not. The files of a
   member do not depend on either: they stay as strong as the passphrase and the recovery secret of that member.
 - Whoever finds a sealed key again can open it on this machine with its TPM, in the same state of Secure Boot, or
@@ -516,30 +1061,117 @@ from the Core, over that socket: no file and no credential of systemd holds it.
 
 ## The host's CLI
 
-`vilicus status` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
-first; `vilicus instance create` alone works without the Core, and wants it stopped. A command needs a terminal when it
-has a question, and takes no secret from an argument, a variable, a file or a pipe. Before it sends anything it checks
+`vilicus status`, `vilicus unlock <member>` and `vilicus <noun> <verb>`, as root, ask the Core that runs, and the commands on the audit log the audit writer
+first; `vilicus instance create` and `vilicus host-secret restore` alone work without the Core, and want it stopped, and `vilicus host acknowledge-swap` starts it. A command needs a terminal when it
+has a question, and takes no secret from an argument, a variable, a file or a pipe. What is typed behind a command is no secret:
+where the Gateway listens, for `vilicus instance listen`, the name of a member, for `vilicus unlock`, and the id that `vilicus events replay` works on. Before it sends anything it checks
 that the unit of whom it asks listens on the administration socket: when it refuses, look at the journal of that unit
 before you try again.
 
-`vilicus status` says whether the instance is set up, and how to open its setup if it is not; `vilicus bootstrap token`
-makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
+`vilicus status` says how the instance is, and unlocks nothing. What you have to see to comes first, each with the command or
+the page that helps, a kill switch that holds among it; then the processes, the certificate, the audit log with the date and the result of the last check of its chain, whether the remote audit
+sink takes its records and since when it does not (never where it is), whom the
+alerts do not reach, the module files whose migration failed or runs, the events that a module did not take, the members, and the setup. It is of use when something
+does not run as well: it waits no longer than about ten seconds for whoever hangs, and says what it could not ask. Only the
+Core knows the setup, the members, the alerts and the kill switch, so without it those are not told. On a host without a TPM it also
+says, Core or not, what is wrong with the secret the keys are sealed under ("The machine id" above). What it could not look at, or not lately,
+is never told as well: a chain that was not checked for two weeks is something to see to, whatever the last check found.
+
+The Gateway says to the Core every few seconds that it takes clients, and what it has as the certificate of the instance. When
+the Core hears nothing for 20 seconds, `vilicus status` says that the Gateway does not serve, although systemd has it as active;
+systemd ends a Gateway that hangs after half a minute and starts it again. In the first seconds after a start of the Core it
+says that it did not hear the Gateway yet, which is nothing to see to.
+
+**"NOBODY CAN UNLOCK"** stands first when `wrappers.db`, which has the wrapped keys of the members, is missing, is not a file the
+Core wrote, or is older than the one `core.db` knows. Make no new one and delete nothing: copy the data directory away, then put
+back the files of one backup together. `wrappers.db` alone helps only when it is the latest one: an older one is refused.
+
+**"THE FILES HAVE A HOUSEHOLD THAT core.db DOES NOT KNOW"** says that one of the files was put back without the others. Nothing was
+lost: put back all files of one backup together. **"THE FIRST MEMBER MAY NOT BE ENROLLED"** says that the Core was stopped as it
+stored them, and that `wrappers.db` cannot be read since. Once it can, a restart of `vilicus.target` settles it. Until then keep the
+recovery secret that they wrote down.
+
+On a host without a TPM, a secret of the host that is gone, or belongs to another machine id, and a key that does not open under
+it stand first, since they may be why the Core does not run. A copy that is missing, and what could not be looked at, are to be seen
+to as well. A version of systemd that nobody tried has a section of its own and is nothing to see to: "The machine id" above says
+what it means.
+
+- **At a terminal** it shows the setup code and the names of the members. When its output goes anywhere else it says only that
+  a code waits, how many members there are, and how many events wait for each module. A script that needs a code makes one: `vilicus bootstrap token`.
+- **For a monitor** the status it ends with says whether there is something to see to (the table below): run it every 15 minutes.
+  Each call has its entry in the audit log, so a shorter time fills that log for nothing. **Keep the text beside a 5, and look at
+  each one:** 5 says that there is something, not what or how bad it is, so a grave fault that joins a small one that you know of
+  leaves the status as it was. A script that compares the text with the one before sees the difference.
+- **It is answered when the audit log takes no entry either,** and says so; no other command is. It then shows neither the code
+  nor a name.
+
+The Core has the chain of the audit log checked once a week by itself, also after the host was off, and tells every adult and
+the instance admin once when it is broken. A Core that was taken over can leave that check out, or hide what it found: the
+check that counts is `vilicus audit verify`, which asks the audit writer itself.
+
+`vilicus bootstrap token` makes another setup code, and `vilicus bootstrap finish` the admin recovery code ("Setting up a new instance" above). `vilicus admin recover` takes that code
 and brings the administrator back.
 
+`vilicus unlock <member>` lets a member unlock their data at the host, so that their passphrase passes no browser and no
+Gateway. Root runs it, and the member types. It asks for how many hours, and Enter alone takes what the household proposes;
+then it asks for the passphrase of that member, the one they unlock with in the browser. No other one works, not even that
+of another adult. Their browser shows what is left of the time, and they can lock there before it is over. The unlock is
+that of a browser otherwise: the data is open to every page where the member is signed in, through the Gateway as always.
+
+- The name is the one that `vilicus status` shows at a terminal, written the same way, with quotes when it has a blank in it.
+  **Never type a passphrase on the command line:** the history of the shell keeps it, and the journal too with `sudo`. If it
+  happened, the member has to change it, in their browser. The same when it was typed as the number of hours, which the
+  terminal shows: clear it first.
+- After a wrong passphrase the next try at the host waits, a second at first and five minutes at most. The browsers of the
+  member do not wait for it. A wait says nothing about the passphrase that was typed: it was not looked at. From the
+  fifth wrong one in a row on, the adults have an alert that names the member.
+- Every program of the account that you log in with can read what is typed in its terminals, with `sudo` too, and show a
+  prompt that looks like this one. Use a login of root at the console, or an account that does nothing else, rather than
+  the session where you browse and read mail.
+- Ctrl-C after the passphrase was typed does not take it back: the Core may have unlocked by then, and `vilicus status` says
+  whether it did.
+- It works while the audit writer does not answer, as an unlock in a browser does: the entry comes later.
+
+`vilicus events replay <id>` has a module take an event that it failed on. Modules tell one another what changed; when one of
+them fails on such an event each time, Vilicus gives up, tells the instance admin, and goes on with the later ones, so what the
+event said is missing in that module. At a terminal `sudo vilicus status` shows the ids of those that wait, with the module that lacks
+the event, whose data it is about in general ("a member"), and when it failed last, which is about when that partition was unlocked.
+Anywhere else, in the mail of a monitor for example, it shows how many there are for each module, and neither ids nor times.
+Nothing of the event is shown.
+
+- Run it once the cause is gone, after an upgrade that mended the module for instance. If the module fails again nothing is lost:
+  the event stays, and the command can be run again, as often as you like. An event never has its effect twice, also when the
+  command is cut or runs in two terminals. A module that crashes or does not end is out of use from then on in that
+  partition, the household's or that member's, until `systemctl restart vilicus.target`, which locks every member. `vilicus status` says so.
+- Only what is unlocked can be looked at. When a member is locked, the status does not show what waits there, and the command says
+  that the id may be theirs. Have them unlock, and run it again. An unlock by itself does not deliver such an event.
+- The effect comes late: the module acts now on what was true then. After a long time, ask the household first.
+
 `vilicus clock acknowledge` ends a suspension of the security delays. It shows why and since when they are
-suspended, and the clock of the host: set that clock right first. If the clock moves again by more than a
+suspended, how the clock moved, and the clock of the host: set that clock right first. How far it moved is not known
+where the Core did not run all of that time, and a host that slept looks like one whose clock jumped. An adult can do
+the same in Vilicus, where each page says it. If the clock moves again by more than a
 minute, or the Core restarts, while the question waits, nothing is acknowledged: run the command again.
 
 `vilicus audit acknowledge` ends the alert that the audit log lost entries, or that another log took its place, which
-comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed:
+comes back until then. It shows first what waits, a lost end and a replaced log apart, and covers what it showed. That the log
+is not what the remote audit sink was sent has a question of its own, after that:
 when the log loses entries again while the question waits, the command says so, and that loss waits for an
 acknowledgement of its own. If the Core restarts meanwhile as well, nothing is acknowledged. Either way, run the
 command again.
 
-A command that did what it was asked ends with status 0, one that was not understood with 2 and the usage, a check that
-found the chain of the audit log broken, or not as it was noted, with 3, and one whose caller may not open the
-administration socket, which is root's, with 4. Anything else ends with 1, "there is nothing to acknowledge" included. So does a check of the log that
-could not be made, and one that found the log whole when the Core did not confirm that it has the result.
+A command ends with one of these:
+
+| Status | What it says |
+|---|---|
+| 0 | It did what it was asked. For `vilicus status`: there is nothing to see to; a first setup that is under way is nothing of the kind |
+| 1 | It did not, for any other reason, "there is nothing to acknowledge" included, a check of the log that could not be made, and one that found the log whole when the Core did not confirm that it has the result |
+| 2 | The command line was not understood; the usage comes with it |
+| 3 | The chain of the audit log is broken, or the log is not as it was noted, or not as the remote audit sink was sent. `vilicus status` ends with it when the last check found the chain broken, and as long as a difference with the sink is neither explained nor acknowledged |
+| 4 | Its caller is not root |
+| 5 | `vilicus status`: there is something to see to, however small or grave, or somebody it asks gave no answer. The text says what. `vilicus audit compare-sink`: something in the file of the sink needs an explanation |
+
+When several hold for `vilicus status`, it is 3 before any other, and it is never 0 on a host whose Core gives no answer.
 
 Each command the Core serves has its entry in the audit log, also one it refuses. One that did what it was asked but
 could not be recorded says both: the Core sends its entry again by itself. A command that does not reach the Core, one
@@ -554,12 +1186,48 @@ The Gateway makes no socket. systemd opens those of `vilicus-gateway.socket` (po
 `vilicus-gateway-content.socket` (port 8443, for external content) and `vilicus-gateway-setup.socket` (port 8444, for the
 setup of a new instance) and hands them over; the Gateway does not run without the first.
 
-- **Addresses.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
+- **Addresses, unless you say others.** Each time `vilicus.target` starts, `vilicus-gateway-addresses.service` waits for the network of the
   host and has them listen on every private address the host then has: loopback, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, 169.254.0.0/16 and fc00::/7. A public address gets none, and the kernel drops what comes from one.
-  After the host got another address: `systemctl restart vilicus.target`, which locks every member. A fixed address, or
+  After the host got another address: `sudo vilicus instance listen --private-addresses`, which looks for them again and
+  locks nobody. Add the interface of your overlay network if you named one: without it the command ends that. A fixed address, or
   one the router reserves for this host (a DHCP reservation), avoids it. Of more than 256 addresses the last ones are
   left out, those of a container engine first, and `journalctl -u vilicus-gateway-addresses` has them.
+- **Addresses that you say.** Root says them at the host, and nobody can in the web client: a Gateway or a session that was
+  taken over cannot open the instance to the internet. `vilicus status` shows where Vilicus listens.
+
+```
+sudo vilicus instance listen 10.0.0.10 127.0.0.1
+sudo vilicus instance listen --private-addresses tailscale0
+sudo vilicus instance listen --private-addresses
+```
+
+  With your address in the place of 10.0.0.10. The last line is the way back to every private address. The Gateway starts
+  again at once, and the members stay unlocked. What a change ends is said before it does. Then the command looks at what
+  the kernel has open for Vilicus: you and every adult are told that, and not what was written. The audit log has each
+  change, a refused one too. If Vilicus cannot serve there, the setting from before is put back.
+  - *A public address* is refused without `--acknowledge-public-exposure`. With it, whoever is on the internet may reach the
+    sign-in page, unless a firewall keeps them out; until the instance has its administrator they are refused, and the
+    setup page is never at a public address. `0.0.0.0`, every IPv4 address, and `::`, every address, count as public.
+  - *A port that your router forwards* to a private address of this host brings the internet to it without Vilicus knowing.
+    While every address is private, the kernel drops what comes from a public one, unless the router puts its own address in
+    the place of it: do not count on it. With a public address in the list, nothing is dropped at the private ones either.
+  - *An overlay network*, such as Tailscale, is named by its interface, one at most, after the other addresses or after
+    `--private-addresses`. Only what comes through that interface reaches its address in 100.64.0.0/10. If this host has
+    several such addresses, the command asks for `<address>%<interface>`. An overlay with another private address needs no
+    interface: name that address. Open Vilicus once from a device of that network afterwards. A later change that does not
+    name the interface ends it.
+  - *When the overlay network starts again* its interface may be another one: Vilicus is then not reached there, `vilicus
+    status` says so, and `sudo systemctl restart vilicus-gateway` brings it back. Without the interface the Gateway starts all
+    the same, 30 seconds later at most. If this host got another address there, run the command again.
+  - *An address that this host does not have yet* is taken, and served once it has it. A link-local address of IPv6 (fe80::)
+    is not: it means nothing without an interface.
+  - *What it writes* is in `/etc/systemd/system`, by a first line that says so, and stays when the package is removed: an
+    installation after that listens there again. It does nothing beside a file of yours that says where Vilicus listens or
+    whom it lets in, such as those for a reverse proxy below or one of `systemctl edit`: move those away first. Root can
+    write such files by hand too, which nobody is told of; `vilicus status` shows what is open then.
+  - *When the Core does not run* the command changes nothing. To close Vilicus at once then: `sudo systemctl stop
+    vilicus.target`.
 - **Port 8443 is for external content**, such as the body of a message: browsers keep apart what they load from two
   ports, so that such content is never on the origin of the client (D139). Both ports are the instance's, under one
   name and one certificate, and no other number will do. When another program of the host has port 8443, the client is
@@ -594,7 +1262,16 @@ systemctl reload-or-restart vilicus-gateway
 
   These lines are the hook of the renewal too. The last one restarts the Gateway and fails when the pair is not a good
   one; `journalctl -u vilicus-gateway` says why. The members stay unlocked, since the Core goes on.
-  `systemd-creds encrypt --name=vilicus.tls-key` puts a sealed key in `/etc/credstore.encrypted` instead.
+  To have the key sealed instead, put it in `/etc/credstore.encrypted` with one of these, the first on a host with a TPM and
+  the second on one without:
+
+```
+systemd-creds encrypt --with-key=tpm2 --name=vilicus.tls-key privkey.pem /etc/credstore.encrypted/vilicus.tls-key
+systemd-creds encrypt --with-key=host --name=vilicus.tls-key privkey.pem /etc/credstore.encrypted/vilicus.tls-key
+```
+
+  Do not leave `--with-key` out: with a TPM, systemd may then seal the key under the secret of the host as well, and that is
+  deleted when the machine id changes ("The machine id" above).
 - **HTTPS alone (HSTS).** From when the instance has its administrator, once a browser saw it there with a certificate it trusts, it goes to that
   name over HTTPS alone, for a year after its last visit. Know this before the household uses the instance:
   - *Give Vilicus a name of its own.* The rule is of the name, on every port. Another service there that speaks plain
@@ -722,6 +1399,8 @@ Core alone.
 
 - `/var/lib/vilicus`, of `vilicus-core`, mode 0711, and `/var/lib/vilicus/audit`, of `vilicus-audit`, mode
   0700. Without them the Core and the audit writer do not start.
+- `/var/lib/vilicus-host`, of root, mode 0700, for the copy of the secret of the host. Without it Vilicus starts, and there is no
+  copy. On a host with a TPM it stays empty.
 - `/usr/lib/vilicus/vilicus-units`, of root, which nobody else may write.
 - `/run/vilicus/peer`, of root, mode 0710 for the group `vilicus-core`, which systemd makes again at each boot
   (`/usr/lib/tmpfiles.d/vilicus.conf`). Without it the Core does not start: `systemd-tmpfiles --create
@@ -757,7 +1436,7 @@ chrony once the limits are installed or changed, then run the check. Nothing rep
 hour takes 83 days. Debian's configuration sets the clock at once only for an offset above a second in the first
 three updates after chrony starts. For one found later, run `chronyc makestep` as root. This shortens no
 security delay. But when the step is above 60 seconds and a security delay is pending, the Core doubts its
-clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it or root runs `vilicus clock acknowledge` (D165).
+clocks: the delays and tier 2 are suspended, and every adult is alerted, until an adult acknowledges it in Vilicus or root runs `vilicus clock acknowledge` (D165).
 
 **The start.** `vilicus-clock-wait.service` has the Core wait at the first start after a boot until chrony
 has set the clock, for 60 seconds at most, so that a host without a battery-backed clock does not start in the

@@ -7,6 +7,7 @@ import { newDevice, openSession } from "../../src/device.ts";
 
 export async function beSignedIn(): Promise<void> {
   const device = await newDevice(new Uint8Array(16));
-  await device.keep(crypto.randomUUID() as string as Id);
-  await openSession(async () => "AAAAAAAAAAAAAAAAAAAAAA" as string as Base64Url, (id) => id);
+  const id = crypto.randomUUID() as string as Id;
+  await device.keep("member", { id, userHandle: "" as string as Base64Url });
+  await openSession(async () => "AAAAAAAAAAAAAAAAAAAAAA" as string as Base64Url, (id) => id, "member");
 }

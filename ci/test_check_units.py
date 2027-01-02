@@ -182,10 +182,10 @@ class RulesTest(unittest.TestCase):
                 with self.subTest(unit=name, key=key):
                     self.assertEqual(bool(self.broken(name, key, [])), (name, key) not in cu.WITHOUT)
 
-    def test_only_the_witness_and_the_proxy_are_unlike_the_document(self) -> None:
-        """One is not filtered at all, and the other less: no other service, and no other line."""
+    def test_only_these_are_unlike_the_document(self) -> None:
+        """One is not filtered at all, one less, and one sees the names in the home directories: no other service or line."""
         self.assertEqual(cu.WITHOUT, {(cu.WITNESS, "IPAddressDeny")})
-        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny")})
+        self.assertEqual(cu.OTHERWISE, {(cu.EGRESS, "IPAddressDeny"), (cu.SWAP_LOOK, "ProtectHome")})
         for name in SERVICES:
             asked = {cu.WITNESS: None, cu.EGRESS: ["localhost link-local multicast"]}.get(name, ["any"])
             with self.subTest(unit=name):
@@ -532,6 +532,24 @@ class RulesTest(unittest.TestCase):
             config["unit"][name]["lines"] = lines.replace("MaxConnections=128", "MaxConnections=80")
             violations = cu.check(cu.UNITS_DIR, config, ARCHITECTURE, REFERENCE)
             self.assertTrue(any(f"{name}: MaxConnections=" in violation for violation in violations), name)
+
+    def test_a_unit_with_a_credential_waits_for_the_check_of_the_host_secret(self) -> None:
+        """D197: also one whose table was changed with it, or that is new."""
+        with_one = [name for name, lines in DECLARED.items() if cu.credential_violations({name: {**lines, ("Unit", "Requires"): []}})]
+        self.assertEqual(sorted(with_one), ["vilicus-audit.service", CORE, GATEWAY])
+        for name in with_one:
+            for key in ("Requires", "After"):
+                units = copy.deepcopy(DECLARED)
+                units[name][("Unit", key)] = [value.replace(cu.HOST_SECRET, "") for value in units[name][("Unit", key)]]
+                [violation] = cu.credential_violations(units)
+                self.assertIn(name, violation)
+                self.assertIn(f"{key}=", violation)
+        for key in ("LoadCredential", "LoadCredentialEncrypted", "SetCredentialEncrypted", "ImportCredential"):
+            self.assertEqual(len(cu.credential_violations({"new.service": {("Service", key): ["key"]}})), 2, key)
+
+    def test_the_check_of_the_units_asks_for_the_check_of_the_host_secret(self) -> None:
+        with mock.patch.object(cu, "credential_violations", return_value=["units: said"]):
+            self.assertIn("units: said", cu.check(cu.UNITS_DIR, CONFIG, ARCHITECTURE, {}))
 
     def test_two_services_never_share_a_user(self) -> None:
         units = copy.deepcopy(DECLARED)

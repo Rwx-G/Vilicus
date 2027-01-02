@@ -6,7 +6,9 @@
 //! 1. for the session of the cookie, which lasts;
 //! 2. that its device signed the request as it came, for this session and with this counter;
 //! 3. that the request the Gateway made of it is the one the Core reads in what was signed;
-//! 4. under the lock of the sessions, that the session lasts still, that its counter is above the last one, and that
+//! 4. that the session may ask this: one in which somebody is being enrolled does that alone, and no other does it
+//!    ([`Of`]);
+//! 5. under the lock of the sessions, that the session lasts still, that its counter is above the last one, and that
 //!    its member showed who they are not too long ago ([`SESSION_PROOF`]).
 //!
 //! Only then the counter moves. A request that is refused leaves it where it is, so nobody makes the requests of a
@@ -38,6 +40,16 @@ pub struct Admitted {
 }
 
 impl Admitted {
+    /// That of a session of `member` that no login began.
+    #[cfg(test)]
+    pub(crate) fn of_for_tests(member: Id) -> Self {
+        let secret = SessionSecret::from_bytes([0; _]);
+        Self {
+            handle: SessionHandle::of(&secret),
+            member,
+        }
+    }
+
     /// Whose session it is.
     pub const fn member(&self) -> Id {
         self.member
@@ -47,24 +59,142 @@ impl Admitted {
 /// What a request needs, and whether it is something its member does, unless the page says that it asks by itself
 /// ([`vilicus_proto::client::BY_ITSELF`]). The page asks who is logged in and for its stream by itself, and
 /// for a challenge as it asks the member. What brings a passkey is a use once the passkey is accepted
-/// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent.
+/// ([`Sessions::prove`](crate::passkeys::sessions::Sessions::prove)), and not for being sent. A lock takes access away
+/// alone, so whoever sits there may ask for it, as for the end of the session. The kill switch does too.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        SessionRequest::State | SessionRequest::Changes => (Need::Proof, false),
+        // The page looks at the clock, at the kill switch, at how many alerts there are and at who waits by itself, on every
+        // page.
+        SessionRequest::State
+        | SessionRequest::Changes
+        | SessionRequest::Clock
+        | SessionRequest::KillSwitch
+        | SessionRequest::UnseenAlerts
+        | SessionRequest::PendingAdditions => (Need::Proof, false),
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
         | SessionRequest::Logout(_)
+        | SessionRequest::Lock(_)
+        | SessionRequest::TriggerKillSwitch(_)
         | SessionRequest::StepUp(_) => (Need::Nothing, false),
         SessionRequest::BeginBackupSecret
         | SessionRequest::ReplaceRecoveryCode
+        | SessionRequest::BeginMemberPasskey
         | SessionRequest::TestDestination(_)
+        | SessionRequest::TestDestinationAgain
         | SessionRequest::ConfirmDestination(_)
+        | SessionRequest::BeginEnrollment(_)
+        | SessionRequest::OpenEnrollment(_)
+        | SessionRequest::SetPassphrase(_)
+        | SessionRequest::BeginRecoverySecret
+        | SessionRequest::ConfirmRecoverySecret(_)
+        | SessionRequest::TestMemberDestination(_)
+        | SessionRequest::FinishEnrollment(_)
+        | SessionRequest::Unlock(_)
+        | SessionRequest::Profile
+        | SessionRequest::SetLanguage(_)
+        | SessionRequest::BeginPasskey
+        | SessionRequest::AddPasskey(_)
+        | SessionRequest::RemovePasskey(_)
+        | SessionRequest::ChangePassphrase(_)
+        | SessionRequest::ConfirmNewRecoverySecret(_)
         | SessionRequest::ConfirmBackupSecret(_)
         | SessionRequest::ExternalContent(_)
         | SessionRequest::PrivateDestinations
+        | SessionRequest::Members
+        | SessionRequest::Devices
+        | SessionRequest::RemoveDevice(_)
         | SessionRequest::NameDestination(_)
-        | SessionRequest::RemoveDestination(_) => (Need::Proof, true),
+        | SessionRequest::RemoveDestination(_)
+        | SessionRequest::RefuseAddition(_)
+        | SessionRequest::TakeOverAddition(_)
+        | SessionRequest::AuditSink
+        | SessionRequest::SetAuditSink(_)
+        | SessionRequest::RemoveAuditSink(_)
+        | SessionRequest::AuditLog(_)
+        | SessionRequest::AcknowledgeClock(_)
+        | SessionRequest::Alerts
+        | SessionRequest::MarkAlertsSeen(_)
+        | SessionRequest::Resume(_) => (Need::Proof, true),
+    }
+}
+
+/// The sessions that may ask something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    /// All of them.
+    Any,
+    /// Those of somebody who is stored: the administrator or a member.
+    Account,
+    /// Those in which somebody is being enrolled.
+    Enrollment,
+}
+
+impl Of {
+    const fn asking(request: &SessionRequest) -> Self {
+        match request {
+            SessionRequest::State | SessionRequest::SessionId | SessionRequest::Logout(_) => {
+                Self::Any
+            }
+            SessionRequest::SetPassphrase(_)
+            | SessionRequest::BeginRecoverySecret
+            | SessionRequest::ConfirmRecoverySecret(_)
+            | SessionRequest::TestMemberDestination(_)
+            | SessionRequest::FinishEnrollment(_) => Self::Enrollment,
+            SessionRequest::Changes
+            | SessionRequest::Clock
+            | SessionRequest::AcknowledgeClock(_)
+            | SessionRequest::Alerts
+            | SessionRequest::UnseenAlerts
+            | SessionRequest::MarkAlertsSeen(_)
+            | SessionRequest::KillSwitch
+            | SessionRequest::TriggerKillSwitch(_)
+            | SessionRequest::Resume(_)
+            | SessionRequest::ProofChallenge
+            | SessionRequest::Prove(_)
+            | SessionRequest::StepUp(_)
+            | SessionRequest::BeginBackupSecret
+            | SessionRequest::ReplaceRecoveryCode
+            | SessionRequest::BeginMemberPasskey
+            | SessionRequest::ConfirmBackupSecret(_)
+            | SessionRequest::TestDestination(_)
+            | SessionRequest::TestDestinationAgain
+            | SessionRequest::ConfirmDestination(_)
+            | SessionRequest::BeginEnrollment(_)
+            | SessionRequest::OpenEnrollment(_)
+            | SessionRequest::Unlock(_)
+            | SessionRequest::Lock(_)
+            | SessionRequest::Profile
+            | SessionRequest::SetLanguage(_)
+            | SessionRequest::BeginPasskey
+            | SessionRequest::AddPasskey(_)
+            | SessionRequest::RemovePasskey(_)
+            | SessionRequest::ChangePassphrase(_)
+            | SessionRequest::ConfirmNewRecoverySecret(_)
+            | SessionRequest::ExternalContent(_)
+            | SessionRequest::PrivateDestinations
+            | SessionRequest::Members
+            | SessionRequest::Devices
+            | SessionRequest::RemoveDevice(_)
+            | SessionRequest::NameDestination(_)
+            | SessionRequest::RemoveDestination(_)
+            | SessionRequest::PendingAdditions
+            | SessionRequest::RefuseAddition(_)
+            | SessionRequest::TakeOverAddition(_)
+            | SessionRequest::AuditSink
+            | SessionRequest::SetAuditSink(_)
+            | SessionRequest::RemoveAuditSink(_)
+            | SessionRequest::AuditLog(_) => Self::Account,
+        }
+    }
+
+    const fn has(self, is_enrolling: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Account => !is_enrolling,
+            Self::Enrollment => is_enrolling,
+        }
     }
 }
 
@@ -77,6 +207,8 @@ impl Access {
         request: &SessionRequest,
         call_id: Option<CallId>,
     ) -> Result<Admitted, ApiError> {
+        // The session of an addition that is over ends with it, whenever that is noticed.
+        self.look_at_addition();
         let handle = SessionHandle::of(&signed.session);
         let now = self.now();
         let session = self.state().sessions.look(handle, now);
@@ -95,6 +227,9 @@ impl Access {
             let why = const { ErrorCode::from_static("request.mismatch") };
             return Err(self.request_refused(member, ApiError::RequestRefused, why));
         };
+        if !Of::asking(request).has(session.is_enrolling) {
+            return Err(ApiError::NotFound);
+        }
         let (need, is_use) = terms(request);
         let numbered = Numbered {
             id,
@@ -269,6 +404,28 @@ impl Access {
         made.await
             .map(drop)
             .map_err(|_| ApiError::StorageUnavailable)
+    }
+
+    /// Something that `alert` tells of happened.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn raise_for_tests(&self, alert: impl Into<Alert>) {
+        self.0.alerts.raise(alert);
+    }
+
+    /// The clock of the server moves by `millis`, while the change `change` that the adult `by` asked for waits.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn move_clock_for_tests(
+        &self,
+        change: Id,
+        by: Id,
+        millis: i64,
+    ) -> Result<(), ApiError> {
+        let core_db = self.core_db()?;
+        let veto = crate::deadlines::StartDeadline::AdultVeto { change, by };
+        let started = core_db.start_deadline(veto).await;
+        started.map_err(|_| ApiError::StorageUnavailable)?;
+        let moved = core_db.move_wall_for_tests(millis).await;
+        moved.map_err(|_| ApiError::StorageUnavailable)
     }
 
     /// Every member who is signed in has to show again that it is them, for the tests that cannot wait for it.

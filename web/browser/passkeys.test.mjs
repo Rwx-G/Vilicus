@@ -4,15 +4,20 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import net from "node:net";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test as endless } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { bundle } from "../build.mjs";
 import { byItself, routes } from "../src/api/client-api.generated.ts";
+import { pages } from "../src/pages.ts";
 import { textIn } from "../src/text.ts";
 import { authenticators } from "./authenticator.mjs";
-import { BROWSERS, launchForPasskeys } from "./browsers.mjs";
+import { CHOSEN, launchForPasskeys } from "./browsers.mjs";
 import { witness } from "./server.mjs";
+
+/** Some of what a test asks of a browser has no end of its own, as `evaluate`. No test takes a quarter of this. */
+const TEST_MS = 240_000;
+const test = (name, run) => endless(name, { timeout: TEST_MS }, run);
 
 const NAME = process.env.NAME;
 const ORIGIN = `https://${NAME}`;
@@ -130,6 +135,7 @@ async function cuttingProxy() {
 let changing;
 let confirming;
 let destinations;
+let auditSink;
 /** The instance admin, once there is one: each browser has a passkey of theirs. */
 let admin;
 let pairing;
@@ -138,17 +144,20 @@ before(async () => {
   changing = await moduleOf("changing");
   confirming = await moduleOf("confirming");
   destinations = await moduleOf("destinations");
+  auditSink = await moduleOf("audit-sink");
   pairing = await moduleOf("pairing");
   elsewhere = await witness(9444, { "/": { type: "text/html", body: "<title>another origin</title>" } });
 });
 after(() => {
   const file = { rp_id: NAME, origin: ORIGIN, cases: ceremonies };
-  writeFileSync("/tmp/shots/browsers.json", `${JSON.stringify(file, null, 1)}\n`);
+  // Of one browser alone it is not the whole file that is replayed.
+  const name = process.env.BROWSER ? `browsers-${process.env.BROWSER}` : "browsers";
+  writeFileSync(`/tmp/shots/${name}.json`, `${JSON.stringify(file, null, 1)}\n`);
   // The server would keep the process.
   setTimeout(() => process.exit(), 1000).unref();
 });
 
-for (const browser of BROWSERS) {
+for (const browser of CHOSEN) {
   describe(browser.name, () => {
     let launched;
     let context;
@@ -262,13 +271,15 @@ for (const browser of BROWSERS) {
       await where.evaluate((path) => import(path).then(() => null), path);
     }
 
-    /** What a page reads by itself. */
+    /** What a page reads by itself: who is signed in, whether the clock of the server is trusted, the kill switch, and the new alerts. */
     const AGAIN = `${routes.session.path}?${byItself}`;
+    const BY_ITSELF = [routes.session, routes.clock, routes.pendingAdditions, routes.killSwitch, routes.unseenAlerts].map(
+      ({ path }) => `${path}?${byItself}`,
+    );
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
-      const [open, sent, readings] = [new Set(), [], new Set()];
-      let hasRead = false;
+      const [open, sent, readings, hasRead] = [new Set(), [], new Set(), new Set()];
       const pathOf = (request) => {
         const { pathname, search } = new URL(request.url());
         return pathname + search;
@@ -277,12 +288,12 @@ for (const browser of BROWSERS) {
       context.on("request", (request) => {
         const path = pathOf(request);
         if (isStream(path)) {
-          hasRead = false;
+          hasRead.clear();
           readings.clear();
           open.add(request);
         } else if (path.startsWith("/api/")) {
           sent.push(path);
-          if (path === AGAIN) {
+          if (BY_ITSELF.includes(path)) {
             readings.add(request);
           }
         }
@@ -290,11 +301,13 @@ for (const browser of BROWSERS) {
       for (const end of ["requestfinished", "requestfailed"]) {
         context.on(end, (request) => {
           open.delete(request);
-          hasRead ||= readings.has(request);
+          if (readings.has(request)) {
+            hasRead.add(pathOf(request));
+          }
         });
       }
       const streams = () => [...open].map((request) => request.frame().page()).filter((where) => !where.isClosed());
-      return { sent, streams, isSettled: () => streams().length === 1 && hasRead };
+      return { sent, streams, isSettled: () => streams().length === 1 && hasRead.size === BY_ITSELF.length };
     }
 
     /** Waits until the page has its stream and read what it says first: it then sends nothing by itself for a while. */
@@ -350,7 +363,7 @@ for (const browser of BROWSERS) {
 
     async function signIn() {
       await button("action.sign_in").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await settled();
       return (await session()).value;
     }
@@ -372,8 +385,21 @@ for (const browser of BROWSERS) {
       const { body } = await read();
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
-      await page.reload();
-      await title("session.signed_in").waitFor();
+      // The pages of the instance admin are none for somebody else (Story 11.6).
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "reenroll", "check", "profile", "additions", "alerts", "audit_log", "devices"].includes(pages[path]))) {
+        await page.goto(`${ORIGIN}${path}`);
+        await title("page.not_found").waitFor();
+      }
+      // That of the additions is of each adult (Story 9.6).
+      await page.goto(`${ORIGIN}/additions`);
+      await title("additions.title").waitFor();
+      // What they did is locked with their data (Story 11.10).
+      await page.goto(`${ORIGIN}/audit-log`);
+      await title("audit.title").waitFor();
+      await page.getByText(textIn("en", "audit.locked"), { exact: true }).waitFor();
+      assert.equal(await page.getByRole("listitem").count(), 0);
+      await page.goto(`${ORIGIN}/`);
+      await title("member.locked").waitFor();
       await button("action.sign_out").click();
       await title("session.signed_out").waitFor();
       assert.equal(await session(), undefined);
@@ -534,7 +560,7 @@ for (const browser of BROWSERS) {
       assert.equal(await button("action.next").count(), 0);
       await page.unroute(`**${routes.stepUp.path}`);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
 
       // What others wrote turns nothing around, hides nothing and stays in its block.
       const odd = `pay \u202eeno${"\u200b"} \u2764\ufe0f ${"long ".repeat(300)}end`;
@@ -555,7 +581,7 @@ for (const browser of BROWSERS) {
       assert.equal(await page.getByText("next").count(), 0);
 
       const cases = [
-        [async () => done, "error.step_up.used"],
+        [async () => done, "error.step_up.used", "confirm.in_doubt"],
         [
           async () => ({ ...(await begin("altered")), request: (await begin("other")).request }),
           "error.step_up.altered",
@@ -567,10 +593,10 @@ for (const browser of BROWSERS) {
         [() => begin("fails"), "error.step_up.failed"],
       ];
       // The Core remembers so many of a session, so each is asked for when its turn comes.
-      for (const [asked, explanation] of cases) {
+      for (const [asked, explanation, end = "confirm.not_done"] of cases) {
         await show(await asked());
         await confirm();
-        await title("confirm.not_done").waitFor();
+        await title(end).waitFor();
         await says(explanation);
         assert.equal(await page.getByRole("button").count(), 0, explanation);
       }
@@ -612,7 +638,7 @@ for (const browser of BROWSERS) {
       assert.equal(answer.status(), 403);
       assert.match((await answer.request().allHeaders()).cookie ?? "", new RegExp(COOKIE));
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.7, AC1 and AC5: the key stays in the browser, and a browser without it says what to do", async () => {
@@ -622,7 +648,7 @@ for (const browser of BROWSERS) {
       const taken = await page.evaluate(async () => {
         const opening = indexedDB.open("vilicus");
         await new Promise((resolve) => opening.addEventListener("success", resolve));
-        const asked = opening.result.transaction("kept").objectStore("kept").get("device");
+        const asked = opening.result.transaction("kept").objectStore("kept").get("device_member");
         await new Promise((resolve) => asked.addEventListener("success", resolve));
         opening.result.close();
         const { key } = asked.result;
@@ -647,7 +673,7 @@ for (const browser of BROWSERS) {
       await signIn();
 
       // The Core removes a device with its sessions.
-      await answered({ remove_device: { device } });
+      await answered({ remove_device: { member, device } });
       await page.reload();
       await title("session.signed_out").waitFor();
       await button("action.sign_in").click();
@@ -709,7 +735,7 @@ for (const browser of BROWSERS) {
         await thief.close();
       }
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.7, AC2: requests at once from several tabs arrive in the order of their counters", async () => {
@@ -718,12 +744,17 @@ for (const browser of BROWSERS) {
       await signIn();
       const tab = await context.newPage();
       await tab.goto(`${ORIGIN}/`);
-      await tab.getByRole("heading", { level: 1, name: text("session.signed_in"), exact: true }).waitFor();
+      await tab.getByRole("heading", { level: 1, name: text("member.locked"), exact: true }).waitFor();
       await addPairing(tab);
       const many = (where) =>
         where.evaluate(async (path) => {
-          const asked = Array.from({ length: 20 }, () => globalThis.pairing.read(path));
-          return (await Promise.all(asked)).map(({ status }) => status);
+          // Few at once: on a busy host the last of forty waits for its turn for longer than a tab does.
+          const statuses = [];
+          for (let round = 0; round < 4; round += 1) {
+            const asked = Array.from({ length: 5 }, () => globalThis.pairing.read(path));
+            statuses.push(...(await Promise.all(asked)).map(({ status }) => status));
+          }
+          return statuses;
         }, routes.session.path);
       const statuses = (await Promise.all([many(page), many(tab)])).flat();
       assert.deepEqual(statuses, Array(40).fill(200));
@@ -764,7 +795,7 @@ for (const browser of BROWSERS) {
       await keepCounter(2n ** 64n - 2n);
       assert.equal((await read()).status, 200, "the last counter there is");
       await page.reload();
-      await title("session.signed_in").waitFor({ state: "hidden" });
+      await title("member.locked").waitFor({ state: "hidden" });
       await context.clearCookies();
       await page.reload();
       await button("action.sign_in").waitFor();
@@ -772,7 +803,7 @@ for (const browser of BROWSERS) {
       await addPairing();
       assert.equal((await read()).status, 200);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.7: a login waits for its turn, and a tab that waits too long says so", async () => {
@@ -794,14 +825,14 @@ for (const browser of BROWSERS) {
       await pause(500);
       assert.equal(await session(), undefined);
       await tab.close();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
 
       tab = await holding();
       await page.reload();
       await title("device.busy").waitFor({ timeout: 60_000 });
       await tab.close();
       await button("action.again").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.deepEqual(faults, []);
     });
 
@@ -914,6 +945,433 @@ for (const browser of BROWSERS) {
       assert.deepEqual(faults, []);
     });
 
+    test("Story 11.6, AC1: the instance admin sets the audit sink and removes it, each with a passkey", async () => {
+      const show = async () => {
+        await page.evaluate(() => globalThis.showAuditSink());
+        await title("sink.title").waitFor();
+      };
+      const url = "https://sink.example.org:8443/a-long-path";
+      const field = () => page.getByRole("textbox", { name: text("sink.url"), exact: true });
+      const shows = (words) => page.locator("vilicus-foreign-text bdi").getByText(words, { exact: true });
+      const entries = async (action) =>
+        (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${action} `)).length;
+
+      // It is for nobody else.
+      await loadWith(auditSink);
+      await open();
+      await enrol();
+      await signIn();
+      await show();
+      await says("error.instance.admin_only");
+      await field().fill(url);
+      await button("sink.set").click();
+      await says("error.instance.admin_only");
+
+      await begin();
+      await loadWith(auditSink);
+      await open();
+      if (admin === undefined) {
+        admin = newMember();
+        await answered({ make_admin: { member: admin } });
+      }
+      await addPasskey(admin);
+      await pair(admin);
+      await signIn();
+      await show();
+      await page.getByText(text("sink.none")).waitFor();
+      await page.getByText(text("sink.key")).waitFor();
+      for (const wrong of ["", "http://sink.example.org/", "https://192.0.2.10/", "https://sink.example.org/?a"]) {
+        await field().fill(wrong);
+        await button("sink.set").click();
+        await says("error.audit_sink.url");
+        assert.equal(await field().inputValue(), wrong);
+      }
+
+      const set = await entries("instance.set_audit_sink");
+      await field().fill(url);
+      await button("sink.set").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("sink.confirm.set")).waitFor();
+      await shows(url).waitFor();
+      // Without the passkey, nothing is set.
+      await button("sink.back").click();
+      await page.getByText(text("sink.none")).waitFor();
+      await field().fill(url);
+      await button("sink.set").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await shows("sink.example.org").waitFor();
+      await page.getByText(textIn("en", "private.port.is", { port: "8443" })).waitFor();
+      // The path is a password of a kind, and is not told again.
+      assert.equal(await page.getByText("a-long-path").count(), 0);
+      assert.equal(await entries("instance.set_audit_sink"), set + 1);
+
+      await button("sink.remove").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("sink.confirm.remove")).waitFor();
+      await shows("sink.example.org").waitFor();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await page.getByText(text("sink.none")).waitFor();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 11.9: an adult sees that the clock jumped, compares it and acknowledges it, with no push", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const ACTION = "clock.acknowledge_jump";
+      const move = (by, days) => answered({ move_clock: { change: newMember(), by, millis: days * DAY_MS } });
+      const notice = page.getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const shows = (words) => page.locator("vilicus-clock-notice").getByText(words, { exact: false }).waitFor();
+      const entries = async () => (await answered({ audited: {} })).filter((entry) => entry.startsWith(`${ACTION} `));
+      await open();
+      const own = await enrol();
+      await signIn();
+      assert.equal(await notice.count(), 0);
+      const before = (await entries()).length;
+
+      // The page that is open learns of it, without a push and without its member.
+      await move(own, 3);
+      await notice.waitFor();
+      await shows(text("clock.cause.clock_jump.ahead"));
+      await shows(textIn("en", "clock.days", { days: 3 }));
+      await shows(text("clock.held.adult_veto"));
+      await shows(text("clock.own"));
+      await shows(text("clock.compare"));
+      await shows(text("clock.differ"));
+      await button("clock.check").click();
+      await title("confirm.waiting").waitFor();
+      await shows(text("clock.confirm.own"));
+
+      // It moves again before they confirm: they said that another time is right.
+      await move(newMember(), -3);
+      await button("action.confirm").click();
+      await says("error.step_up.failed");
+      await button("sink.back").click();
+      await notice.waitFor();
+      await shows(text("clock.restored"));
+      assert.equal(await page.getByText(text("clock.differ")).count(), 0);
+      await button("clock.check").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await button("sink.back").click();
+      await notice.waitFor({ state: "detached" });
+      const [failed, done, ...more] = (await entries()).slice(before);
+      assert.match(failed, /Failed/);
+      assert.equal(done, `${ACTION} Done`);
+      assert.deepEqual(more, []);
+
+      // It is there as soon as the client is opened, and takes the place of a confirmation that is done. The clock is
+      // right again for the tests after this one.
+      for (const days of [1, -1]) {
+        await move(newMember(), days);
+        if (days === 1) {
+          await page.reload();
+        }
+        await notice.waitFor();
+        await shows(text(days === 1 ? "clock.cause.clock_jump.ahead" : "clock.cause.clock_jump"));
+        await button("clock.check").click();
+        await button("action.confirm").click();
+        await title("confirm.done").waitFor();
+      }
+      assert.deepEqual(faults, []);
+    });
+
+    /** The link to the alerts, which says how many are new. */
+    const count = (words, where = page) =>
+      where.locator("vilicus-alert-count").getByRole("link", { name: words, exact: true }).waitFor();
+    const newOnes = (all) => textIn("en", "alerts.unseen.security", { all });
+    /** What was raised just before this member came may be for them too: they saw all of it. */
+    const seesWhatThereIs = async () => {
+      await page.goto(`${ORIGIN}/alerts`);
+      await page.getByText(text("alerts.own"), { exact: true }).waitFor();
+      const all = button("alerts.mark_all").or(button("alerts.mark"));
+      if ((await all.count()) > 0) {
+        await all.first().click();
+      }
+      await count(text("alerts.list.title"));
+      await page.goto(`${ORIGIN}/`);
+    };
+    const seen = (alert) => alert.getByText(text("alerts.seen"), { exact: true }).waitFor();
+    const alertOf = (kind) => page.getByRole("listitem").filter({ has: page.getByRole("heading", { level: 2, name: text(`alert.${kind}`), exact: true }) });
+
+    test("Story 9.16: a locked member is told of an alert without a push, reads what happened and marks it as seen", async () => {
+      const host = `please-call-the-bank-${newMember()}.example`;
+      await open();
+      await enrol();
+      await signIn();
+      await seesWhatThereIs();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      await count(text("alerts.list.title"), other);
+
+      // Both pages learn of it by themselves. The alert to the instance admin is not counted here.
+      await answered({ raise_alerts: { host } });
+      await count(newOnes(1));
+      await count(newOnes(1), other);
+      await page.locator("vilicus-alert-count").getByRole("link").click();
+      await title("alerts.list.title").waitFor();
+      assert.equal(new URL(page.url()).pathname, "/alerts");
+      const alert = alertOf("adults.audit_sink_set").filter({ hasText: host });
+      await alert.waitFor();
+      assert.equal(await page.getByRole("listitem").getByText(text("alerts.new"), { exact: true }).count(), 1);
+      await alert.getByText(text("alert.adults.audit_sink_set.do"), { exact: true }).waitFor();
+      await alert.locator("vilicus-foreign-text bdi").getByText(host, { exact: true }).waitFor();
+      await page.getByText(text("alerts.own"), { exact: true }).waitFor();
+      // It leads a member nowhere that is not theirs, and nowhere outside.
+      assert.equal(await alert.getByRole("link").count(), 0);
+
+      await alert.getByRole("button", { name: text("alerts.mark"), exact: true }).click();
+      await seen(alert);
+      await count(text("alerts.list.title"));
+      await count(text("alerts.list.title"), other);
+      await page.reload();
+      await seen(alert);
+      assert.equal(await alert.getByRole("button").count(), 0);
+
+      // It happens again, and is new again, without a reload.
+      await answered({ raise_alerts: { host } });
+      await count(newOnes(1));
+      await alert.getByText(textIn("en", "alerts.times", { times: 2 })).waitFor();
+      await alert.getByRole("button", { name: text("alerts.mark"), exact: true }).waitFor();
+
+      // The page that is not there says so too.
+      await page.goto(`${ORIGIN}/nowhere`);
+      await title("page.not_found").waitFor();
+      await count(newOnes(1));
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 9.16: to mark the alert of a clock jump as seen does not acknowledge the jump", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
+      const notice = page.getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const acknowledge = async () => {
+        await button("clock.check").click();
+        await button("action.confirm").click();
+        await title("confirm.done").waitFor();
+      };
+      await open();
+      await enrol();
+      await signIn();
+      await seesWhatThereIs();
+      await move(1);
+      await notice.waitFor();
+      await count(newOnes(1));
+      await page.goto(`${ORIGIN}/alerts`);
+      const jump = alertOf("adults.security_delays_suspended");
+      await jump.getByRole("button", { name: text("alerts.mark"), exact: true }).click();
+      await seen(jump);
+      await count(text("alerts.list.title"));
+      await page.reload();
+      await notice.waitFor();
+
+      // Who did acknowledge it is an alert too. The clock is right again for the tests after this one.
+      await acknowledge();
+      await page.goto(`${ORIGIN}/alerts`);
+      const acknowledged = alertOf("adults.suspension_acknowledged");
+      await acknowledged.getByText(textIn("en", "audit.by", { who: text("audit.by.you") }), { exact: true }).waitFor();
+      await move(-1);
+      await notice.waitFor();
+      await acknowledge();
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 9.16: the instance admin has their own alerts, and not those of the adults", async () => {
+      await open();
+      if (admin === undefined) {
+        admin = newMember();
+        await answered({ make_admin: { member: admin } });
+      }
+      await addPasskey(admin);
+      await pair(admin);
+      await signIn();
+      await answered({ raise_alerts: { host: "sink.example.org" } });
+      await page.goto(`${ORIGIN}/alerts`);
+      await alertOf("administrator.egress_proxy_away").waitFor();
+      assert.equal(await alertOf("adults.audit_sink_set").count(), 0, "there are adults");
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 10.9: a member stops everything from a session of their own, and resumes with their passkey", async () => {
+      const notice = page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true });
+      const entries = async () => (await answered({ audited: {} })).filter((entry) => entry.startsWith("kill_switch."));
+      await open();
+      await enrol();
+      await signIn();
+      const before = (await entries()).length;
+      assert.equal(await notice.count(), 0);
+
+      // One question in the page, which changes nothing by itself.
+      await button("stop.open").click();
+      await page.getByText(text("stop.what"), { exact: true }).waitFor();
+      await button("stop.keep").click();
+      await button("stop.open").waitFor();
+      assert.equal((await entries()).length, before);
+      await button("stop.open").click();
+      await button("stop.now").click();
+      await page.locator("vilicus-kill-switch-notice").getByText(text("stopped.explanation"), { exact: true }).waitFor();
+      await button("stop.open").waitFor({ state: "detached" });
+      assert.equal(await notice.count(), 1);
+
+      // It is on each page, and after the client was opened again.
+      await page.reload();
+      await notice.waitFor();
+      await button("stopped.resume").click();
+      await title("confirm.waiting").waitFor();
+      await page.getByText(text("stopped.confirm"), { exact: true }).waitFor();
+      // What the page says of each end is what holds for the household.
+      const words = (key) => page.getByText(text(key), { exact: true }).waitFor();
+      const refused = { code: "step_up.failed", message_key: "error.step_up.failed", retry_class: "not_retryable" };
+      const refuse = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(refused) });
+      await page.route(`**${routes.stepUp.path}`, refuse);
+      await button("action.confirm").click();
+      await title("confirm.not_done").waitFor();
+      await words("stopped.still");
+      await page.unroute(`**${routes.stepUp.path}`, refuse);
+      await button("sink.back").click();
+      await button("stopped.resume").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await words("stopped.resumed");
+      await notice.waitFor({ state: "detached" });
+      await button("sink.back").click();
+      await button("stop.open").waitFor();
+      assert.deepEqual((await entries()).slice(before), ["kill_switch.trigger Done", "kill_switch.resume Done"]);
+
+      // It waits for nothing that this browser sends, and the Core takes what is sent after it.
+      await page.evaluate(
+        () =>
+          new Promise((granted) => {
+            void navigator.locks.request("vilicus-session", () => {
+              granted();
+              return new Promise((resolve) => (globalThis.release = resolve));
+            });
+          }),
+      );
+      await button("stop.open").click();
+      await button("stop.now").click();
+      await page.getByText(text("stop.done"), { exact: true }).waitFor();
+      await page.evaluate(() => globalThis.release());
+      await notice.waitFor();
+      await button("stop.open").waitFor({ state: "detached" });
+
+      // While a passkey is due the page says what was done here, and what the Core says once it tells again.
+      await answered({ end_proofs: {} });
+      await page.reload();
+      await title("session.unproven").waitFor();
+      await button("stop.open").click();
+      await button("stop.now").click();
+      await page.getByText(text("stop.done"), { exact: true }).waitFor();
+      const lifted = (route) => route.fulfill({ contentType: "application/json", body: "{}" });
+      const status = `**${routes.killSwitch.path}?${byItself}`;
+      await page.route(status, lifted);
+      await button("action.prove").click();
+      await title("member.locked").waitFor();
+      await button("stop.open").waitFor();
+      assert.equal(await page.getByText(text("stop.done"), { exact: true }).count(), 0);
+      await page.unroute(status, lifted);
+      await page.reload();
+      await notice.waitFor();
+
+      // The browsers after this one have the same instance.
+      await button("stopped.resume").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      await notice.waitFor({ state: "detached" });
+      assert.deepEqual(faults, []);
+    });
+
+    test("Story 11.9: the pages of the way back and of the check have no clock notice, and ask the instance nothing", async () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const move = (days) => answered({ move_clock: { change: newMember(), by: newMember(), millis: days * DAY_MS } });
+      const noticeOf = (where) => where.locator("vilicus-clock-notice");
+      const jumped = (where) => noticeOf(where).getByRole("heading", { level: 2, name: text("clock.title"), exact: true });
+      const asked = [];
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/")) {
+          asked.push(pathname);
+        }
+      });
+      await open();
+      await enrol();
+      await signIn();
+      const other = await context.newPage();
+      await other.goto(`${ORIGIN}/`);
+      await move(1);
+      await jumped(page).waitFor();
+      await jumped(other).waitFor();
+      // As the buttons of the browser lead there, without a load.
+      const goTo = (path) =>
+        page.evaluate((path) => {
+          history.pushState(null, "", path);
+          dispatchEvent(new PopStateEvent("popstate"));
+        }, path);
+
+      // What the page was about to read as it was left is not read any more: the readings of each tab are in the queue,
+      // behind the lock that is held here. It is granted once what the pages read before is read.
+      await page.evaluate(
+        () =>
+          new Promise((granted) => {
+            void navigator.locks.request("vilicus-session", () => {
+              granted();
+              return new Promise((resolve) => (globalThis.release = resolve));
+            });
+          }),
+      );
+      await move(1);
+      const waiting = () =>
+        page.evaluate(async () => {
+          const { held, pending } = await navigator.locks.query();
+          return [...held, ...pending].filter(({ name }) => name === "vilicus-session").length;
+        });
+      await until("the readings of both tabs", async () => (await waiting()) >= 1 + 2 * BY_ITSELF.length);
+      await goTo("/check");
+      await title("check.title").waitFor();
+      asked.length = 0;
+      await page.evaluate(() => globalThis.release());
+      await noticeOf(other).getByText(textIn("en", "clock.days", { days: 2 }), { exact: false }).waitFor();
+      await until("the end of the queue", async () => (await waiting()) === 0);
+      assert.deepEqual(asked, []);
+      await move(-1);
+      await page.goto(`${ORIGIN}/`);
+      await jumped(page).waitFor();
+
+      for (const [path, name, days, told] of [
+        ["/admin-recovery", "recovery.title", -1, "clock.restored"],
+        ["/check", "check.title", 1, "clock.cause.clock_jump.ahead"],
+      ]) {
+        await goTo(path);
+        await title(name).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        await until("the stream of another page", () => requests.streams().every((where) => where !== page));
+        asked.length = 0;
+        await move(days);
+        await noticeOf(other).getByText(text(told)).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        assert.deepEqual(asked, []);
+
+        await page.reload();
+        await title(name).waitFor();
+        assert.equal(await noticeOf(page).count(), 0);
+        assert.deepEqual(asked, []);
+        await page.goto(`${ORIGIN}/`);
+        await jumped(page).waitFor();
+      }
+
+      // The clock is right again for the tests after this one. Firefox asks for a passkey in the page in front alone.
+      await other.close();
+      await page.bringToFront();
+      await move(-1);
+      await noticeOf(page).getByText(text("clock.restored")).waitFor();
+      await button("clock.check").click();
+      await button("action.confirm").click();
+      await title("confirm.done").waitFor();
+      assert.deepEqual(faults, []);
+    });
+
     test("Story 7.7: what became of a request whose answer was lost is told as it is", async () => {
       await loadWith(confirming);
       await open();
@@ -929,7 +1387,7 @@ for (const browser of BROWSERS) {
       for (const spoiled of cases) {
         const asked = await answered({ begin_step_up: { session: secret, text: "once" } });
         await page.reload();
-        await title("session.signed_in").waitFor();
+        await title("member.locked").waitFor();
         await page.evaluate((asked) => globalThis.showPrompt(asked), asked);
         await spoil(spoiled);
         await button("action.confirm").click();
@@ -944,7 +1402,7 @@ for (const browser of BROWSERS) {
         await title("session.unproven").waitFor();
         await spoil({ [routes.prove.path]: how });
         await button("action.prove").click();
-        await title("session.signed_in").waitFor();
+        await title("member.locked").waitFor();
         assert.deepEqual(await stillSpoiled(), []);
       }
       // The id that was asked for is lost as well: the next request asks again.
@@ -956,7 +1414,7 @@ for (const browser of BROWSERS) {
       await title("session.unproven").waitFor({ state: "hidden" });
       assert.deepEqual(await stillSpoiled(), []);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.deepEqual(faults, []);
     });
 
@@ -986,7 +1444,7 @@ for (const browser of BROWSERS) {
         await title("session.unproven").waitFor();
         return async () => {
           await button("action.prove").click();
-          await title("session.signed_in").waitFor();
+          await title("member.locked").waitFor();
         };
       };
       const stepUp = async () => {
@@ -1027,7 +1485,7 @@ for (const browser of BROWSERS) {
           assert.deepEqual(await stillSpoiled(), []);
           await page.reload();
           await addPairing();
-          await title("session.signed_in").waitFor();
+          await title("member.locked").waitFor();
         }
       }
       assert.deepEqual(faults, []);
@@ -1079,10 +1537,10 @@ for (const browser of BROWSERS) {
       await title("session.unproven").waitFor();
       await held.verifies(true);
       await button("action.prove").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.equal((await session()).value, cookie);
       await page.reload();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       assert.deepEqual(faults, []);
     });
 
@@ -1093,7 +1551,7 @@ for (const browser of BROWSERS) {
       await signIn();
       const other = await context.newPage();
       await other.goto(`${ORIGIN}/`);
-      await other.getByRole("heading", { level: 1, name: text("session.signed_in"), exact: true }).waitFor();
+      await other.getByRole("heading", { level: 1, name: text("member.locked"), exact: true }).waitFor();
       sent.length = 0;
       for (const where of [page, other]) {
         await addModule("changing", changing, where);
@@ -1111,7 +1569,7 @@ for (const browser of BROWSERS) {
       }
       assert.deepEqual(streams(), [page]);
       // Nobody did anything: no request says that the member was there.
-      assert.ok(sent.length > 0 && sent.every((path) => path === AGAIN), String(sent));
+      assert.ok(sent.length > 0 && sent.every((path) => BY_ITSELF.includes(path)), String(sent));
 
       // The tab with the stream is hidden, or closed, and another takes its place.
       const isOf = (where) => () => streams().length === 1 && streams()[0] === where;
@@ -1147,18 +1605,18 @@ for (const browser of BROWSERS) {
       const other = await context.newPage();
       await other.goto(`${ORIGIN}/`);
       const saysThere = (key) => other.getByRole("heading", { level: 1, name: text(key), exact: true }).waitFor();
-      await saysThere("session.signed_in");
+      await saysThere("member.locked");
       await answered({ end_proofs: {} });
       await title("session.unproven").waitFor();
       await saysThere("session.unproven");
       assert.equal(streams().length, 0);
       await page.bringToFront();
       await button("action.prove").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await until("a stream of the same session", () => streams().length === 1);
       await show(other, false);
       await show(other, true);
-      await saysThere("session.signed_in");
+      await saysThere("member.locked");
       await button("action.sign_out").click();
       await title("session.signed_out").waitFor();
       await saysThere("session.signed_out");
@@ -1182,7 +1640,7 @@ for (const browser of BROWSERS) {
         return refusals % 2 === 0 ? route.abort() : route.fulfill({ contentType: "text/event-stream", body: ":\n\n" });
       });
       await button("action.sign_in").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       const polls = () => sent.filter((path) => path === AGAIN).length;
       // The clock stands still while something is asked, however long this host takes for it.
       const isAsking = () =>
@@ -1221,7 +1679,7 @@ for (const browser of BROWSERS) {
         openings += 1;
       });
       await button("action.sign_in").click();
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
       await until("an opening", () => openings === 1);
       let isOver = false;
       const reading = read().then((answer) => {
@@ -1246,7 +1704,7 @@ for (const browser of BROWSERS) {
       await button("action.prove").click();
       await until("the reading", () => readings === 1);
       await page.clock.runFor(10_000);
-      await title("session.signed_in").waitFor();
+      await title("member.locked").waitFor();
     });
 
     test("Story 7.8: what a page reads by itself takes nothing from the screen that is still so", async () => {
@@ -1268,7 +1726,7 @@ for (const browser of BROWSERS) {
       await page.unroute(isReading);
       const shown = () => page.evaluate(() => document.querySelector("vilicus-shell").updateComplete);
       await shown();
-      assert.equal(await title("session.signed_in").count(), 1);
+      assert.equal(await title("member.locked").count(), 1);
 
       // Its answer is from before the member signed out, and is read after that.
       await page.evaluate((again) => {

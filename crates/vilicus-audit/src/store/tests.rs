@@ -4,9 +4,11 @@
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use vilicus_proto::audit::{AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash};
+use vilicus_proto::audit::{
+    AuditDestination, AuditEntry, AuditIdentifiers, AuditOutcome, ParametersHash,
+};
 use vilicus_proto::message::Message;
-use vilicus_types::{ActionName, Principal, Taint, Tier};
+use vilicus_types::{ActionName, ErrorCode, InstanceName, Principal, Taint, Tier};
 
 use super::*;
 
@@ -67,6 +69,8 @@ pub(crate) fn entry(last: u8) -> AuditEntry {
         identifiers: AuditIdentifiers::default(),
         parameters: ParametersHash([3; 32]),
         destination: None,
+        own_delay: None,
+        accepted_swap: None,
         taint: Taint::Trusted,
         outcome: AuditOutcome::Done,
     }
@@ -269,6 +273,89 @@ fn a_log_says_whether_it_has_a_place_it_gave() {
 
     let mut keyless = Store::new(directory, None);
     assert_eq!(compare(&mut keyless, None), Err(AuditError::NoKey));
+}
+
+/// Story 11.6: root learns which of many places the log has, and of which log.
+#[test]
+fn root_learns_which_places_a_log_has() {
+    let (_, mut store) = begun("has");
+    let (opening, start) = status(&mut store).expect("open");
+    let first = append(&mut store, 1).expect("recorded");
+    let second = append(&mut store, 2).expect("recorded");
+    let other = AuditPosition {
+        hash: second.hash,
+        ..first
+    };
+    let ahead = AuditPosition {
+        sequence: 3,
+        ..second
+    };
+    let store = Mutex::new(store);
+    let asked = |places: &[AuditPosition]| {
+        let asked = AuditAdminRequest::Has(places.to_vec());
+        let Message::Request(request) = asked.message(id(9)) else {
+            panic!("no request")
+        };
+        Store::administer(&store, request)
+    };
+    let expected = AuditAdminReply::Has {
+        log: opening.log,
+        has: vec![true, false, true, false, true],
+    };
+    assert_eq!(asked(&[start, other, first, ahead, second]), Ok(expected));
+    held(&store).close();
+    assert_eq!(asked(&[first]), Err(AuditError::NotRecorded));
+}
+
+/// Story 11.6, AC3: whoever has the audit key writes another chain that is whole, of the same log and as long, and only
+/// the places that the sink was sent before tell: those up to the change are still there, and none after it.
+#[test]
+fn a_log_rewritten_under_its_key_has_not_the_places_it_gave() {
+    let (directory, opening, places) = closed_with("rewritten", 6);
+    let mut records = verified_records(&directory);
+    let AuditRecord::Entry(changed) = &mut records[4] else {
+        panic!("an entry")
+    };
+    changed.outcome = AuditOutcome::Refused(vilicus_types::ErrorCode::from_static("test.other"));
+
+    let forged = super::tests::directory("forged");
+    let keys = keys(7);
+    let encoded = |record: &AuditRecord| CanonicalBytes::encode(record).expect("encoded");
+    let first = encoded(&records[0]);
+    let chain = Box::new(Chain(keys.chain.clone()));
+    let mut log = create_audit(
+        &forged,
+        &keys.database,
+        chain,
+        opening.log,
+        first.as_bytes(),
+    )
+    .expect("begun");
+    for record in &records[1..] {
+        let AuditRecord::Entry(entry) = record else {
+            panic!("an entry")
+        };
+        let content = encoded(record);
+        log.append(entry.id, content.as_bytes()).expect("added");
+    }
+    log.close().expect("closed");
+    fs::rename(
+        forged.join(AUDIT_FILE_NAME),
+        directory.join(AUDIT_FILE_NAME),
+    )
+    .expect("put in its place");
+
+    let store = store(&directory);
+    let Ok(AuditFinding::Whole { log, head }) = check_chain(&store, None) else {
+        panic!("nothing in the file tells")
+    };
+    assert_eq!((log, head.sequence), (opening.log, 6));
+    let Message::Request(request) = AuditAdminRequest::Has(places).message(id(9)) else {
+        panic!("no request")
+    };
+    let answer = Store::administer(&store, request);
+    let has = vec![true, true, true, true, false, false, false];
+    assert_eq!(answer, Ok(AuditAdminReply::Has { log, has }));
 }
 
 /// The files are looked at before anything is said of them, also when no place was given: the pages that this
@@ -506,10 +593,10 @@ fn check_chain(
 ) -> Result<AuditFinding, AuditError> {
     let mut step = AuditCheckStep { after: None, noted };
     loop {
-        match Store::check_chain(store, step, AT_ONCE)? {
+        match Store::check_chain(store, step, AT_ONCE, "root")? {
             AuditAdminReply::CheckedTo(place) => step.after = Some(place),
             AuditAdminReply::Found(finding) => return Ok(finding),
-            other @ AuditAdminReply::Status { .. } => panic!("{other:?}"),
+            other => panic!("{other:?}"),
         }
     }
 }
@@ -646,7 +733,7 @@ fn a_log_that_is_gone_is_a_break_for_whoever_knew_it() {
         after: Some(places[1]),
         noted: None,
     };
-    let found = Store::check_chain(&later, step, AT_ONCE);
+    let found = Store::check_chain(&later, step, AT_ONCE, "root");
     assert_eq!(found, gone.map(AuditAdminReply::Found), "between two steps");
 
     fs::write(directory.join(AUDIT_FILE_NAME), b"").expect("emptied");
@@ -763,11 +850,11 @@ fn a_check_holds_the_store_for_its_time() {
     };
     let mut step = AuditCheckStep::default();
     for place in &places {
-        let answer = Store::check_chain(&store, step, times);
+        let answer = Store::check_chain(&store, step, times, "root");
         assert_eq!(answer, Ok(AuditAdminReply::CheckedTo(*place)));
         step.after = Some(*place);
     }
-    let answer = Store::check_chain(&store, step, times);
+    let answer = Store::check_chain(&store, step, times, "root");
     let is_whole = |head| matches!(head, AuditFinding::Whole { head, .. } if head == places[2]);
     assert!(matches!(answer, Ok(AuditAdminReply::Found(found)) if is_whole(found)));
 }
@@ -786,6 +873,161 @@ fn a_check_ends_when_its_time_is_over() {
     };
     assert_eq!(last, turns);
     assert!((1..=4).contains(&turns), "{turns}");
+}
+
+fn reading(member: u8, before: Option<u64>, most: u16) -> AuditReading {
+    AuditReading {
+        member: id(member),
+        before,
+        most,
+    }
+}
+
+fn of_member(number: u8, member: u8) -> AuditEntry {
+    AuditEntry {
+        member: Some(id(member)),
+        ..entry(number)
+    }
+}
+
+fn ids(page: &AuditPage) -> Vec<Id> {
+    page.entries.iter().map(|entry| entry.id).collect()
+}
+
+/// Story 11.10, AC2: what leaves the writer for a member is what concerns them, the last one first.
+#[test]
+fn a_member_is_given_what_concerns_them_alone() {
+    let (_directory, mut store) = begun("read-own");
+    let entries = [
+        of_member(1, 200),
+        of_member(2, 201),
+        AuditEntry {
+            principal: Principal::Cli,
+            member: None,
+            action: ActionName::from_static("instance.status"),
+            ..entry(3)
+        },
+        AuditEntry {
+            principal: Principal::AiTask,
+            outcome: AuditOutcome::Refused(ErrorCode::from_static("policy.denied")),
+            ..of_member(4, 200)
+        },
+        AuditEntry {
+            principal: Principal::AiTask,
+            ..of_member(5, 201)
+        },
+        AuditEntry {
+            principal: Principal::AiTask,
+            member: None,
+            ..entry(6)
+        },
+        AuditEntry {
+            destination: Some(AuditDestination {
+                host: InstanceName::new("push.home.arpa").expect("a name"),
+                port: 443,
+                range: None,
+            }),
+            action: ActionName::from_static("instance.name_private_destination"),
+            ..of_member(7, 201)
+        },
+        AuditEntry {
+            principal: Principal::Cli,
+            member: None,
+            action: ActionName::from_static("member.find"),
+            ..entry(8)
+        },
+    ];
+    for entry in &entries {
+        store.serve(request(entry.clone())).expect("recorded");
+    }
+    let (opening, head) = status(&mut store).expect("open");
+    let store = Mutex::new(store);
+    let page = |member| {
+        let asked = AuditRequest::read(id(9), reading(member, None, 25));
+        let Message::Request(asked) = asked else {
+            panic!("a request");
+        };
+        match Store::serve_core(&store, asked).expect("read") {
+            AuditReply::Read(page) => page,
+            other => panic!("{other:?}"),
+        }
+    };
+    let own = page(200);
+    assert_eq!((own.log, own.end, own.reached), (opening.log, head, 0));
+    let expected = [6, 3, 2, 0].map(|place: usize| entries[place].clone());
+    assert_eq!(own.entries, expected);
+    assert_eq!(ids(&page(201)), [7, 5, 3, 2].map(id));
+    // Somebody the log never named.
+    assert_eq!(ids(&page(202)), [7, 3].map(id));
+}
+
+/// Pages follow one another without a gap and without an entry twice, whatever is added between two of them.
+#[test]
+fn pages_stay_right_while_entries_are_added() {
+    let (_directory, mut store) = begun("read-pages");
+    for number in 1..=60 {
+        let member = if number % 3 == 0 { 201 } else { 200 };
+        let entry = of_member(number, member);
+        store.serve(request(entry)).expect("recorded");
+    }
+    let store = Mutex::new(store);
+    let (mut before, mut read, mut added) = (None, Vec::new(), 100);
+    loop {
+        let page = Store::read(&store, reading(200, before, 7), CheckTimes::READING);
+        let page = page.expect("read");
+        assert!(page.entries.len() <= 7);
+        read.extend(ids(&page));
+        added += 1;
+        let new = request(of_member(added, 200));
+        Store::held(&store).serve(new).expect("recorded");
+        if page.reached == 0 {
+            break;
+        }
+        before = Some(page.reached);
+    }
+    let expected: Vec<Id> = (1..=60).rev().filter(|n| n % 3 != 0).map(id).collect();
+    assert_eq!(read, expected);
+}
+
+/// A step of a reading ends when its time is over, with what it found, which may be nothing, and says up to where it
+/// looked: a member of whom the log says little does not hold it.
+#[test]
+fn a_reading_ends_when_its_time_is_over() {
+    let (_directory, mut store) = begun("read-time");
+    store.serve(request(of_member(1, 200))).expect("recorded");
+    for number in 2..=6 {
+        store
+            .serve(request(of_member(number, 201)))
+            .expect("recorded");
+    }
+    let store = Mutex::new(store);
+    let times = CheckTimes {
+        step: Duration::ZERO,
+        hold: Duration::ZERO,
+    };
+    let step = |before| {
+        let page = Store::read(&store, reading(200, before, 25), times).expect("read");
+        (page.reached, ids(&page))
+    };
+    let mut before = None;
+    for expected in (2..=6).rev() {
+        assert_eq!(step(before), (expected, vec![]));
+        before = Some(expected);
+    }
+    assert_eq!(step(before), (0, vec![id(1)]));
+}
+
+/// Without a key or without a log, nothing is said to be in it.
+#[test]
+fn what_cannot_be_read_is_not_said_to_be_empty() {
+    let read = |store: Store| {
+        let store = Mutex::new(store);
+        Store::read(&store, reading(200, None, 25), CheckTimes::READING)
+    };
+    let no_key = Store::new(directory("read-no-key"), None);
+    assert_eq!(read(no_key), Err(AuditError::NoKey));
+    let no_log = Store::new(directory("read-no-log"), Some(keys(7)));
+    assert_eq!(read(no_log), Err(AuditError::NoLog));
 }
 
 /// D174 has the figures: how long the check of a million entries takes, and how long it keeps an entry waiting.
@@ -817,7 +1059,8 @@ fn how_long_a_large_log_takes() {
             let (begun, mut steps, mut longest) = (Instant::now(), 0, Duration::ZERO);
             loop {
                 let step_begun = Instant::now();
-                let answer = Store::check_chain(&store, step, CheckTimes::WRITER).expect("checked");
+                let answer =
+                    Store::check_chain(&store, step, CheckTimes::WRITER, "root").expect("checked");
                 (steps, longest) = (steps + 1, longest.max(step_begun.elapsed()));
                 match answer {
                     AuditAdminReply::CheckedTo(place) => step.after = Some(place),

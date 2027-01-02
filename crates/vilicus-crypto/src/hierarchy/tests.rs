@@ -11,6 +11,7 @@ use super::*;
 use crate::hierarchy::sealed::token;
 use crate::member_auth;
 use crate::member_auth::tests::derivations as member_auth_derivations;
+use crate::plugin_state::PluginStateKey;
 use crate::test_support::hex;
 use crate::wrapper::{Kdf, KekDerivation};
 use crate::wrapper_set::WrapperSetKey;
@@ -70,7 +71,7 @@ fn each_derivation_matches_a_known_answer() {
     };
     let audit = AuditKey { key: key_of(root) };
     let tasks = ModuleName::from_static("tasks");
-    let cases: [(&str, [u8; 32]); 10] = [
+    let cases: [(&str, [u8; 32]); 11] = [
         (
             "b421e6334792c6e038b770df07a85de3f5d84555ea420138d7b525cfdb85b9f8",
             bytes_of(&instance.home_partition_root().expect("home root")),
@@ -90,6 +91,10 @@ fn each_derivation_matches_a_known_answer() {
         (
             "4d6d499070e89d60af2e2d99beec5949e2e648d58946094e165a8a99b94cb60f",
             bytes_of(&instance.audit_spool_key().expect("spool key")),
+        ),
+        (
+            "812f29f7da70cdafc84bd245e58dcedafd66a5801931800df87865fbb3929acf",
+            bytes_of(&instance.audit_sink_key().expect("sink key")),
         ),
         (
             "a3a285aba2422c1fac9dede6dd1e169203868e5af031a3d72920a3e5d3d4cef4",
@@ -236,10 +241,12 @@ fn every_label() -> Vec<(Label, Role)> {
         Role::AuditParametersKey,
     ));
     labels.push((crate::audit_spool::AUDIT_SPOOL_ENTRY, Role::AuditSpoolKey));
+    labels.push((crate::audit_sink::AUDIT_SINK_RECORD, Role::AuditSinkKey));
     for domain in [
         crate::login_challenge::LOGIN_CHALLENGE_DOMAIN,
         crate::login_challenge::DEVICE_NONCE_DOMAIN,
         crate::login_challenge::SESSION_PROOF_DOMAIN,
+        crate::login_challenge::PASSKEY_CHECK_DOMAIN,
     ] {
         labels.push((domain, Role::LoginChallengeKey));
     }
@@ -496,6 +503,23 @@ fn a_new_credential_key_is_written_once_and_read_back() {
     }
 }
 
+/// D197: a key that is sealed again is the one that was opened, and no other is taken for it.
+#[test]
+fn a_credential_key_that_is_sealed_again_is_told_from_another() {
+    let read = |bytes: &[u8]| NewCredentialKey::from_opened_credential(&mut &bytes[..]);
+    let opened = read(&[0x42; 32]).expect("a key");
+    let mut other = [0x42; 32];
+    assert_eq!(opened.is_same_as(&read(&other).expect("a key")), Ok(true));
+    other[31] ^= 1;
+    assert_eq!(opened.is_same_as(&read(&other).expect("a key")), Ok(false));
+    let mut written = Vec::new();
+    opened.hand_to(&mut written).expect("written");
+    assert_eq!(written, [0x42; 32]);
+    for refused in [&[0x42; 31][..], &[0x42; 33], &[]] {
+        assert_eq!(read(refused).err(), Some(CryptoError::CredentialLength));
+    }
+}
+
 /// A pipe nobody reads any more is an error, not a key taken for sealed.
 #[test]
 fn a_new_credential_key_nobody_takes_is_an_error() {
@@ -584,9 +608,27 @@ fn produced_role(derivation: &Derivation) -> Role {
             instance.audit_spool_key().expect("spool key");
             <AuditSpoolKey as HoldsKey>::ROLE.expect("a role")
         }
+        Role::InstanceKey if label == AUDIT_SINK_KEY.label.as_str() => {
+            instance.audit_sink_key().expect("sink key");
+            <AuditSinkKey as HoldsKey>::ROLE.expect("a role")
+        }
         Role::InstanceKey if label == INSTANCE_BACKUP_COMMITMENT_KEY.label.as_str() => {
             instance.backup_commitment_key().expect("commitment key");
             <BackupCommitmentKey as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::InstanceKey if label == INSTANCE_PLUGIN_STATE_ROOT.label.as_str() => {
+            instance.plugin_state_root().expect("a root");
+            <PluginStateRoot as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::MemberDek if label == MEMBER_PLUGIN_STATE_ROOT.label.as_str() => {
+            let root = dek(root, member(), 1).plugin_state_root();
+            root.expect("a root");
+            <PluginStateRoot as HoldsKey>::ROLE.expect("a role")
+        }
+        Role::PluginStateRoot => {
+            let root = instance.plugin_state_root().expect("a root");
+            root.store_key(member(), 0).expect("a store key");
+            <PluginStateKey as HoldsKey>::ROLE.expect("a role")
         }
         Role::AuditKey if label == AUDIT_BACKUP_COMMITMENT_KEY.label.as_str() => {
             audit.backup_commitment_key().expect("commitment key");

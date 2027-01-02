@@ -146,6 +146,10 @@ client_errors! {
         SetupCodeUsed: "setup.code_used", NotRetryable;
         /// Too many setup codes came from this address. The next one is looked at in a while.
         SetupTooManyTries: "setup.too_many_tries", Retryable;
+        /// What was typed is no pairing code: digits are missing, or there are too many.
+        PairingCodeMistyped: "pairing.code_mistyped", NotRetryable;
+        /// The pairing code is not one that waits. Whether it is wrong, over, used or never was one is not said.
+        PairingCodeRefused: "pairing.code_refused", NotRetryable;
         /// This browser does not have the setup any more: it takes a new setup code.
         SetupSessionEnded: "setup.session_ended", NotRetryable;
         /// The instance cannot have this name: it is no name of the DNS with a dot in it.
@@ -159,6 +163,34 @@ client_errors! {
         SecretNotCopied: "setup.secret_not_copied", NotRetryable;
         /// The secret that was shown is over: another one was made, or the server was started again. Nothing was stored.
         SecretOver: "setup.secret_over", NotRetryable;
+        /// Nobody can be shown by this name: it is empty, too long, or has characters that show nothing.
+        MemberNameRefused: "member.name", NotRetryable;
+        /// The passphrase is too short.
+        PassphraseTooShort: "passphrase.too_short", NotRetryable;
+        /// The passphrase is longer than one may be.
+        PassphraseTooLong: "passphrase.too_long", NotRetryable;
+        /// The passphrase has a character that cannot be typed again for certain.
+        PassphraseCharacter: "passphrase.character", NotRetryable;
+        /// The passphrase would be guessed.
+        PassphraseGuessable: "passphrase.too_guessable", NotRetryable;
+        /// It is the passphrase there is already. Nothing changed.
+        PassphraseUnchanged: "passphrase.unchanged", NotRetryable;
+        /// The data of the member has to be unlocked for this, and stays so until it is confirmed.
+        OwnDataLocked: "unlock.needed", NotRetryable;
+        /// The passphrase did not open the data. The next try has to wait a moment, longer each time.
+        PassphraseRefused: "unlock.passphrase", NotRetryable;
+        /// It was the last wrong one that a passkey is good for: the member shows with a passkey that it is them.
+        PassphraseTriesUsed: "unlock.tries_used", NotRetryable;
+        /// A wrong passphrase came just before. Nothing was looked at.
+        UnlockTooSoon: "unlock.too_soon", Retryable;
+        /// The member unlocks already, in another tab or browser.
+        UnlockInFlight: "unlock.in_flight", Retryable;
+        /// The member was locked while the unlock went on: nothing was unlocked.
+        LockedMeanwhile: "unlock.locked_meanwhile", NotRetryable;
+        /// Nobody can choose this window: it is no time, or longer than a day.
+        UnlockWindowRefused: "unlock.window", NotRetryable;
+        /// The stored keys are not what the Core wrote. Nothing was opened, and every adult is told.
+        KeysRefused: "unlock.keys_refused", NotRetryable;
         /// The push server has no name of the DNS, or a port that is none.
         PushHostRefused: "push.host", NotRetryable;
         /// The topic has characters that no topic has, or too many.
@@ -181,8 +213,27 @@ client_errors! {
         /// The passkey signed, and can be copied where it could not when it was registered, or the other way round:
         /// it is refused for good, and its member registers it again.
         PasskeyChanged: "passkey.changed", NotRetryable;
+        /// It is the only passkey there is. Another one is added first.
+        PasskeyLast: "passkey.last", NotRetryable;
+        /// The removal of a passkey was confirmed with that very passkey: another one confirms it, which stays and so has to
+        /// work. Nothing changed.
+        PasskeyConfirmsItself: "passkey.confirms_itself", NotRetryable;
+        /// Root is about to check the passkey there is, so none is added or removed before that is over.
+        AccountBeingChecked: "account.being_checked", NotRetryable;
         /// The challenge is over, or was used. A login begins again with another.
         LoginExpired: "login.expired", NotRetryable;
+        /// Root has yet to see who signs in there, and that check did not come so far.
+        LoginUnchecked: "login.unchecked", NotRetryable;
+        /// The passkey is that of the administrator, and no command at the host waits for its number.
+        CheckNotAwaited: "check.not_awaited", NotRetryable;
+        /// The passkey given to the check signed, and is that of a member, not of the administrator.
+        CheckOfMember: "check.of_member", NotRetryable;
+        /// The passkey is that of the administrator, and its counter did not go up: there may be a copy of it.
+        CheckPasskeyCopied: "check.passkey_copied", NotRetryable;
+        /// Nobody admitted the member to the household yet, so their keys cannot be written. Nothing changed.
+        NotAdmitted: "passphrase.not_admitted", NotRetryable;
+        /// The disk has no room for the files of the member under another key. Nothing changed.
+        NoRoomForKeys: "passphrase.no_room", NotRetryable;
         /// The registration is over, or was ended before.
         RegistrationExpired: "registration.expired", NotRetryable;
         /// The passkey cannot be registered. Which check refused it is in the audit log.
@@ -228,10 +279,43 @@ client_errors! {
         DestinationPortRefused: "private_destination.port", NotRetryable;
         /// The range is not one of a private network, or is not written as its first address and its length.
         DestinationRangeRefused: "private_destination.range", NotRetryable;
+        /// The keys on the server are of a household that `core.db` does not know, as after a restore that put back one of the
+        /// two files alone. Nobody is enrolled beside it.
+        OtherHousehold: "setup.other_household", NotRetryable;
         /// There are as many private destinations as there may be.
         DestinationsFull: "private_destination.too_many", NotRetryable;
         /// There is no such private destination.
         DestinationUnknown: "private_destination.unknown", NotRetryable;
+        /// What was asked about somebody who was added is settled already: they were refused, or an adult answers for them.
+        AdditionOver: "member_addition.over", NotRetryable;
+        /// They were admitted meanwhile, and have what the household shares.
+        AdditionAdmitted: "member_addition.admitted", NotRetryable;
+        /// The address of a remote audit sink is not one the server takes.
+        SinkUrlRefused: "audit_sink.url", NotRetryable;
+        /// There is no such remote audit sink.
+        SinkUnknown: "audit_sink.unknown", NotRetryable;
+        /// The audit log cannot be read now, or nobody can tell what is in it. Nothing is lost of it by that.
+        AuditLogUnread: "audit_log.unread", Retryable;
+        /// The member reads the audit log already, in another tab or browser.
+        AuditLogInFlight: "audit_log.in_flight", Retryable;
+        /// The member reads the audit log only while their data is unlocked.
+        AuditLogLocked: "audit_log.locked", NotRetryable;
+        /// The server does not know any more where this page of the audit log begins: the member begins with the last
+        /// entries again.
+        AuditLogPageOver: "audit_log.page_over", NotRetryable;
+        /// The security delays are not suspended: there is nothing to acknowledge.
+        ClockNotSuspended: "clock.not_suspended", NotRetryable;
+        /// The clock moved again, or the server was restarted, since the suspension was shown.
+        ClockMovedAgain: "clock.moved_again", NotRetryable;
+        /// It is for another adult to acknowledge: the account of this one is being recovered.
+        ClockNotTheirs: "clock.not_theirs", NotRetryable;
+        /// Everything is stopped, and that could not be stored: it lasts until the server restarts. Triggering again tries
+        /// to store it again.
+        KillSwitchNotKept: "kill_switch.not_kept", Retryable;
+        /// The kill switch was lifted, or triggered again, since it was shown.
+        KillSwitchChanged: "kill_switch.changed", NotRetryable;
+        /// It is for another adult to lift: this member is none, or their account is being recovered.
+        KillSwitchNotTheirs: "kill_switch.not_theirs", NotRetryable;
         /// It was confirmed, and is not known to be done.
         StepUpInDoubt: "step_up.in_doubt", UnknownOutcome;
     }

@@ -4,13 +4,21 @@ import { test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import {
+  ADDITION_ENDS,
   change,
+  isAnotherPasskey,
   isDeviceNonce,
   isInstanceState,
   isLoggedIn,
   isLoginChallenge,
   isLogoutScope,
+  isMemberList,
+  isDeviceList,
+  isRemovedDevice,
   isNamedDestinations,
+  isPassphraseNext,
+  isPendingAdditions,
+  isProfile,
   isRecoveryStep,
   isSessionState,
   isSetupMark,
@@ -21,15 +29,19 @@ import {
   isStepUpResult,
   read,
   readAtName,
+  isAuditView,
 } from "../src/api/request.ts";
+import { whoOf } from "../src/audit-who.ts";
 import { confirmationView } from "../src/confirmation.ts";
 import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
-import { isRecoveryCode, isToken, isTooLong, recoveryErrorKey } from "../src/recovery.ts";
-import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
+import { checkErrorKey } from "../src/check.ts";
+import { hostErrorKey, isRecoveryCode, isToken, isTooLong, keptShut, recoveryErrorKey } from "../src/recovery.ts";
+import { proofView, sessionView, signedOut, signInView, unproven, unsignedView } from "../src/session.ts";
 import {
   administratorErrorKey,
   codeErrorKey,
+  enrollStepErrorKey,
   firstSignInView,
   mayHaveOpened,
   newTopic,
@@ -40,12 +52,15 @@ import { isAskingAllowed } from "../src/setup-policy.ts";
 import { en } from "../src/text/en.ts";
 import { fr } from "../src/text/fr.ts";
 import { errorTextKey, unsignedTextKey } from "../src/text.ts";
+import { leftUntil, nextChange, windowsBeside } from "../src/window.ts";
 import * as samples from "./samples.generated.ts";
 
 const refused = (message_key, retry_class) => ({
   kind: "refused",
   error: { code: "newer.code", message_key, retry_class },
 });
+
+const MEMBER = { kind: "member", value: { name: "Ella", language: "en", window_minutes: 720, has_household: true } };
 
 test("an error is told by its key, and one that is not known by its retry class", () => {
   const key = (message_key, retry_class) => errorTextKey(refused(message_key, retry_class).error);
@@ -87,12 +102,15 @@ test("an answer is taken for one only when it is of its type", () => {
 test("the answers of a login are taken for ones only when they are of their types", () => {
   const cases = [
     [isLoginChallenge, { token: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
-    [isSessionState, { member: "a", proof_minutes: 15 }],
+    [isSessionState, { member: "a", account: MEMBER, proof_minutes: 15, notices: [] }],
     [isDeviceNonce, { token: "a", nonce: "a" }],
-    [isLoggedIn, { session: "a", state: { member: "a", proof_minutes: 15 } }],
+    [isLoggedIn, { session: "a", state: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }],
     [isLogoutScope, { kind: "this_session" }],
     [isStepUpPrompt, { request_id: "a", request: "a", challenge: "a", rp_id: "a", timeout_seconds: 1 }],
     [isNamedDestinations, { destinations: [{ host: "a", port: 1, range: "a", named_at: "a" }] }],
+    [isMemberList, { members: [{ name: "a", is_unlocked: true, is_suspended: false, is_waiting: false }] }],
+    [isDeviceList, { devices: [{ id: "a", paired_at: "a", is_signed_in: true, is_this: true }] }],
+    [isRemovedDevice, { was_this: false }],
     [isStepUpResult, { kind: "done" }],
   ];
   for (const [isAnswer, answer] of cases) {
@@ -103,6 +121,70 @@ test("the answers of a login are taken for ones only when they are of their type
       assert.ok(!isAnswer({ ...answer, [field]: undefined }), field);
     }
   }
+});
+
+test("Story 9.9: the profile, another passkey and what comes next of a passphrase are taken when they are of their types", () => {
+  const passkey = { credential: "AA", registered_at: "2026-12-31T00:00:00.000Z", is_synced: false };
+  const profile = { passkeys: [passkey], devices: 1 };
+  const destination = { host: "push.example.org", port: 443, language: "fr", confirmed_at: passkey.registered_at, is_failing: false };
+  for (const good of [profile, { ...profile, destination }, { ...profile, passkeys: [{ ...passkey, signed_in_at: passkey.registered_at }] }]) {
+    assert.ok(isProfile(good), JSON.stringify(good));
+  }
+  for (const [each, whole] of [[passkey, (one) => ({ ...profile, passkeys: [one] })], [destination, (one) => ({ ...profile, destination: one })], [profile, (one) => one]]) {
+    for (const field of Object.keys(each)) {
+      assert.ok(!isProfile(whole({ ...each, [field]: null })), field);
+    }
+  }
+  const another = {
+    registration: "AA", challenge: "AA", rp_id: "a", user_handle: "AA", algorithms: [{ kind: "es256" }], held: ["AA"], timeout_seconds: 300,
+  };
+  assert.ok(isAnotherPasskey(another));
+  for (const field of Object.keys(another)) {
+    assert.ok(!isAnotherPasskey({ ...another, [field]: null }), field);
+  }
+  assert.ok(!isAnotherPasskey({ ...another, held: [1] }));
+  const prompt = { request_id: "AA", request: "AA", challenge: "AA", rp_id: "a", timeout_seconds: 300 };
+  const shown = { secret: "R0000-11111", groups: [2] };
+  assert.ok(isPassphraseNext({ kind: "confirmed", value: prompt }) && isPassphraseNext({ kind: "recovery_secret", value: shown }));
+  for (const other of [null, {}, { kind: "confirmed", value: shown }, { kind: "recovery_secret", value: prompt }, { kind: "newer", value: prompt }]) {
+    assert.ok(!isPassphraseNext(other), JSON.stringify(other));
+  }
+  const state = { member: "AAAA", account: MEMBER, proof_minutes: 240 };
+  for (const kind of ["one_passkey", "no_destination"]) {
+    assert.ok(isSessionState({ ...state, notices: [{ kind }] }), kind);
+    assert.deepEqual(sessionView({ kind: "answered", answer: { ...state, notices: [{ kind }] } }).notices, [{ kind }]);
+  }
+  assert.ok(!isSessionState({ ...state, notices: [{ kind: "newer" }] }));
+});
+
+test("a member list is taken for one only when each member is whole", () => {
+  const whole = { name: "a", is_unlocked: true, is_suspended: false, is_waiting: false };
+  for (const field of Object.keys(whole)) {
+    assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
+  }
+});
+
+test("a device list is taken for one only when each device is whole, and one may never have been used", () => {
+  const whole = { id: "a", paired_at: "a", signed_in_at: "a", is_signed_in: true, is_this: false };
+  for (const field of Object.keys(whole)) {
+    const isTaken = isDeviceList({ devices: [whole, { ...whole, [field]: undefined }] });
+    assert.equal(isTaken, field === "signed_in_at", field);
+  }
+  assert.ok(!isDeviceList({ devices: [{ ...whole, signed_in_at: null }] }));
+});
+
+test("the additions are taken for ones only when each is whole, in a state that is known", () => {
+  const whole = { member: "a", name: "a", is_own: false, may_refuse: true, enrolled_at: "a", is_checked: true, state: { kind: "due" } };
+  const areTaken = (one) => isPendingAdditions({ additions: [whole, { ...whole, ...one }] });
+  for (const field of Object.keys(whole)) {
+    assert.ok(!areTaken({ [field]: undefined }), field);
+  }
+  for (const [kind, hasEnd] of Object.entries(ADDITION_ENDS)) {
+    assert.ok(areTaken({ state: { kind, value: { ends_at: "a" } } }), kind);
+    assert.equal(areTaken({ state: { kind } }), !hasEnd, kind);
+    assert.equal(areTaken({ state: { kind, value: {} } }), !hasEnd, kind);
+  }
+  assert.ok(!areTaken({ state: { kind: "newer" } }));
 });
 
 test("a change is sent once, as a call in JSON, and its id is another each time", async (context) => {
@@ -129,7 +211,7 @@ test("a change is sent once, as a call in JSON, and its id is another each time"
 const ended = { kind: "refused", error: { code: "session.ended", message_key: "error.session.ended", retry_class: "not_retryable" } };
 
 test("who is signed in is told, and what a member can do about it", () => {
-  assert.equal(sessionView({ kind: "answered", answer: { member: "a", proof_minutes: 15 } }).offer, "sign_out");
+  assert.equal(sessionView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }).offer, "unlock");
   assert.equal(sessionView(ended), signedOut);
   assert.equal(signedOut.offer, "sign_in");
   // What does not say that the session is over is not taken for that.
@@ -172,7 +254,7 @@ test("a browser that has nothing to sign with, or whose session is of no use to 
 });
 
 test("a member who is asked whether it is still them may try again, until the session is over", () => {
-  assert.equal(proofView({ kind: "answered", answer: { member: "a", proof_minutes: 15 } }).proofMinutes, 15);
+  assert.equal(proofView({ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }).proofMinutes, 15);
   for (const [outcome, explanation] of [
     [{ kind: "not_given" }, "passkey.not_given"],
     [coded("login.refused"), "error.login.refused"],
@@ -194,7 +276,7 @@ test("without a store nothing of a session is sent", async (context) => {
 
 test("each end of a sign-in has its text, and another try where one can help", () => {
   const cases = [
-    [{ kind: "answered", answer: { member: "a", proof_minutes: 15 } }, "session.signed_in.explanation", "sign_out"],
+    [{ kind: "answered", answer: { member: "a", account: MEMBER, proof_minutes: 15, notices: [] } }, "member.locked.explanation", "unlock"],
     [refused("error.login.refused", "not_retryable"), "error.login.refused", "sign_in"],
     [refused("error.login.expired", "not_retryable"), "error.login.expired", "sign_in"],
     [{ kind: "not_given" }, "passkey.not_given", "sign_in"],
@@ -237,6 +319,10 @@ test("Story 8.3: at the address the named instance sends the operator to its nam
     assert.deepEqual([moved.title, moved.offer, moved.host, moved.again], ["setup.named", "setup_moved", "home.example.org", "never"]);
     globalThis.location = { port: "" };
     assert.equal(setupView(outcome).title, "setup.admin_needed");
+    assert.equal(setupView(outcome).warning, undefined);
+    // Story 11.4, AC4.
+    outcome.answer.value.is_swap_accepted = true;
+    assert.equal(setupView(outcome).warning, "setup.swap_accepted");
   } finally {
     delete globalThis.location;
   }
@@ -246,13 +332,16 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   const cases = [
     [{ kind: "server", value: { has_code: false } }, "setup.server", "setup_server", "by_itself"],
     [{ kind: "server", value: { number: "004217", has_code: true } }, "setup.number", "setup_server", "by_itself"],
+    [{ kind: "signed_in" }, "setup.server", "setup_server", "by_itself"],
     [{ kind: "destination" }, "setup.destination", "setup_destination", "never"],
     [{ kind: "backup_secret" }, "setup.secret", "setup_secret", "never"],
+    [{ kind: "destination_again" }, "setup.destination_again", "destination_again", "never"],
     [{ kind: "first_member" }, "setup.finished", "finished", "when_seen"],
-    [undefined, "session.signed_in", "sign_out", "when_seen"],
+    [{ kind: "other_household" }, "setup.other_household", "administers", "when_seen"],
+    [undefined, "session.signed_in", "administers", "when_seen"],
   ];
   for (const [setup, title, offer, again] of cases) {
-    const answer = { member: "AAAA", proof_minutes: 240, ...(setup && { setup }) };
+    const answer = { member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, notices: [], ...(setup && { setup }) };
     assert.ok(isSessionState(answer), title);
     for (const view of [sessionView({ kind: "answered", answer }), signInView({ kind: "answered", answer })]) {
       assert.deepEqual([view.title, view.offer, view.again], [title, offer, again]);
@@ -265,7 +354,7 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   assert.ok(isInstanceState({ bootstrap_complete: true, is_unconfirmed: true }));
   assert.ok(!isInstanceState({ bootstrap_complete: true, is_unconfirmed: 1 }));
   for (const setup of [null, {}, { kind: "newer" }, { kind: "server" }, { kind: "server", value: { number: 4217, has_code: true } }]) {
-    assert.ok(!isSessionState({ member: "AAAA", proof_minutes: 240, setup }), JSON.stringify(setup));
+    assert.ok(!isSessionState({ member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup }), JSON.stringify(setup));
   }
   assert.ok(isShownSecret({ secret: "K0000-11111", groups: [2] }));
   for (const other of [null, {}, { secret: "K0000" }, { secret: "K0000", groups: ["2"] }, { secret: 1, groups: [] }]) {
@@ -277,6 +366,81 @@ test("Story 8.4, AC10, AC11: the administrator sees the step that waits, and not
   }
   for (const other of [null, {}, { kind: "sent" }, { kind: "confirmed" }, { kind: "confirmed", value: { ...prompt, request: 1 } }]) {
     assert.ok(!isDestinationNext(other), JSON.stringify(other));
+  }
+});
+
+test("Story 9.1, AC6: a member is told in their language how far they are, and until when their data is open", () => {
+  const account = (more) => ({
+    kind: "member",
+    value: { name: "Ella", language: "fr", window_minutes: 720, has_household: true, ...more },
+  });
+  const viewOfIt = (answer) => sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, notices: [], ...answer } });
+  const server = { host: "push.example.org", port: 443 };
+  for (const [enrollment, title, offer] of [
+    [{ kind: "passphrase" }, "enroll.passphrase", "enroll_passphrase"],
+    [{ kind: "recovery_secret" }, "enroll.secret", "enroll_secret"],
+    [{ kind: "destination", value: { server } }, "enroll.destination", "enroll_destination"],
+    [{ kind: "destination", value: {} }, "enroll.destination", "enroll_destination"],
+  ]) {
+    const answer = { member: "AAAA", account: account(), proof_minutes: 240, notices: [], enrollment };
+    assert.ok(isSessionState(answer), title);
+    const view = viewOfIt(answer);
+    assert.deepEqual([view.title, view.offer, view.again, view.language], [title, offer, "never", "fr"]);
+    assert.deepEqual(view.server, enrollment.value?.server);
+    assert.equal(view.member.name, "Ella");
+  }
+  const before = Date.now();
+  const open = viewOfIt({ account: account({ unlocked_minutes: 720 }) });
+  assert.deepEqual([open.offer, open.explanation], ["unlocked", "member.unlocked"]);
+  assert.ok(open.unlockedUntil.getTime() >= before + 720 * 60_000 && open.unlockedUntil.getTime() <= Date.now() + 720 * 60_000);
+  const locked = viewOfIt({ account: account() });
+  assert.deepEqual([locked.offer, locked.title, locked.unlockedUntil], ["unlock", "member.locked", undefined]);
+  // Story 9.5: whoever is added is told by when they have to be done, and after it that the household is not open to them.
+  const enrollment = { kind: "passphrase" };
+  assert.equal(viewOfIt({ account: account(), enrollment }).overAt, undefined);
+  const { overAt } = viewOfIt({ account: account(), enrollment, enrollment_seconds_left: 600 });
+  assert.ok(overAt >= before + 600_000 && overAt <= Date.now() + 600_000);
+  for (const [has_household, advice] of [[true, undefined], [false, "member.no_household"]]) {
+    for (const unlocked_minutes of [undefined, 720]) {
+      assert.equal(viewOfIt({ account: account({ has_household, unlocked_minutes }) }).advice, advice);
+    }
+  }
+  // One that this page does not have, the administrator, and nobody: the browser's own.
+  assert.equal(viewOfIt({ account: account({ language: "de" }) }).language, "of_browser");
+  assert.equal(viewOfIt({ account: { kind: "administrator" } }).language, "of_browser");
+  assert.equal(signedOut.language, "of_browser");
+  // Nor does a browser that was removed go on in the language of its member.
+  assert.equal(unsignedView({ kind: "unsigned", why: "not_paired" }).language, "of_browser");
+  for (const code of ["device.not_paired", "device.refused"]) {
+    const error = { code, message_key: `error.${code}`, retry_class: "not_retryable" };
+    assert.equal(signInView({ kind: "refused", error }).language, "of_browser");
+  }
+  for (const other of [
+    { account: undefined },
+    { account: { kind: "newer" } },
+    { account: { kind: "member" } },
+    { account: account({ unlocked_minutes: "1" }) },
+    { account: account({ window_minutes: undefined }) },
+    { account: account({ has_household: undefined }) },
+    { enrollment_seconds_left: "60" },
+    { enrollment: { kind: "newer" } },
+    { enrollment: { kind: "destination" } },
+    { enrollment: { kind: "destination", value: { server: { host: "push.example.org" } } } },
+  ]) {
+    assert.ok(!isSessionState({ member: "AAAA", account: account(), proof_minutes: 240, notices: [], ...other }), JSON.stringify(other));
+  }
+});
+
+test("Story 9.1: whoever picked the passkey of their other account is told which one it is", () => {
+  const cases = [["member", "passkey.of_member"], ["administrator", "passkey.of_administration"]];
+  for (const [given, explanation] of cases) {
+    for (const view of [signInView, firstSignInView]) {
+      const shown = view({ kind: "other_account", given });
+      assert.deepEqual([shown.explanation, shown.offer], [explanation, "sign_in"]);
+    }
+    assert.deepEqual(proofView({ kind: "other_account", given }), { ...unproven, explanation });
+    const confirmed = confirmationView({ kind: "other_account", given });
+    assert.deepEqual(confirmed, { title: "confirm.not_done", explanation, isOpen: true });
   }
 });
 
@@ -292,7 +456,7 @@ test("Story 8.4, AC3: nobody guesses the topic, and it can be typed on a phone",
 
 test("Story 8.5: whoever has a code is told that it works until the server has made the next one", () => {
   const explained = (has_code) =>
-    sessionView({ kind: "answered", answer: { member: "AAAA", proof_minutes: 240, setup: { kind: "server", value: { has_code } } } }).explanation;
+    sessionView({ kind: "answered", answer: { member: "AAAA", account: { kind: "administrator" }, proof_minutes: 240, notices: [], setup: { kind: "server", value: { has_code } } } }).explanation;
   assert.equal(explained(true), "recovery.server.explanation");
   assert.equal(explained(false), "setup.server.explanation");
 });
@@ -318,6 +482,30 @@ test("Story 8.4, AC10: each way in which no administrator is made is told apart"
   ];
   for (const [failure, key] of cases) {
     assert.equal(administratorErrorKey(failure), key);
+  }
+});
+
+test("D196: each way in which a check gives no number is told apart, and none names a way around it", () => {
+  const refusedWith = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
+  const cases = [
+    [{ kind: "known_browser" }, "check.known_browser"],
+    [{ kind: "not_given" }, "check.not_given"],
+    [{ kind: "no_passkeys" }, "passkey.none"],
+    [{ kind: "other_address" }, "passkey.other_address"],
+    [{ kind: "no_answer" }, "error.gateway.core_unavailable"],
+    [refusedWith("login.refused"), "check.refused"],
+    [refusedWith("check.not_awaited"), "error.check.not_awaited"],
+    [refusedWith("check.of_member"), "error.check.of_member"],
+    [refusedWith("check.passkey_copied"), "error.check.passkey_copied"],
+    [refusedWith("login.expired"), "error.login.expired"],
+  ];
+  for (const [failure, key] of cases) {
+    assert.equal(checkErrorKey(failure), key);
+  }
+  // A page that names it is a false one, says the command. So no text of the client may.
+  for (const language of ["en", "fr"]) {
+    const catalog = Object.values({ en, fr }[language]).join("\n");
+    assert.doesNotMatch(catalog, /nobody checked|without the check|sans (la )?vérification|press enter|appuie sur entrée/i);
   }
 });
 
@@ -370,6 +558,26 @@ test("Story 8.5: what fails on the way back leads to the command that helps, and
   assert.ok(isRecoveryStep({ kind: "recovered", newer: 1 }));
   for (const other of [null, {}, { kind: "newer" }, { kind: "toString" }, { kind: null }]) {
     assert.ok(!isRecoveryStep(other), JSON.stringify(other));
+  }
+});
+
+test("Story 9.5: whoever is enrolled is not sent to sign in, nor to the command of a setup", () => {
+  const failed = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}`, retry_class: "not_retryable" } });
+  for (const [outcome, key] of [
+    [failed("setup.code_expired"), "enroll.too_late"],
+    [failed("session.ended"), "enroll.elsewhere"],
+    [{ kind: "unsigned", why: "no_session" }, "enroll.elsewhere"],
+    [{ kind: "unsigned", why: "busy" }, "device.busy.explanation"],
+    [failed("passphrase.too_short"), errorTextKey(failed("passphrase.too_short").error)],
+  ]) {
+    assert.equal(enrollStepErrorKey(outcome), key);
+  }
+  for (const catalog of [en, fr]) {
+    // The clock of a device does not know what Vilicus stored.
+    for (const key of ["enroll.time_over", "enroll_host.time_over", "enroll.elsewhere"]) {
+      assert.notEqual(catalog[key], catalog["enroll.too_late"]);
+      assert.doesNotMatch(catalog[key], /stored|gardé/, key);
+    }
   }
 });
 
@@ -496,6 +704,87 @@ test("a confirmation is told done only when it was, and is open only while it ca
   }
 });
 
+test("Story 9.3: the windows to choose from have the one that is proposed", () => {
+  assert.deepEqual(windowsBeside(720), [60, 240, 720, 1440]);
+  assert.deepEqual(windowsBeside(30), [30, 60, 240, 720, 1440]);
+  assert.deepEqual(windowsBeside(600), [60, 240, 600, 720, 1440]);
+});
+
+test("Story 9.3: whoever typed a wrong passphrase is told how long the next try may have to wait", () => {
+  for (const key of ["error.unlock.passphrase", "error.unlock.too_soon"]) {
+    assert.match(en[key], /up to five minutes/);
+    assert.match(fr[key], /jusqu’à cinq minutes/);
+  }
+});
+
+test("Story 9.3: what is left is said in minutes that have begun, and again as soon as it is another", () => {
+  const minute = 60_000;
+  for (const [left, said, next] of [
+    [720 * minute, { hours: 12, minutes: 0 }, minute],
+    [720 * minute - 1, { hours: 12, minutes: 0 }, minute - 1],
+    [719 * minute + 1, { hours: 12, minutes: 0 }, 1],
+    [719 * minute, { hours: 11, minutes: 59 }, minute],
+    [1, { hours: 0, minutes: 1 }, 1],
+  ]) {
+    assert.deepEqual(leftUntil(left, 0), said, `${left}`);
+    assert.equal(nextChange(left, 0), next);
+    // It is another then, and not before.
+    assert.deepEqual(leftUntil(left, next - 1), said);
+    assert.notDeepEqual(leftUntil(left, next), said);
+  }
+  assert.equal(leftUntil(0, 0), null);
+  assert.equal(leftUntil(0, 1), null);
+});
+
+test("Story 11.10: a view of the audit log is one with all that the page shows of it", () => {
+  const entry = { at: "2026-12-31T10:00:00.000Z", principal: "Cli", whose: { kind: "nobody" }, name: "bootstrap.token", tier: "H", outcome: { kind: "done" } };
+  const view = { entries: [entry], head_hash: "AAAA", sink: { kind: "absent" } };
+  const withEntry = (changes) => ({ ...view, entries: [{ ...entry, ...changes }] });
+  const at = "2026-12-31T10:00:00.000Z";
+  for (const whole of [
+    view,
+    { ...view, entries: [], before: "017f22e2-79b0-7cc3-98c4-dc0c0c07398f", sink: { kind: "takes_nothing", value: at } },
+    withEntry({ outcome: { kind: "refused", value: "policy.denied" }, parameters_hash: "AAAA" }),
+    withEntry({ server: { host: "push.home.arpa", port: 8443, range: "10.0.0.0/24" } }),
+  ]) {
+    assert.ok(isAuditView(whole), JSON.stringify(whole));
+  }
+  for (const other of [
+    null,
+    { ...view, entries: undefined },
+    { ...view, head_hash: undefined },
+    { ...view, before: 7 },
+    { ...view, sink: { kind: "newer" } },
+    { ...view, sink: { kind: "takes" } },
+    withEntry({ at: undefined }),
+    withEntry({ whose: "own" }),
+    withEntry({ whose: { kind: "newer" } }),
+    withEntry({ outcome: { kind: "refused" } }),
+    withEntry({ outcome: { kind: "toString" } }),
+    withEntry({ parameters_hash: 7 }),
+    withEntry({ server: { host: "push.home.arpa" } }),
+  ]) {
+    assert.ok(!isAuditView(other), JSON.stringify(other));
+  }
+});
+
+test("Story 11.10: an entry is said to be the doing of its reader only where it was", () => {
+  const who = (principal, kind) => whoOf({ principal, whose: { kind } });
+  assert.equal(who("Member", "own"), "audit.by.you");
+  assert.equal(who("Member", "itself"), "audit.by.itself");
+  for (const principal of ["Member", "Cli"]) {
+    assert.equal(who(principal, "at_host"), "audit.by.at_host");
+  }
+  assert.equal(who("Member", "administrator"), "audit.by.administrator");
+  assert.equal(who("Member", "somebody_else"), "audit.by.somebody_else");
+  // A suspension, for the one it was about, and a command of root about the one who reads.
+  for (const kind of ["nobody", "own"]) {
+    assert.equal(who("Cli", kind), "audit.by.Cli");
+  }
+  assert.equal(who("Member", "nobody"), "audit.by.Member");
+  assert.equal(who("newer", "nobody"), "audit.by.Member");
+});
+
 test("a path that no page has is that of none", () => {
   for (const path of Object.keys(pages)) {
     assert.notEqual(pageAt(path), "not_found");
@@ -503,4 +792,29 @@ test("a path that no page has is that of none", () => {
   for (const path of ["/nothing", "", "//", "toString", "/index.html"]) {
     assert.equal(pageAt(path), "not_found", path);
   }
+});
+
+test("Story 10.13: no page is of plugins", () => {
+  for (const [path, page] of Object.entries(pages)) {
+    assert.doesNotMatch(`${path} ${page}`, /plugin|install/i);
+  }
+});
+
+test("Story 9.2: a browser that has the token is told what is in the way, and not that the token was used", () => {
+  const refused = (code) => ({ kind: "refused", error: { code, message_key: `error.${code}` } });
+  const used = refused("setup.code_used");
+  assert.equal(hostErrorKey(keptShut(used, refused("setup.session_ended"))), "enroll_host.token.used");
+  assert.equal(recoveryErrorKey(keptShut(used, refused("setup.session_ended"))), "recovery.token.used");
+  for (const [code, key] of [["gateway.not_found", "enroll_host.not_due"], ["setup.other_household", null], ["core.stopping", null]]) {
+    const told = hostErrorKey(keptShut(used, refused(code)));
+    assert.equal(told, key ?? hostErrorKey(refused(code)));
+    assert.notEqual(told, "enroll_host.token.used");
+  }
+});
+
+test("Story 9.2: whoever cannot go on is told what became of the passkey and of the token", () => {
+  assert.match(en["enroll_host.ended"], /its last answer was lost.*delete it/);
+  assert.match(fr["enroll_host.ended"], /sa dernière réponse s’est perdue.*supprime-la/);
+  assert.match(en["recovery.token.hint"], /already typed it in this browser, type it again/);
+  assert.match(fr["recovery.token.hint"], /déjà tapé dans ce navigateur, tape-le encore/);
 });

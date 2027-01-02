@@ -1,12 +1,14 @@
 //! Story 7.1: the temporary certificate as the Gateway gets it (AC4, AC6), over the socket of its unit
 //! alone (AC5).
 
-use vilicus_proto::client::{ApiError, InstanceState, Method, ROUTES};
+use vilicus_proto::client::{ApiError, InstanceState, KillSwitchScope, LockScope, Method, ROUTES};
 use vilicus_proto::message::{Message, Response};
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
 use super::*;
 use crate::alert::Alert;
+use crate::audit::view::Times;
 use crate::passkeys::access::tests::Core as AccessCore;
 use crate::record::tests_call::ella;
 use crate::sockets::PeerUnit;
@@ -38,7 +40,9 @@ fn service_of(setup: Setup, core: &AccessCore) -> GatewayService {
     let (access, trail) = (core.access.clone(), core.trail.clone());
     let bootstrap = crate::bootstrap::tests::pending(&trail);
     let names = NameSetup::new(bootstrap, access, Arc::new(setup));
-    GatewayService::new(names, Arc::default(), trail, clocks)
+    let reader = Reader::new(core.writer.socket.clone(), Times::CORE).expect("started");
+    core.writer.serve_in_parallel();
+    GatewayService::new(names, Arc::default(), trail, clocks, reader)
 }
 
 impl GatewayService {
@@ -262,6 +266,7 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
     let access = AccessCore::unnamed("gateway-socket");
     let core = Core::new(LIMITS);
     let service = Arc::new(service_of(setup(), &access));
+    let page = Arc::clone(&service.names.setup);
     let unit = PeerUnit::parse(UNIT).expect("a unit");
     let mut client = core.client_of(unit, service);
     client.greet(UNIT);
@@ -280,6 +285,11 @@ fn the_unit_of_the_gateway_is_answered_on_its_socket() {
         is_unconfirmed: None,
     });
     assert_eq!(ask(GatewayRequest::Instance), Ok(instance));
+    let now = || page.health(Instant::now(), UtcMillis::UNIX_EPOCH);
+    assert_eq!(now(), GatewayHealth::Silent, "to ask is no such word");
+    let alive = GatewayRequest::Alive { certificate: None };
+    assert_eq!(ask(alive), Ok(GatewayReply::Heard));
+    assert_eq!(now(), GatewayHealth::Alive { certificate: None });
     let listeners = GatewayRequest::Listeners {
         setup: vec![at("10.0.2.17")],
         certificate: None,
@@ -358,15 +368,19 @@ fn kept(service: &GatewayService) -> Kept {
         alerts,
         trail: _,
         clocks: _,
+        reader: _,
     } = service;
     let NameSetup {
         bootstrap,
         access,
         setup,
+        ..
     } = names;
     let Setup {
         lead_time: _,
         state,
+        // That the Gateway is alive, which only its own word for it says.
+        life: _,
     } = &**setup;
     let state = state.lock().unwrap_or_else(PoisonError::into_inner);
     let State {
@@ -417,6 +431,12 @@ fn no_get_of_the_client_api_changes_anything() {
         let signed = route.needs_session.then(|| page.get(&path));
         let ask = if route.of_setup {
             route.ask_in_setup(id, None, None)
+        } else if route.by_token {
+            route.ask_in_setup(
+                id,
+                None,
+                Some(SessionSecret::from_bytes([7; SESSION_SECRET_LEN])),
+            )
         } else if route.at_chosen_name {
             route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
         } else {
@@ -430,11 +450,22 @@ fn no_get_of_the_client_api_changes_anything() {
         else {
             panic!("no response to {}", route.path);
         };
-        // There is no record with external content yet, and no name was chosen.
-        let is_not_there = (route.takes_id && route.needs_session) || route.at_chosen_name;
+        // There is no record with external content yet, no name was chosen, and nobody is a member.
+        let is_not_there = (route.takes_id && route.needs_session)
+            || route.at_chosen_name
+            || route.path.ends_with("/additions");
         match result {
             Err(refused) if is_not_there => {
-                assert_eq!(refused, ApiError::NotFound.to_client_error());
+                // Nor was a page of the audit log given.
+                let expected = match route.name {
+                    "auditLogBefore" => ApiError::AuditLogPageOver,
+                    _ => ApiError::NotFound,
+                };
+                assert_eq!(refused, expected.to_client_error());
+            }
+            Err(refused) if route.by_token => {
+                // No token waits either.
+                assert_eq!(refused, ApiError::SetupSessionEnded.to_client_error());
             }
             result => {
                 let reply = result.expect("answered");
@@ -452,7 +483,7 @@ fn no_get_of_the_client_api_changes_anything() {
 fn session_requests() -> Vec<SessionRequest> {
     use vilicus_proto::client::{
         DestinationToName, DestinationToRemove, PasskeyAssertion, RetypedGroups, SessionProof,
-        StepUp, TypedReference,
+        StepUp, TypedReference, sample,
     };
     use vilicus_proto::wire::ByteString;
     let bytes = |len| ByteString(vec![1; len]);
@@ -480,18 +511,44 @@ fn session_requests() -> Vec<SessionRequest> {
         }),
         SessionRequest::BeginBackupSecret,
         SessionRequest::ReplaceRecoveryCode,
+        SessionRequest::BeginMemberPasskey,
         SessionRequest::ConfirmBackupSecret(RetypedGroups { groups: Vec::new() }),
-        SessionRequest::TestDestination(vilicus_proto::client::sample::push_destination()),
+        SessionRequest::TestDestination(sample::push_destination()),
+        SessionRequest::TestDestinationAgain,
         SessionRequest::ConfirmDestination(TypedReference {
             reference: "AAAA".to_owned(),
         }),
+        SessionRequest::BeginEnrollment(sample::new_member()),
+        SessionRequest::OpenEnrollment(sample::made_passkey()),
+        SessionRequest::SetPassphrase(sample::new_passphrase()),
+        SessionRequest::Profile,
+        SessionRequest::SetLanguage(sample::chosen_language()),
+        SessionRequest::BeginPasskey,
+        SessionRequest::AddPasskey(sample::passkey_to_add()),
+        SessionRequest::RemovePasskey(sample::passkey_to_remove()),
+        SessionRequest::ChangePassphrase(sample::passphrase_change()),
+        SessionRequest::ConfirmNewRecoverySecret(sample::retyped_groups()),
+        SessionRequest::BeginRecoverySecret,
+        SessionRequest::ConfirmRecoverySecret(sample::retyped_groups()),
+        SessionRequest::TestMemberDestination(sample::push_destination()),
+        SessionRequest::FinishEnrollment(sample::typed_reference()),
+        SessionRequest::Unlock(sample::unlock_request()),
+        SessionRequest::Lock(LockScope::OwnData),
+        SessionRequest::KillSwitch,
+        SessionRequest::TriggerKillSwitch(KillSwitchScope::Everything),
+        SessionRequest::Resume(sample::kill_switch_to_lift()),
         SessionRequest::PrivateDestinations,
+        SessionRequest::Members,
+        SessionRequest::Devices,
+        SessionRequest::RemoveDevice(sample::device_to_remove()),
         SessionRequest::NameDestination(DestinationToName {
             host: host.clone(),
             port,
             range: "10.0.0.0/24".to_owned(),
         }),
         SessionRequest::RemoveDestination(DestinationToRemove { host, port }),
+        SessionRequest::AuditLog(None),
+        SessionRequest::AuditLog(Some(ella())),
         SessionRequest::ExternalContent(ella()),
         SessionRequest::Logout(LogoutScope::ThisSession),
     ]
@@ -524,6 +581,10 @@ fn an_administrator_who_came_back_reads_nothing_of_the_household() {
             }
             Ok(GatewayReply::ProofChallenge(_)) => of_the_session.push("proof"),
             Ok(GatewayReply::LoggedOut(_)) => of_the_session.push("logout"),
+            // Of whoever has no data it locks nothing.
+            Ok(GatewayReply::Locked(_)) => of_the_session.push("lock"),
+            // Nor does it show anything, and it takes access away alone.
+            Ok(GatewayReply::KillSwitchTriggered(_)) => of_the_session.push("kill switch"),
             // It is looked at, and is no proof.
             Err(_) if matches!(request, SessionRequest::Prove(_)) => of_the_session.push("prove"),
             answer => assert_eq!(answer, not_there, "{request:?}"),
@@ -531,7 +592,16 @@ fn an_administrator_who_came_back_reads_nothing_of_the_household() {
     }
     assert_eq!(
         of_the_session,
-        ["state", "id", "changes", "proof", "prove", "logout"]
+        [
+            "state",
+            "id",
+            "changes",
+            "proof",
+            "prove",
+            "lock",
+            "kill switch",
+            "logout"
+        ]
     );
 }
 
@@ -662,6 +732,49 @@ fn the_end_of_the_instance_certificate_is_told_once_it_is_near() {
     // A clock that was wrong and is right again tells it no second time.
     assert_eq!(near(0), None);
     assert_eq!(near(121 * DAY), None);
+}
+
+/// Story 11.1: a Gateway is alive for a while after each word that it is, with what it said last of its certificate, and
+/// silent before the first one and after that while. A Core without a socket for it hears nothing.
+#[test]
+fn a_gateway_that_says_nothing_is_silent() {
+    const DAY: u64 = 24 * 60 * 60;
+    let setup = Setup::telling(Duration::from_secs(14 * DAY));
+    let start = Instant::now();
+    let at = |seconds| reading(seconds).wall;
+    assert_eq!(setup.health(start, at(0)), GatewayHealth::Silent);
+    setup.heard(None, start);
+    let alive = GatewayHealth::Alive { certificate: None };
+    assert_eq!(setup.health(start, at(0)), alive);
+    let last = start + SILENT_AFTER - Duration::from_millis(1);
+    assert_eq!(setup.health(last, at(0)), alive);
+    let later = start + SILENT_AFTER;
+    assert_eq!(setup.health(later, at(0)), GatewayHealth::Silent);
+
+    let ends = Some(at(30 * DAY));
+    let report = CertificateReport {
+        name: InstanceName::new("home.example.org").expect("a name"),
+        finding: CertificateFinding::Expired,
+        ends,
+    };
+    setup.heard(Some(report), later);
+    let told = |is_near| GatewayHealth::Alive {
+        certificate: Some(CertificateHealth {
+            finding: CertificateFinding::Expired,
+            ends,
+            is_near,
+        }),
+    };
+    assert_eq!(setup.health(later, at(16 * DAY - 1)), told(false));
+    assert_eq!(setup.health(later, at(16 * DAY)), told(true));
+    // The setup that begins again says nothing of the Gateway.
+    setup.begin_again();
+    assert_eq!(setup.health(later, at(0)), told(false));
+
+    setup.has_socket(false);
+    assert_eq!(setup.health(later, at(0)), GatewayHealth::NoSocket);
+    setup.has_socket(true);
+    assert_eq!(setup.health(later, at(0)), told(false));
 }
 
 /// What an earlier Core has told is not told again, until another certificate was there: the end of the alert may not be

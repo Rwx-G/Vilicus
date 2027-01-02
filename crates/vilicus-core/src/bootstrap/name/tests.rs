@@ -17,6 +17,7 @@ use super::*;
 use crate::alert::of_certificate;
 use crate::audit::Trail;
 use crate::audit::tests::Mode;
+use crate::audit::view::{Reader, Times};
 use crate::bootstrap::TOKEN_COMMAND;
 use crate::bootstrap::tests::{Host, MOMENT, is_there as has_file};
 use crate::execution::BlockingPool;
@@ -54,6 +55,7 @@ fn ready() -> CertificateFinding {
 fn named(text: &str) -> SetupState {
     SetupState::Named(SetupName {
         name: text.to_owned(),
+        is_swap_accepted: None,
     })
 }
 
@@ -246,6 +248,23 @@ fn the_gateway_has_what_was_chosen() {
 
 /// AC7: an address and what is no whole name are refused, each with why, and nothing is stored of it. Nothing is
 /// corrected: a name is what a header is made of.
+/// Story 11.4, AC4: whoever has the setup is told what root acknowledged of the swap, and nobody else is.
+#[test]
+fn the_setup_tells_of_swap_that_was_accepted() {
+    let host = Host::new("name-swap");
+    let secret = host.name_it();
+    let mut names = host.names().clone();
+    names.swap_accepted = host.paths.data.join("swap-accepted");
+    assert_eq!(host.wait(names.state(Some(&secret))), Ok(named(NAMED)));
+    std::fs::write(&names.swap_accepted, "").expect("written");
+    let told = SetupState::Named(SetupName {
+        name: NAMED.to_owned(),
+        is_swap_accepted: Some(true),
+    });
+    assert_eq!(host.wait(names.state(Some(&secret))), Ok(told));
+    assert_eq!(host.wait(names.state(None)), Ok(SetupState::CodeNeeded));
+}
+
 #[test]
 fn an_address_is_no_name() {
     let host = Host::new("name-refused");
@@ -394,7 +413,9 @@ fn a_certificate_that_ends_soon_has_one_alert() {
         };
         let trail = names.bootstrap.0.trail.clone();
         let (alerts, clocks) = (Arc::clone(host.alerts()), Arc::clone(&host.clocks));
-        GatewayService::new(names, alerts, trail, clocks)
+        // Nobody reads the audit log.
+        let reader = Reader::new("nowhere".into(), Times::CORE).expect("started");
+        GatewayService::new(names, alerts, trail, clocks, reader)
     };
     // Each alert: when the certificate ends, how often it was raised, and whether it is over.
     let queue = |host: &Host| {

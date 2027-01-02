@@ -85,6 +85,7 @@ class DeclarationTest(unittest.TestCase):
             "timeout as text": ({"g": {**gate("package"), "timeout": "60"}}, "`timeout` must be a positive whole number"),
             "zero timeout": ({"g": {**gate("package"), "timeout": 0}}, "`timeout` must be a positive whole number"),
             "boolean timeout": ({"g": {**gate("package"), "timeout": True}}, "`timeout` must be a positive whole number"),
+            "without_tpm as text": ({"g": gate("package", without_tpm="yes")}, "`without_tpm` must be true or false"),
             "empty command": ({"g": gate("package", command=" ")}, "`command` must be a non-empty string"),
             "no checks": ({"g": {"target": "package", "command": "true"}}, "`checks` must be a non-empty string"),
             "bad name": ({"Bad_Name": gate("package")}, "its name must be lower case"),
@@ -123,6 +124,48 @@ class DeclarationTest(unittest.TestCase):
                     guest.assert_not_called()
                     metadata.assert_not_called()
                     run.assert_not_called()
+
+
+class WithoutTpmTest(unittest.TestCase):
+    def run_without_tpm(self, answer: str) -> tuple[int, list[str], str]:
+        """`run --without-tpm` on a guest that answers `answer` when asked for a TPM: the status, and the gates that ran."""
+        guest, ran, output = mock.Mock(), [], io.StringIO()
+        guest.output.return_value = answer
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            mock.patch.object(rg.vm_harness, "Guest", return_value=guest),
+            mock.patch.object(rg.cw, "cargo_metadata"),
+            mock.patch.object(rg.cp, "check_artefacts", return_value=[]),
+            mock.patch.object(rg, "artefact_files", return_value={}),
+            mock.patch.object(rg, "run_gates", side_effect=lambda _, gates, *__: ran.extend(gates) or 0),
+            redirect_stdout(output),
+        ):
+            status = rg.main(["run", "--without-tpm", "--out", temp])
+        return status, [gate.name for gate in ran], output.getvalue()
+
+    def test_only_the_gates_marked_for_it_run(self) -> None:
+        marked = [name for name, table in GATES["gate"].items() if table.get("without_tpm")]
+        self.assertTrue(marked)
+        self.assertEqual(self.run_without_tpm("no\n")[:2], (0, marked))
+
+    def test_the_gates_that_differ_there_are_marked(self) -> None:
+        """In a guest with a TPM these two pass and leave out what they are for."""
+        for script in ("host_secret", "purge"):
+            tables = [table for table in GATES["gate"].values() if table["command"].endswith(f"/{script}.sh")]
+            self.assertEqual([table.get("without_tpm") for table in tables], [True], script)
+
+    def test_a_guest_with_a_tpm_is_refused(self) -> None:
+        for answer in ("yes\n", ""):
+            with self.subTest(answer=answer):
+                status, ran, output = self.run_without_tpm(answer)
+                self.assertEqual((status, ran), (1, []))
+                self.assertIn("RESULT FAIL: the guest has a TPM", output)
+
+    def test_the_ci_boots_a_guest_without_a_tpm_for_them(self) -> None:
+        workflow = (cw.REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        booted = workflow.index('VM_TPM: "0"')
+        self.assertIn("vm_harness.py up", workflow[booted:])
+        self.assertIn("release_gates.py run --without-tpm", workflow[booted:])
 
 
 class ArtefactTest(unittest.TestCase):

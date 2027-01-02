@@ -44,8 +44,8 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -54,6 +54,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 use vilicus_peer::thread::SocketThread;
 use vilicus_proto::audit::{AUDIT_CHECK_HOLD, AuditError, AuditOutcome};
 use vilicus_proto::egress::EgressRefusalReason;
+use vilicus_proto::health::LogEnd;
 use vilicus_types::{ActionName, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Intruder, SocketName};
@@ -65,6 +66,7 @@ use crate::process::CLOSE_BOUND;
 use crate::recovery::RecoveryRefused;
 use crate::sockets::PeerUnit;
 use crate::sockets::race::first;
+#[cfg(test)]
 use crate::unlock::UnlockRefused;
 
 mod entry;
@@ -73,9 +75,11 @@ mod link;
 pub(crate) mod outcome;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod view;
+pub(crate) mod watch;
 
 pub use entry::{Audited, OwedEntry, ParameterHashes};
-pub(crate) use entry::{Authentication, Event, Share, Standing};
+pub(crate) use entry::{Authentication, Event, RefusedCall, Said, Share, Standing};
 use held::{Held, Losses, Ticket};
 use link::{Ask, Asked, Fate, Link, Need, NotKept, Room};
 
@@ -147,7 +151,8 @@ pub(crate) enum Kept {
 pub enum Unrecorded {
     /// The writer did not answer in time. It may have the entry.
     Away,
-    /// Too many entries were before it. The writer may have it.
+    /// The time of whoever asked was over: many entries were before it, or `core.db` was slow to take it. The log or
+    /// the spool may have it.
     Busy,
     /// The writer answered with this.
     Refused(AuditError),
@@ -166,7 +171,9 @@ impl fmt::Display for Unrecorded {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Away => formatter.write_str("the audit writer does not answer"),
-            Self::Busy => formatter.write_str("too many entries wait for the audit writer"),
+            Self::Busy => formatter.write_str(
+                "there was no answer in time: other entries were before it, or the disk is slow",
+            ),
             Self::Refused(error) => write!(formatter, "the audit writer refused: {}", error.code()),
             Self::CatchingUp => {
                 formatter.write_str("the audit writer records the entries that waited for it first")
@@ -240,6 +247,8 @@ struct Shared {
     /// The entries that no file has, from when they are asked for until something has them or they are lost.
     held: Progress,
     losses: Arc<Losses>,
+    /// Whether the end of the log was compared with what was known of it.
+    log_end: Arc<Mutex<LogEnd>>,
     /// Told when an entry `core.db` holds could not be sent.
     owed: Notify,
     bounds: Bounds,
@@ -264,12 +273,14 @@ impl Trail {
         let thread = SocketThread::start()?;
         let held = Progress::new();
         let losses = Arc::new(Losses::new(Arc::clone(&alerts)));
+        let log_end = Arc::new(Mutex::new(LogEnd::NotYet));
         let serving = Link::new(
             socket,
             thread,
             Arc::clone(&alerts),
             Arc::clone(&core_db),
             (Held::default(), Arc::clone(&losses)),
+            Arc::clone(&log_end),
             bounds,
         );
         runtime.spawn(serving.serve(asked));
@@ -282,6 +293,7 @@ impl Trail {
             actions: Progress::new(),
             held,
             losses,
+            log_end,
             owed: Notify::new(),
             bounds,
         })))
@@ -290,6 +302,15 @@ impl Trail {
     /// What stands for the parameters of an action in its entry.
     pub(crate) fn parameter_hashes(&self) -> &ParameterHashes {
         self.0.core_db.parameter_hashes()
+    }
+
+    /// Whether the end of the log was compared with the last entry known of it, for `vilicus status`.
+    pub(crate) fn log_end(&self) -> LogEnd {
+        *self
+            .0
+            .log_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What the end of the process waits for.
@@ -334,9 +355,10 @@ impl Trail {
         asked.map(drop).map_err(|error| error.why)
     }
 
-    /// Records how the unlock of `member` ended, and gives `unlock` back. A member unlocks also while the
-    /// writer is away and the spool is full: the instance admin is told of an entry that is lost then.
-    pub async fn unlocked<T>(
+    /// Records how the unlock of `member` ended, and gives `unlock` back, for the tests of what becomes of an entry of
+    /// the emergency set. The product keeps that of an unlock in `core.db`, with its window.
+    #[cfg(test)]
+    pub(crate) async fn unlocked<T>(
         &self,
         member: Id,
         unlock: Result<T, UnlockRefused>,
@@ -350,8 +372,9 @@ impl Trail {
         unlock
     }
 
-    /// Records that `member` locked what they had unlocked, which nothing refuses.
-    pub async fn locked(&self, member: Id) {
+    /// The same for a lock.
+    #[cfg(test)]
+    pub(crate) async fn locked(&self, member: Id) {
         self.authenticated(Some(member), Authentication::Lock, AuditOutcome::Done)
             .await;
     }
@@ -426,6 +449,34 @@ impl Trail {
                 })
                 .await;
         }
+    }
+
+    /// Records that a request was refused before any tool saw it, and returns once its entry is where it will stay. It
+    /// goes on when its caller goes away: the peer may leave as it is refused. The caller sees to it that nobody makes
+    /// the log grow by asking again.
+    pub(crate) async fn token_refused(&self, refused: RefusedCall) {
+        const LIST: ActionName = ActionName::from_static("tool.list");
+        const CALL: ActionName = ActionName::from_static("tool.call");
+        const MALFORMED: ActionName = ActionName::from_static("tool.request");
+        const STATE: ActionName = ActionName::from_static("plugin.state");
+        let action = match refused.ask {
+            crate::tokens::Ask::List => LIST,
+            crate::tokens::Ask::Call => CALL,
+            crate::tokens::Ask::Malformed => MALFORMED,
+            crate::tokens::Ask::State => STATE,
+        };
+        // The tier is that of a read, since nothing was looked at, not even which tool it is. Short text has an encoding.
+        let Ok(audited) = Audited::new(action, Tier::Read, &refused.by.to_string()) else {
+            return;
+        };
+        let (trail, running) = (self.clone(), self.begin());
+        let recording = self.0.runtime.spawn(async move {
+            let (refused, audited) = (&refused, &audited);
+            // Said by the log when it fails.
+            let _ = trail.record(Event::TokenRefused { refused, audited }).await;
+            drop(running);
+        });
+        let _ = recording.await;
     }
 
     /// Records that a notification to `member`, or to the instance admin, was held back by the cap on them.
@@ -554,6 +605,9 @@ impl Trail {
             let entry = owed.entry();
             let waits = match fate {
                 Fate::Held => ". It waits in memory",
+                _ if matches!(why, Unrecorded::Away | Unrecorded::Busy) => {
+                    ". It may be recorded all the same"
+                }
                 Fate::Gone | Fate::GoneAndTold => "",
             };
             log::line(format_args!(

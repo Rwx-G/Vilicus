@@ -21,7 +21,7 @@
 //!
 //! A recipient has one destination, and may have a second one, tried at once when the first fails (E13). Since when a
 //! destination fails is kept with it ([`DestinationState`]). Without any, the alerts wait in the queue, and are listed
-//! in Vilicus all the same.
+//! in Vilicus all the same. One that another took the place of is told once more ([`former`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,8 +30,8 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use vilicus_crypto::os_random;
 use vilicus_storage::{
-    AlertId, AlertPushRow, AlertRecipient, CoreTables, PrivateDestinationRow, PushDestinationRow,
-    PushId, PushTimeRow, Result,
+    AlertId, AlertPushRow, AlertRecipient, CoreTables, FormerDestinationRow, Moment,
+    PrivateDestinationRow, PushDestinationRow, PushId, PushTimeRow, Result,
 };
 use vilicus_types::{AlertAudience, AlertDeliveryState, InstanceName, UtcMillis};
 
@@ -39,6 +39,7 @@ use crate::alert::queue::{self, AttemptOutcome, QueuedAlert};
 use crate::alert::{Alerts, InstanceAdminAlert};
 use crate::audit::Trail;
 use crate::core_db::{CoreDb, CoreDbError, Opening};
+use crate::deadlines::has_lasted;
 use crate::execution::Execution;
 use crate::private_destinations;
 use crate::sockets::Stop;
@@ -46,12 +47,14 @@ use crate::sockets::race::first;
 use destinations::Along;
 
 pub mod destinations;
+pub(crate) mod former;
 pub mod limits;
 mod ntfy;
 pub mod receipt;
 pub mod server;
 mod text;
 
+use former::Tries;
 use limits::{Past, may_push};
 use receipt::{NotConfirmed, Tests};
 use text::Reference;
@@ -125,18 +128,19 @@ pub(crate) struct Due {
 }
 
 /// Settles who receives each alert that is new, or whose recipients are all gone. One for the adults is for the instance
-/// admin while there are none, and for the first adults as well once they are there.
+/// admin while there are none, and for the first adults as well once they are there. While every adult is suspended none
+/// can open it, so it is for the instance admin beside them.
 fn address(tables: &CoreTables<'_>, now: UtcMillis) -> Result<()> {
     let adults: Vec<AlertRecipient> = queue::adults(tables)?
         .into_iter()
         .map(AlertRecipient::Member)
         .collect();
     queue::forget_gone(tables, &adults)?;
+    let household = queue::household(tables)?;
     for one in queue::all(tables)? {
         let recipients: &[AlertRecipient] = match one.alert.audience() {
             AlertAudience::InstanceAdmin => &[AlertRecipient::InstanceAdmin],
-            AlertAudience::EveryAdult if adults.is_empty() => &[AlertRecipient::InstanceAdmin],
-            AlertAudience::EveryAdult => &adults,
+            AlertAudience::EveryAdult => &household,
         };
         if one.deliveries.is_empty() {
             // The queue refuses none of these.
@@ -287,10 +291,11 @@ pub(crate) fn finish(
         }
     }
     let current = tables.push_destinations()?;
+    let moment = tables.moment(now)?;
     for (destination, sent) in push.destinations.iter().zip(tried) {
         let failing_since = match sent {
             Sent::Taken => None,
-            Sent::Refused | Sent::Unknown => destination.failing_since.or(Some(now)),
+            Sent::Refused | Sent::Unknown => destination.failing_since.or(Some(moment)),
         };
         // One that was set meanwhile is not what was tried.
         if failing_since != destination.failing_since && current.contains(destination) {
@@ -314,8 +319,8 @@ pub enum DestinationState {
     Working,
     /// Each of them fails, all of them since then.
     Failing {
-        /// Since when, on the wall clock.
-        since: UtcMillis,
+        /// Since when.
+        since: Moment,
     },
     /// They have none.
     Missing,
@@ -323,9 +328,9 @@ pub enum DestinationState {
 
 impl DestinationState {
     fn of(destinations: &[PushDestinationRow]) -> Self {
-        let since: Option<Vec<UtcMillis>> =
-            destinations.iter().map(|one| one.failing_since).collect();
-        match since.map(|since| since.into_iter().max()) {
+        let since: Option<Vec<Moment>> = destinations.iter().map(|one| one.failing_since).collect();
+        // The last one by the uptime, which nobody sets back.
+        match since.map(|since| since.into_iter().max_by_key(|since| since.uptime)) {
             None => Self::Working,
             Some(Some(since)) => Self::Failing { since },
             Some(None) => Self::Missing,
@@ -335,13 +340,13 @@ impl DestinationState {
     /// Whether an adult in this state, who came in at `joined`, has been without a working destination for
     /// [`WITHOUT_DESTINATION`]. A clock that was put back before that time says nothing of how long it was: then
     /// they have, which lengthens a wait and shortens none.
-    pub fn lasts_too_long(self, joined: UtcMillis, now: UtcMillis) -> bool {
+    pub fn lasts_too_long(self, joined: Moment, now: Moment) -> bool {
         let since = match self {
             Self::Working => return false,
             Self::Failing { since } => since,
             Self::Missing => joined,
         };
-        !limits::is_recent(since, now, WITHOUT_DESTINATION)
+        now.wall < since.wall || has_lasted(since, now, WITHOUT_DESTINATION)
     }
 }
 
@@ -356,7 +361,8 @@ pub struct Reached {
     pub is_too_long: bool,
 }
 
-/// Whether the instance admin and each member are reached.
+/// Whether the instance admin and each member are reached. One who is suspended is left out: they cannot put their
+/// destination right, and would hold up every delay of the others.
 pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Reached>> {
     let found: HashMap<_, _> = by_recipient(tables.push_destinations()?)
         .into_iter()
@@ -371,9 +377,12 @@ pub(crate) fn reached(tables: &CoreTables<'_>, now: UtcMillis) -> Result<Vec<Rea
         is_too_long: false,
     }];
     let passkeys = tables.passkeys()?;
-    for member in queue::adults(tables)? {
+    let now = tables.moment(now)?;
+    for member in queue::active_adults(tables)? {
         let of_member = passkeys.iter().filter(|one| one.member == member);
-        let joined = of_member.map(|one| one.registered_at).min();
+        let joined = of_member
+            .map(|one| one.registered_at)
+            .min_by_key(|joined| joined.uptime);
         let recipient = AlertRecipient::Member(member);
         let state = state(recipient);
         let is_too_long = joined.is_some_and(|joined| state.lasts_too_long(joined, now));
@@ -485,6 +494,23 @@ struct Turn {
     held_told: Option<Instant>,
 }
 
+impl Turn {
+    fn is_busy(&self, now: Instant) -> bool {
+        self.is_pushing || self.next.is_some_and(|next| now < next)
+    }
+
+    /// A push ended at `now`, taken or not. The next one waits after a failure.
+    fn ended(&mut self, is_taken: bool, pace: &Pace, now: Instant) {
+        self.is_pushing = false;
+        self.failures = if is_taken {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
+        self.next = (!is_taken).then(|| now + pace.wait(self.failures));
+    }
+}
+
 /// The stage, which runs for as long as the Core does.
 pub struct Stage<T> {
     transport: T,
@@ -493,6 +519,7 @@ pub struct Stage<T> {
     trail: Trail,
     pace: Pace,
     turns: Mutex<HashMap<AlertRecipient, Turn>>,
+    former: Mutex<Tries>,
     tests: Mutex<Tests>,
     /// Held while the destinations are gathered and allowed, so that no older set takes the place of a newer one.
     allowing: tokio::sync::Mutex<()>,
@@ -523,6 +550,7 @@ impl<T: Transport> Stage<T> {
             trail,
             pace,
             turns: Mutex::default(),
+            former: Mutex::default(),
             tests: Mutex::default(),
             allowing: tokio::sync::Mutex::default(),
             stop,
@@ -531,6 +559,10 @@ impl<T: Transport> Stage<T> {
 
     fn turns(&self) -> MutexGuard<'_, HashMap<AlertRecipient, Turn>> {
         self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn former(&self) -> MutexGuard<'_, Tries> {
+        self.former.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn tests(&self) -> MutexGuard<'_, Tests> {
@@ -628,18 +660,31 @@ impl<T: Transport> Stage<T> {
         Ok(())
     }
 
+    /// The destination whose test had the reference that `recipient` typed, which ends that test. It is not stored.
+    fn confirm_unstored(
+        &self,
+        recipient: AlertRecipient,
+        is_second: bool,
+        typed: &str,
+    ) -> std::result::Result<PushDestinationRow, NotConfirmed> {
+        let mut tests = self.tests();
+        let confirmed = tests.confirm(recipient, is_second, typed, Instant::now())?;
+        tests.end(recipient, is_second);
+        Ok(confirmed)
+    }
+
     /// Begins what is due.
     async fn look(self: &Arc<Self>) {
         let Some(core_db) = self.core_db.get() else {
             return;
         };
         self.allow(core_db).await;
+        self.look_at_former(core_db).await;
         let now = Instant::now();
-        let is_busy = |turn: &Turn| turn.is_pushing || turn.next.is_some_and(|next| now < next);
         let busy = self
             .turns()
             .iter()
-            .filter(|(_, turn)| is_busy(turn))
+            .filter(|(_, turn)| turn.is_busy(now))
             .map(|(recipient, _)| *recipient)
             .collect();
         // The writer says why when it cannot, and the next look tries again.
@@ -656,6 +701,37 @@ impl<T: Transport> Stage<T> {
         }
     }
 
+    /// Tells the destinations that were replaced, those that were not told yet.
+    async fn look_at_former(self: &Arc<Self>, core_db: &CoreDb) {
+        let Ok(waiting) = core_db.former_destinations().await else {
+            return;
+        };
+        let due = self.former().begin(waiting, Instant::now());
+        for one in due {
+            let stage = Arc::clone(self);
+            self.spawn(async move { stage.tell_former(one).await });
+        }
+    }
+
+    async fn tell_former(&self, former: FormerDestinationRow) {
+        let sent = match reference() {
+            Some(reference) => {
+                let body = text::body(Severity::Security, former.language, reference);
+                let destination = former::as_destination(&former);
+                self.transport.send(&destination, &body).await
+            }
+            None => Sent::Refused,
+        };
+        if sent == Sent::Taken
+            && let Some(core_db) = self.core_db.get()
+            && core_db.former_is_told(former.clone()).await.is_ok()
+        {
+            // The next look finds it no more.
+            return;
+        }
+        self.former().failed(&former, &self.pace, Instant::now());
+    }
+
     async fn push(&self, push: Push) {
         let recipient = push.recipient;
         let tried = self.send(&push).await;
@@ -665,13 +741,7 @@ impl<T: Transport> Stage<T> {
         }
         let mut turns = self.turns();
         let turn = turns.entry(recipient).or_default();
-        turn.is_pushing = false;
-        turn.failures = if is_taken {
-            0
-        } else {
-            turn.failures.saturating_add(1)
-        };
-        turn.next = (!is_taken).then(|| Instant::now() + self.pace.wait(turn.failures));
+        turn.ended(is_taken, &self.pace, Instant::now());
     }
 
     /// Tries the destinations of `push` one after the other until one takes it.

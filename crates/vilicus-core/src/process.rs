@@ -58,7 +58,8 @@
 //! queued calls of module code are answered `module_unavailable`, the calls that run end their
 //! transactions, whose connections need no key of the pool any more, the files close, and the actions in
 //! progress append their audit entries, and those that wait in memory are sent, all within
-//! [`CLOSE_BOUND`]. `core.db` then takes the last alerts, saves the uptime and closes. The threads left,
+//! [`CLOSE_BOUND`]. `core.db` then takes the last alerts, saves the uptime and closes. Beside that, in what is left of
+//! that time, the remote audit sink is sent where the log ends ([`crate::audit_sink`]). The threads left,
 //! its own among them, have [`POOL_BOUND`]. A key operation that overlaps the wipe fails with an error that says so.
 //!
 //! When every thread that may use a database is joined and no job runs, the process returns from `main`.
@@ -91,17 +92,21 @@ use tokio::time::Instant;
 use vilicus_crypto::{CryptoError, KeyMemoryError, WIPE_WAIT};
 
 use crate::alert::{Alerts, InstanceAdminAlert, Over};
-use crate::audit::Trail;
+use crate::audit::view::{Reader, Times as ReadTimes};
+use crate::audit::watch::{ChainWatch, Times};
+use crate::audit::{APPEND_SOCKET, Trail};
+use crate::audit_sink::sender::{Pace, Sender, ThroughProxy};
 use crate::availability::ModuleStates;
 use crate::bootstrap::Bootstrap;
 use crate::bootstrap::name::NameSetup;
 use crate::boundary::in_module_code;
 use crate::clock::HostClocks;
 use crate::core_db::{CoreDbUnavailable, CorePaths, check_wrappers};
-use crate::egress::EgressProxy;
+use crate::egress::{CONTROL_SOCKET, EgressProxy};
 use crate::execution::Execution;
 use crate::gateway::{self, GatewayService, Setup};
 use crate::handlers::Handlers;
+use crate::https::Servers;
 use crate::instance::CREATE_COMMAND;
 use crate::log;
 use crate::passkeys::access::Access;
@@ -109,6 +114,7 @@ use crate::push::Stage;
 use crate::push::server::PushServers;
 use crate::settings::{SETTINGS_FILE, Settings, SettingsError};
 use crate::sockets::admin::AdminService;
+use crate::sockets::admin::health::Parts;
 use crate::sockets::{
     Limits, PeerUnit, Peers, RUNTIME_DIRECTORY, SocketError, Sockets, Stop, UnitCgroups,
     units_helper,
@@ -221,8 +227,7 @@ pub fn run(handlers: Handlers) -> Result<(), StartError> {
         initialise,
         |sockets, execution, names| {
             let cgroups = Arc::new(units_helper());
-            let (trail, alerts) = (execution.trail(), execution.alerts());
-            listen_gateway(sockets, cgroups, names, trail, alerts);
+            listen_gateway(sockets, cgroups, names, execution, APPEND_SOCKET.into());
         },
         |_, _, _| {},
     )
@@ -254,21 +259,28 @@ fn access_of(execution: &Execution) -> Access {
 
 /// Makes the Gateway's socket, in the directory `packaging/systemd/vilicus-gateway-directory.service` has systemd
 /// make before the Core starts. Without it the Core serves its CLI all the same, says so and alerts the instance
-/// admin.
+/// admin. What members read of the audit log is asked of the writer that listens on `audit`.
 fn listen_gateway(
     sockets: &Sockets,
     cgroups: Arc<dyn UnitCgroups>,
     names: &NameSetup,
-    trail: &Trail,
-    alerts: &Arc<Alerts>,
+    execution: &Execution,
+    audit: PathBuf,
 ) {
+    let (trail, alerts) = (execution.trail().clone(), execution.alerts());
     let unit = PeerUnit::parse(gateway::UNIT).expect("the name of a unit");
     let clocks = Arc::new(HostClocks::default());
-    let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail.clone(), clocks);
-    tell_listening(
-        sockets.listen_peer(unit, cgroups, Arc::new(service)),
-        alerts,
-    );
+    let not_started = |error| SocketError::Io {
+        path: audit.clone(),
+        error,
+    };
+    let reader = Reader::new(audit.clone(), ReadTimes::CORE).map_err(not_started);
+    let listened = reader.and_then(|reader| {
+        let service = GatewayService::new(names.clone(), Arc::clone(alerts), trail, clocks, reader);
+        sockets.listen_peer(unit, cgroups, Arc::new(service))
+    });
+    names.setup.has_socket(listened.is_ok());
+    tell_listening(listened, alerts);
 }
 
 /// Says that the Gateway has no socket, or that this is over.
@@ -356,7 +368,7 @@ pub fn run_with<F: Future<Output = ()> + Send + 'static>(
 }
 
 /// [`run_with`], with the Gateway's socket too, whose cgroup `cgroups` tells, of an instance whose setup is done, and
-/// with the logins of this Core given to `work`: what the stories that enrol a member and that have an action to
+/// with the logins of this Core given to `work`: what the stories that enroll a member and that have an action to
 /// confirm call is reached here alone. `work` runs on a thread of its own, which it may block.
 #[cfg(feature = "testing")]
 pub fn run_with_access<F: Future<Output = ()>>(
@@ -383,6 +395,17 @@ pub fn run_with_setup<F: Future<Output = ()>>(
     run_with_gateway(handlers, paths, audit, cgroups, false, work)
 }
 
+/// What root does at the host of the Core that [`run_with`] runs over `paths` as `execution`. It needs no runtime
+/// directory, without which [`run_with_setup`] has no socket and begins no work.
+#[cfg(feature = "testing")]
+pub fn root_at(execution: &Arc<Execution>, paths: &CorePaths) -> crate::testing::Host {
+    let names = setup_of(execution, paths, &Settings::default());
+    names.access.household().is_of(execution, &paths.data);
+    let (core_db, trail) = (execution.core_db_opening(), execution.trail().clone());
+    let service = AdminService::new(core_db, trail, names.clone());
+    crate::testing::Host::new(service, names.access, crate::testing::PushServer::default())
+}
+
 #[cfg(feature = "testing")]
 fn run_with_gateway<F: Future<Output = ()>>(
     handlers: Handlers,
@@ -394,6 +417,7 @@ fn run_with_gateway<F: Future<Output = ()>>(
 ) -> Result<(), StartError> {
     let (given, taken) = mpsc::channel();
     let mut work = Some(work);
+    let writer = audit.clone();
     serve(
         handlers,
         paths,
@@ -414,8 +438,7 @@ fn run_with_gateway<F: Future<Output = ()>>(
                 names.bootstrap.skip();
             }
             names.setup.certificate_installed();
-            let (trail, alerts) = (execution.trail(), execution.alerts());
-            listen_gateway(sockets, cgroups, names, trail, alerts);
+            listen_gateway(sockets, cgroups, names, execution, writer);
         },
         move |_, _, _| {
             if let (Some(work), Ok((host, bootstrap))) = (work.take(), taken.try_recv()) {
@@ -453,7 +476,7 @@ pub fn run_with_peers(
     units: Vec<crate::sockets::PeerUnit>,
     cgroups: Arc<dyn crate::sockets::UnitCgroups>,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets| async move {
+    run_with_sockets(handlers, |_, sockets, _| async move {
         let has_directory = |unit: &crate::sockets::PeerUnit| {
             Path::new(crate::sockets::PEERS_DIRECTORY)
                 .join(unit.as_str())
@@ -477,47 +500,66 @@ pub fn run_with_peers(
     })
 }
 
-/// [`run`], which starts `instances`, the AI processes with `tools`, and stops them once the file `until` exists,
-/// for the release gate of Story 10.1. The log says how each went.
+/// [`run`], which starts `instances`, has `issuer` give them their tokens, unlocks the member `unlocked.0` once the file
+/// `unlocked.1` exists, and stops the instances once the file `until` exists, for the release gate of Story 10.1. The log
+/// says how each went.
 #[cfg(feature = "testing")]
-pub fn run_with_instances<T: crate::sockets::Tools>(
+pub fn run_with_instances(
     handlers: Handlers,
     instances: Vec<crate::instances::Instance>,
-    tools: Arc<T>,
+    issuer: impl crate::pipeline::Issuer,
+    unlocked: (vilicus_types::Id, PathBuf),
     until: PathBuf,
 ) -> Result<(), StartError> {
-    run_with_sockets(handlers, |sockets| async move {
-        let helper = Arc::new(crate::sockets::units_helper());
-        let running = crate::instances::Instances::new(sockets, helper, tools);
-        // Each outcome is in the log.
-        for one in &instances {
-            let _ = running.start(one).await;
-        }
-        while !until.exists() {
-            tokio::time::sleep(LOOK_AGAIN).await;
-        }
-        for one in &instances {
-            let _ = running.stop(one).await;
+    run_with_sockets(handlers, |_, sockets, access| {
+        async move {
+            let mut unlocked = Some(unlocked);
+            let helper = Arc::new(crate::sockets::units_helper());
+            let tools = Arc::new(crate::pipeline::Pipeline::new(&access, issuer));
+            let tokens = access.tokens().clone();
+            // An instance that is greeted before would get no token.
+            while !tokens.knows_who_is_suspended() {
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            let running = crate::instances::Instances::new(sockets, helper, tools, &access);
+            // Each outcome is in the log.
+            for one in &instances {
+                let _ = running.start(one).await;
+            }
+            while !until.exists() {
+                if let Some((member, _)) = unlocked.take_if(|(_, file)| file.exists()) {
+                    crate::testing::unlock_anew(&access, member).await;
+                }
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            for one in &instances {
+                let _ = running.stop(one).await;
+            }
         }
     })
 }
 
-/// [`run`], with the task `work` makes of its sockets run beside the loop.
+/// [`run`], with the task `work` makes of its execution model, its sockets and its logins run beside the loop.
 #[cfg(feature = "testing")]
 fn run_with_sockets<F: Future<Output = ()> + Send + 'static>(
     handlers: Handlers,
-    work: impl FnOnce(Arc<Sockets>) -> F,
+    work: impl FnOnce(Arc<Execution>, Arc<Sockets>, crate::passkeys::access::Access) -> F,
 ) -> Result<(), StartError> {
+    let (given, taken) = mpsc::channel();
     let mut work = Some(work);
     serve(
         handlers,
         CorePaths::installed(),
         None,
         vilicus_storage::initialise,
-        |_, _, _| {},
-        move |_, _, sockets| {
-            if let (Some(work), Some(sockets)) = (work.take(), sockets) {
-                tokio::spawn(work(Arc::clone(sockets)));
+        move |_, _, names| {
+            let _ = given.send(names.access.clone());
+        },
+        move |_, execution, sockets| {
+            if let (Some(work), Some(sockets), Ok(access)) =
+                (work.take(), sockets, taken.try_recv())
+            {
+                tokio::spawn(work(Arc::clone(execution), Arc::clone(sockets), access));
             }
         },
     )
@@ -547,14 +589,21 @@ fn serve(
     initialise_storage().map_err(StartError::Storage)?;
     let states = Arc::new(ModuleStates::new());
     let spool = settings.audit_spool_entries();
-    let (runtime, execution) =
-        Execution::start_on_host(handlers, states, audit, spool).map_err(StartError::Runtime)?;
+    let audit = audit.unwrap_or_else(|| APPEND_SOCKET.into());
+    let append = audit.clone();
+    let (runtime, execution) = Execution::start_on_host(handlers, states, Some(audit), spool)
+        .map_err(StartError::Runtime)?;
     let execution = Arc::new(execution);
     let names = setup_of(&execution, &paths, &settings);
+    names.access.household().is_of(&execution, &paths.data);
     let started = |runtime: &Runtime| {
         let directory = RuntimeDirectory {
             path: Path::new(RUNTIME_DIRECTORY),
             is_needed: is_under_its_unit(),
+        };
+        let parts = Parts {
+            files: Some(Arc::clone(execution.states())),
+            proxy: Arc::default(),
         };
         let prepared = prepare(
             runtime,
@@ -563,6 +612,7 @@ fn serve(
             &directory,
             &sockets_stop,
             &names,
+            &parts,
         );
         if prepared.is_err() {
             // Those already made serve nobody while the Core ends.
@@ -572,19 +622,24 @@ fn serve(
         if let Some(sockets) = &sockets {
             listen(sockets, &execution, &names);
             runtime.spawn(names.clone().begin());
-        }
-        // Without a runtime directory there is no systemd, which makes the proxy's.
-        let egress = sockets.as_ref().map(|_| {
-            EgressProxy::watch(
+            ChainWatch::start(
                 runtime.handle(),
-                Arc::clone(execution.alerts()),
+                append,
+                execution.core_db_opening(),
                 execution.trail().clone(),
+                Times::CORE,
                 sockets_stop.clone(),
             )
-        });
-        let egress = egress.transpose().map_err(StartError::Runtime)?;
-        if let Some(egress) = egress {
-            let servers = PushServers::through(Arc::new(egress)).map_err(StartError::Runtime)?;
+            .map_err(StartError::Runtime)?;
+        }
+        // Without a runtime directory there is no systemd, which makes the proxy's.
+        if sockets.is_some() {
+            let proxy = CONTROL_SOCKET.into();
+            let (proxy, servers) = reach_out(runtime, &execution, proxy, &sockets_stop)
+                .map_err(StartError::Runtime)?;
+            // Set once.
+            let _ = parts.proxy.set(Arc::clone(proxy.health()));
+            let servers = PushServers::through(proxy, servers);
             let stage = Arc::new(Stage::of(&execution, servers, sockets_stop.clone()));
             names.access.destinations().are_of(&stage);
             runtime.spawn(stage.run());
@@ -597,13 +652,58 @@ fn serve(
             &stop,
             sd_notify::watchdog_enabled(),
             &mut tell_systemd,
-            |turn| at_turn(turn, &execution, sockets.as_ref()),
+            |turn| {
+                names.access.turn(runtime.handle());
+                at_turn(turn, &execution, sockets.as_ref());
+            },
         );
         Ok(sockets)
     };
     until_ended(runtime, &execution, started)?;
     log::line(format_args!("stopped"));
     Ok(())
+}
+
+/// Watches the egress proxy that listens at `proxy`, and has the remote audit sink sent its records through it. The way
+/// outlasts `sockets_stop`: it is closed once the last record is away, which goes after the last audit entries.
+fn reach_out(
+    runtime: &Runtime,
+    execution: &Execution,
+    proxy: PathBuf,
+    sockets_stop: &Stop,
+) -> io::Result<(Arc<EgressProxy>, Arc<Servers>)> {
+    let way_stop = Stop::default();
+    let proxy = Arc::new(EgressProxy::watch(
+        proxy,
+        runtime.handle(),
+        Arc::clone(execution.alerts()),
+        execution.trail().clone(),
+        sockets_stop.clone(),
+        way_stop.clone(),
+    )?);
+    let servers = Arc::new(Servers::of_host()?);
+    let sender = Arc::new(Sender::new(
+        ThroughProxy {
+            proxy: Arc::clone(&proxy),
+            servers: Arc::clone(&servers),
+        },
+        execution.core_db_opening(),
+        Arc::new(HostClocks::default()),
+        Pace::CORE,
+        sockets_stop.clone(),
+    ));
+    // Waited for as an action is, so that `core.db` is still open when the sender looks at the stop which sink there is.
+    let running = execution.trail().begin();
+    let sending = Arc::clone(&sender).run();
+    runtime.spawn(async move {
+        sending.await;
+        drop(running);
+    });
+    execution.do_last(async move {
+        sender.last().await;
+        way_stop.begin();
+    });
+    Ok((proxy, servers))
 }
 
 /// Runs `work` and then the orderly end of `execution`, whatever `work` returned: a thread that may use a
@@ -654,6 +754,7 @@ fn prepare(
     directory: &RuntimeDirectory<'_>,
     stop: &Stop,
     names: &NameSetup,
+    parts: &Parts,
 ) -> Result<Option<Sockets>, StartError> {
     log::line(format_args!(
         "{} runtime workers, {} blocking permits",
@@ -698,16 +799,13 @@ fn prepare(
         execution.core_db(),
         execution.alerts(),
     ));
-    log::line(format_args!(
-        "this version is not finished: it opens no partition, and serves the host's CLI and the \
-         Gateway alone"
-    ));
     if let Some(sockets) = &sockets {
         let admin = AdminService::new(
             execution.core_db_opening(),
             execution.trail().clone(),
             names.clone(),
-        );
+        )
+        .with_parts(parts.clone());
         sockets
             .listen_admin(Arc::new(admin))
             .map_err(StartError::Sockets)?;

@@ -49,7 +49,10 @@ So that a wrong or injected task is bounded automatically and I can see afterwar
 **Then** no cap applies, because caps bind token principals only
 
 **Dependencies:**
+- Story 10.9: a detector ends one task or one session, and never calls `Access::trigger_kill_switch`, which only a request of a member's session and the administration socket reach. Its AC6 is tested here, with the first detector
+- Story 10.2: the budget is that of a token, and a second token for the same task has all its calls again. The cap per task (I11) needs a count of its own, by task; and whoever renews a token looks at the authority of the task again. The refusals to count are those of `Tokens`, by their reason: a request that breaks the protocol is one of them
 - Story 10.7 (undo, journal reads for the digest)
+- Story 10.3: a cap is a rule of `check_rules` in `pipeline`, before the taint; a count for each task belongs in `Session`, which outlives its tokens. The refusals of the pipeline are in the audit log with the token, `call.invalid` among them
 
 **References:**
 - `doc/prd.md` FR-30

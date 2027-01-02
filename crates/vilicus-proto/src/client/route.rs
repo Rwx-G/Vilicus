@@ -7,15 +7,22 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    ApiError, Call, Changed, ClientJson, DestinationNext, DestinationToName, DestinationToRemove,
-    DeviceNonce, ExternalLinks, InstanceState, LoggedIn, Login, LoginChallenge, LogoutScope,
-    NamedDestinations, NewAdministrator, NewName, NewPasskey, PushDestination, ReachedName,
-    RecoveryStep, RetypedGroups, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, StepUp, StepUpPrompt, StepUpResult, TypedReference,
-    to_json,
+    AdditionToSettle, AlertList, AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber,
+    ChosenLanguage, ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext,
+    DestinationToName, DestinationToRemove, DeviceList, DeviceNonce, DeviceToPair, DeviceToRemove,
+    ExternalLinks, InstanceState, KeptWaysIn, KillSwitchScope, KillSwitchStatus, KillSwitchToLift,
+    LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList,
+    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState,
+    PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext,
+    PendingAdditions, PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep,
+    Reenrollment, ReenrollmentPasskey, ReenrollmentTest, RemovedDevice, RetypedGroups, SeenAlerts,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedPassphrase,
+    TypedReference, UnlockRequest, UnseenAlerts, to_json,
 };
 use crate::gateway::{
-    GatewayReply, GatewayRequest, NewSession, NewSetupSession, SessionRequest, TicketedContent,
+    GatewayReply, GatewayRequest, NewHostEnrollment, NewReenrollment, NewSession, NewSetupSession,
+    SessionRequest, TicketedContent,
 };
 use crate::session::SessionSecret;
 use crate::signed::SignedRequest;
@@ -67,9 +74,9 @@ pub enum Asked {
     InSession(SessionRequest),
     /// One of the setup of the instance, which goes there with the session of the setup, if the browser has one.
     InSetup(SetupRequest),
-    /// One of an administrator who comes back, which goes there with what their browser holds since it brought the
-    /// admin token.
-    InRecovery(RecoveryRequest),
+    /// One of whoever brings a token that root was given at the host, which goes there with what their browser holds
+    /// since.
+    ByToken(TokenRequest),
     /// One that is made under the name that was chosen for the instance, which goes to the Core with that name.
     AtChosenName(NameRequest),
 }
@@ -95,7 +102,7 @@ pub enum SetupRequest {
     /// What the first passkey is made for.
     BeginAdministrator,
     /// That passkey, which ends the setup.
-    MakeAdministrator(NewAdministrator),
+    MakeAdministrator(MadePasskey),
 }
 
 impl SetupRequest {
@@ -122,27 +129,83 @@ impl SetupRequest {
     }
 }
 
-/// A request of an administrator who has no passkey any more. No session and no device of theirs is there to sign it.
+/// A request of whoever has a token that root was given at the host: an administrator or a member who has no passkey any
+/// more, or somebody who is enrolled. No session and no device of theirs is there to sign it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RecoveryRequest {
+pub enum TokenRequest {
     /// An admin token.
-    Open(SetupCode),
-    /// What their next passkey is made for.
-    Begin,
+    OpenRecovery(SetupCode),
+    /// What the next passkey of the administrator is made for.
+    BeginRecovery,
     /// That passkey.
-    Finish(NewAdministrator),
+    Recover(MadePasskey),
+    /// An enrollment token.
+    OpenEnrollment(SetupCode),
+    /// What the passkey of the first member is made for.
+    BeginEnrollment,
+    /// That passkey.
+    Enroll(MadePasskey),
+    /// The token of a re-enrollment.
+    OpenReenrollment(SetupCode),
+    /// How far it is.
+    Reenrollment,
+    /// The passphrase of its member.
+    ProveReenrollment(TypedPassphrase),
+    /// What their passkey is made for.
+    BeginReenrollmentPasskey,
+    /// That passkey.
+    TakeReenrollmentPasskey(MadePasskey),
+    /// Where they want to be alerted.
+    TestReenrollmentDestination(ReenrollmentTest),
+    /// What was read there.
+    ConfirmReenrollmentDestination(TypedReference),
+    /// What stays. It ends the re-enrollment.
+    CompleteReenrollment(KeptWaysIn),
 }
 
-impl RecoveryRequest {
+impl TokenRequest {
     /// What the Core is asked for a browser that shows `session`, or none, which then may not do it.
     fn of(self, session: Option<SessionSecret>) -> Result<GatewayRequest, ApiError> {
         let session = session.ok_or(ApiError::SetupSessionEnded);
         Ok(match self {
-            Self::Open(token) => GatewayRequest::OpenRecovery(token),
-            Self::Begin => GatewayRequest::BeginRecovery(session?),
-            Self::Finish(made) => GatewayRequest::Recover {
+            Self::OpenRecovery(token) => GatewayRequest::OpenRecovery(token),
+            Self::BeginRecovery => GatewayRequest::BeginRecovery(session?),
+            Self::Recover(made) => GatewayRequest::Recover {
                 session: session?,
                 made,
+            },
+            Self::OpenEnrollment(token) => GatewayRequest::OpenHostEnrollment(token),
+            Self::BeginEnrollment => GatewayRequest::BeginHostEnrollment(session?),
+            Self::Enroll(made) => GatewayRequest::EnrollFromHost {
+                session: session?,
+                made,
+            },
+            Self::OpenReenrollment(token) => GatewayRequest::OpenReenrollment(token),
+            Self::Reenrollment => GatewayRequest::Reenrollment(session?),
+            Self::ProveReenrollment(typed) => GatewayRequest::ProveReenrollment {
+                session: session?,
+                typed,
+            },
+            Self::BeginReenrollmentPasskey => GatewayRequest::BeginReenrollmentPasskey(session?),
+            Self::TakeReenrollmentPasskey(made) => GatewayRequest::TakeReenrollmentPasskey {
+                session: session?,
+                made,
+            },
+            Self::TestReenrollmentDestination(asked) => {
+                GatewayRequest::TestReenrollmentDestination {
+                    session: session?,
+                    asked,
+                }
+            }
+            Self::ConfirmReenrollmentDestination(typed) => {
+                GatewayRequest::ConfirmReenrollmentDestination {
+                    session: session?,
+                    typed,
+                }
+            }
+            Self::CompleteReenrollment(kept) => GatewayRequest::CompleteReenrollment {
+                session: session?,
+                kept,
             },
         })
     }
@@ -187,9 +250,9 @@ pub struct Route {
     /// is given is that of the setup, never that of a member. Once the instance has its name, it has it there instead.
     /// No device signs it.
     pub of_setup: bool,
-    /// Whether it is of an administrator who comes back with their recovery code. The Gateway has it wherever the
-    /// instance is served and is not set up any more, whether anybody comes back or not. No device signs it.
-    pub of_recovery: bool,
+    /// Whether it is of whoever brings a token that root was given for the admin recovery code. The Gateway has it
+    /// wherever the instance is served and is not set up any more, whether such a token waits or not. No device signs it.
+    pub by_token: bool,
     /// Whether it is served under the name that was chosen for the instance and not checked yet, and there alone: the
     /// setup page asks it from its own address, which is another origin.
     pub at_chosen_name: bool,
@@ -254,7 +317,7 @@ pub fn read_signed(method: &[u8], path: &[u8], body: &[u8]) -> Result<ReadReques
             call_id: made.call_id,
             is_by_itself,
         }),
-        Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::InRecovery(_) | Asked::AtChosenName(_) => {
+        Asked::OfAnybody(_) | Asked::InSetup(_) | Asked::ByToken(_) | Asked::AtChosenName(_) => {
             Err(ApiError::NotFound)
         }
     }
@@ -300,7 +363,7 @@ impl Route {
                 request,
             },
             Asked::InSetup(request) => request.of(None)?,
-            Asked::InRecovery(request) => request.of(None)?,
+            Asked::ByToken(request) => request.of(None)?,
             Asked::AtChosenName(_) => return Err(ApiError::NotFound),
         };
         Ok(Ask { request, call_id })
@@ -320,7 +383,7 @@ impl Route {
                 request: request.of(session)?,
                 call_id,
             }),
-            Asked::InRecovery(request) => Ok(Ask {
+            Asked::ByToken(request) => Ok(Ask {
                 request: request.of(session)?,
                 call_id,
             }),
@@ -337,16 +400,15 @@ impl Route {
             Asked::AtChosenName(NameRequest::Mark) => {
                 Ok(Ask::read(GatewayRequest::SetupMark(name.clone())))
             }
-            Asked::OfAnybody(_)
-            | Asked::InSession(_)
-            | Asked::InSetup(_)
-            | Asked::InRecovery(_) => Err(ApiError::NotFound),
+            Asked::OfAnybody(_) | Asked::InSession(_) | Asked::InSetup(_) | Asked::ByToken(_) => {
+                Err(ApiError::NotFound)
+            }
         }
     }
 }
 
 /// What differs between a route that `reads` and one that `changes`, each for anybody, `in_session`, `in_setup` or
-/// `in_recovery`.
+/// `by_token`.
 macro_rules! of_route {
     (of_setup in_setup $($rest:tt)*) => {
         true
@@ -354,14 +416,14 @@ macro_rules! of_route {
     (of_setup $($rest:tt)*) => {
         false
     };
-    (of_recovery in_recovery $($rest:tt)*) => {
+    (by_token by_token $($rest:tt)*) => {
         true
     };
-    (of_recovery $($rest:tt)*) => {
+    (by_token $($rest:tt)*) => {
         false
     };
-    (make in_recovery $($rest:tt)*) => {
-        of_route!(made InRecovery $($rest)*)
+    (make by_token $($rest:tt)*) => {
+        of_route!(made ByToken $($rest)*)
     };
     (at_chosen_name at_chosen_name $($rest:tt)*) => {
         true
@@ -378,7 +440,7 @@ macro_rules! of_route {
     (make in_setup $($rest:tt)*) => {
         of_route!(made InSetup $($rest)*)
     };
-    ($what:ident in_recovery $($rest:tt)*) => {
+    ($what:ident by_token $($rest:tt)*) => {
         of_route!($what $($rest)*)
     };
     ($what:ident in_setup $($rest:tt)*) => {
@@ -493,8 +555,8 @@ macro_rules! of_reply {
 /// the Core, `reads_by_id:` one made of the id its path ends with too, or `changes:` something with a body, given as
 /// its type and what makes the request of it: it is then sent as a [`Call`](super::Call). With the scope `in_session`,
 /// who is not logged in is refused, and what is made is a [`SessionRequest`]; a record is read in a session alone.
-/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `in_recovery` it
-/// is of an administrator who comes back, and what is made is a [`RecoveryRequest`]. With `at_chosen_name` it reads, for
+/// With `in_setup` it is of the setup of the instance, and what is made is a [`SetupRequest`]. With `by_token` it
+/// is of whoever brings a token from the host, and what is made is a [`TokenRequest`]. With `at_chosen_name` it reads, for
 /// anybody, and what is made is a [`NameRequest`].
 /// A route that changes something also has a `sample:` of its body, which the tests alone compile:
 /// they make its request, and look whether it writes.
@@ -525,7 +587,7 @@ macro_rules! client_routes {
                 ),
                 needs_session: of_route!(needs_session $($scope)?),
                 of_setup: of_route!(of_setup $($scope)?),
-                of_recovery: of_route!(of_recovery $($scope)?),
+                by_token: of_route!(by_token $($scope)?),
                 at_chosen_name: of_route!(at_chosen_name $($scope)?),
                 make: of_route!(
                     make $($scope)? $(reads $read)? $(reads_by_id $read_by_id)? $(changes $body => $change)?
@@ -629,8 +691,8 @@ client_routes! {
         method: Post,
         path: "setup/administrator",
         scope: in_setup,
-        changes: NewAdministrator => SetupRequest::MakeAdministrator,
-        sample: crate::client::sample::new_administrator(),
+        changes: MadePasskey => SetupRequest::MakeAdministrator,
+        sample: crate::client::sample::made_passkey(),
         answer: AdministratorMade(SetupEnd),
     }
 
@@ -639,8 +701,8 @@ client_routes! {
     openRecovery {
         method: Post,
         path: "admin/recovery/open",
-        scope: in_recovery,
-        changes: SetupCode => RecoveryRequest::Open,
+        scope: by_token,
+        changes: SetupCode => TokenRequest::OpenRecovery,
         sample: crate::client::sample::setup_code(),
         answer: RecoveryOpened(RecoveryStep) of |_: &SessionSecret| &RecoveryStep::PasskeyNext,
     }
@@ -649,8 +711,8 @@ client_routes! {
     beginRecovery {
         method: Post,
         path: "admin/recovery/challenge",
-        scope: in_recovery,
-        reads: RecoveryRequest::Begin,
+        scope: by_token,
+        reads: TokenRequest::BeginRecovery,
         answer: RecoveryBegun(NewPasskey),
     }
 
@@ -659,10 +721,140 @@ client_routes! {
     recover {
         method: Post,
         path: "admin/recovery",
-        scope: in_recovery,
-        changes: NewAdministrator => RecoveryRequest::Finish,
-        sample: crate::client::sample::new_administrator(),
+        scope: by_token,
+        changes: MadePasskey => TokenRequest::Recover,
+        sample: crate::client::sample::made_passkey(),
         answer: Recovered(RecoveryStep),
+    }
+
+    /// Gives the enrollment token, which root is given for the admin recovery code or for the passphrase of an adult, and
+    /// lets this browser alone make the passkey of the first member, or of the one who is added. It is told whom root
+    /// named. The token is looked at before anything is asked of that person.
+    openHostEnrollment {
+        method: Post,
+        path: "enrollment/host/open",
+        scope: by_token,
+        changes: SetupCode => TokenRequest::OpenEnrollment,
+        sample: crate::client::sample::setup_code(),
+        answer: HostEnrollmentOpened(NamedMember) of |opened: &NewHostEnrollment| &opened.named,
+    }
+
+    /// Has this browser make that passkey. It can be asked again when none was made.
+    beginHostEnrollment {
+        method: Post,
+        path: "enrollment/host/challenge",
+        scope: by_token,
+        reads: TokenRequest::BeginEnrollment,
+        answer: EnrollmentBegun(NewPasskey),
+    }
+
+    /// Brings that passkey and the key this browser has for the new member. A session of theirs opens, which does nothing
+    /// but this enrollment until it is finished. Nothing is stored yet.
+    enrollFromHost {
+        method: Post,
+        path: "enrollment/host",
+        scope: by_token,
+        changes: MadePasskey => TokenRequest::Enroll,
+        sample: crate::client::sample::made_passkey(),
+        answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
+    }
+
+    /// Gives the token of a re-enrollment, which root is given for the passphrase of the member, and lets this browser alone
+    /// go on with it. The passphrase is asked for here too, and nothing of theirs changes before the last step.
+    openReenrollment {
+        method: Post,
+        path: "reenrollment/open",
+        scope: by_token,
+        changes: SetupCode => TokenRequest::OpenReenrollment,
+        sample: crate::client::sample::setup_code(),
+        answer: ReenrollmentOpened(Reenrollment) of |opened: &NewReenrollment| &opened.state,
+    }
+
+    /// How far the re-enrollment of this browser is.
+    reenrollment {
+        method: Get,
+        path: "reenrollment",
+        scope: by_token,
+        reads: TokenRequest::Reenrollment,
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Shows with the passphrase of the member that they are there. A few wrong ones end the re-enrollment.
+    proveReenrollment {
+        method: Post,
+        path: "reenrollment/passphrase",
+        scope: by_token,
+        changes: TypedPassphrase => TokenRequest::ProveReenrollment,
+        sample: crate::client::sample::typed_passphrase(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Begins the passkey of the re-enrollment. It can be asked again until all is done, and the one before is over.
+    beginReenrollmentPasskey {
+        method: Post,
+        path: "reenrollment/challenge",
+        scope: by_token,
+        reads: TokenRequest::BeginReenrollmentPasskey,
+        answer: ReenrollmentPasskey(ReenrollmentPasskey),
+    }
+
+    /// Brings that passkey and the key this browser has for the member. Nothing is stored yet.
+    takeReenrollmentPasskey {
+        method: Post,
+        path: "reenrollment/passkey",
+        scope: by_token,
+        changes: MadePasskey => TokenRequest::TakeReenrollmentPasskey,
+        sample: crate::client::sample::made_passkey(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Has a test sent to where the member is alerted, or to where they want to be.
+    testReenrollmentDestination {
+        method: Post,
+        path: "reenrollment/destination/test",
+        scope: by_token,
+        changes: ReenrollmentTest => TokenRequest::TestReenrollmentDestination,
+        sample: crate::client::sample::reenrollment_test(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Types what the test showed there.
+    confirmReenrollmentDestination {
+        method: Post,
+        path: "reenrollment/destination",
+        scope: by_token,
+        changes: TypedReference => TokenRequest::ConfirmReenrollmentDestination,
+        sample: crate::client::sample::typed_reference(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Ends the re-enrollment: the passkey and this browser are stored, every other passkey and device goes but for those
+    /// that are named here, and every session of the member ends. All of it is done, or nothing is.
+    completeReenrollment {
+        method: Post,
+        path: "reenrollment/complete",
+        scope: by_token,
+        changes: KeptWaysIn => TokenRequest::CompleteReenrollment,
+        sample: crate::client::sample::kept_ways_in(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
+    /// same code and key again are answered as before. Any other code is refused in the same words.
+    openPairing {
+        method: Post,
+        path: "pairing/open",
+        changes: DeviceToPair => GatewayRequest::OpenPairing,
+        sample: crate::client::sample::device_to_pair(),
+        answer: PairingOpened(PendingDevice),
+    }
+
+    /// Whether the number of that browser was typed at the host, by the id it was given.
+    pairing {
+        method: Get,
+        path: "pairing",
+        reads_by_id: GatewayRequest::Pairing,
+        answer: Pairing(PairingState),
     }
 
     /// Begins a login. The server keeps nothing of it.
@@ -688,6 +880,24 @@ client_routes! {
         changes: Login => GatewayRequest::Login,
         sample: crate::client::sample::login(),
         answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
+    }
+
+    /// Begins the check of the passkey of the administrator, which opens no session. The server keeps nothing of it.
+    checkChallenge {
+        method: Post,
+        path: "check/challenge",
+        reads: GatewayRequest::CheckChallenge,
+        answer: CheckChallenge(LoginChallenge),
+    }
+
+    /// Gives the number that the command at the host asks for, to whoever has that passkey. To anybody else it says the
+    /// same whether the command runs or not.
+    checkPasskey {
+        method: Post,
+        path: "check",
+        changes: PasskeyCheck => GatewayRequest::CheckPasskey,
+        sample: crate::client::sample::passkey_check(),
+        answer: PasskeyChecked(CheckNumber),
     }
 
     /// Who is logged in. It does not make the session last longer.
@@ -738,21 +948,31 @@ client_routes! {
         answer: Proven(SessionState),
     }
 
-    /// Has a test notification sent to where the administrator wants to be alerted. It is asked for again as often as it
-    /// takes, and nothing is kept before its reference came back.
+    /// Has a test notification sent to where whoever is logged in wants to be alerted. It is asked for again as often as
+    /// it takes, and nothing is kept before its reference came back.
     testDestination {
         method: Post,
-        path: "admin/destination",
+        path: "destination",
         scope: in_session,
         changes: PushDestination => SessionRequest::TestDestination,
         sample: crate::client::sample::push_destination(),
         answer: DestinationTaken(DestinationNext),
     }
 
-    /// Shows that the test notification arrived: from then on the administrator is alerted there, and nowhere else.
+    /// Has one sent to where the administrator is alerted already, once they came back and have to say whether that is
+    /// still theirs. Nothing is confirmed first, since nothing would change.
+    testDestinationAgain {
+        method: Post,
+        path: "admin/destination/again",
+        scope: in_session,
+        reads: SessionRequest::TestDestinationAgain,
+        answer: DestinationTaken(DestinationNext),
+    }
+
+    /// Shows that the test notification arrived: from then on they are alerted there, and nowhere else.
     confirmDestination {
         method: Post,
-        path: "admin/destination/confirm",
+        path: "destination/confirm",
         scope: in_session,
         changes: TypedReference => SessionRequest::ConfirmDestination,
         sample: crate::client::sample::typed_reference(),
@@ -786,6 +1006,175 @@ client_routes! {
         path: "admin/recovery-code/replace",
         scope: in_session,
         reads: SessionRequest::ReplaceRecoveryCode,
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to enroll the first member, for the administrator, once the setup waits for it. Nothing begins before they
+    /// confirmed whose name it is. One that was begun before and not finished is over then, and leaves nothing.
+    beginEnrollment {
+        method: Post,
+        path: "enrollment",
+        scope: in_session,
+        changes: NewMember => SessionRequest::BeginEnrollment,
+        sample: crate::client::sample::new_member(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Has this browser make the passkey of the member whose enrollment the administrator confirmed in this session. It
+    /// can be asked again when none was made.
+    beginMemberPasskey {
+        method: Post,
+        path: "enrollment/passkey/begin",
+        scope: in_session,
+        reads: SessionRequest::BeginMemberPasskey,
+        answer: EnrollmentBegun(NewPasskey),
+    }
+
+    /// Brings the passkey of the new member and the key this browser has for them. The session of the administrator ends,
+    /// and one of the new member opens, which does nothing but this enrollment until it is finished. Nothing is stored yet.
+    openEnrollment {
+        method: Post,
+        path: "enrollment/passkey",
+        scope: in_session,
+        changes: MadePasskey => SessionRequest::OpenEnrollment,
+        sample: crate::client::sample::made_passkey(),
+        answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
+    }
+
+    /// Chooses the passphrase of the new member.
+    setPassphrase {
+        method: Post,
+        path: "enrollment/passphrase",
+        scope: in_session,
+        changes: NewPassphrase => SessionRequest::SetPassphrase,
+        sample: crate::client::sample::new_passphrase(),
+        answer: Enrolling(SessionState),
+    }
+
+    /// Makes the recovery secret of the new member. One that was shown before and not confirmed is over.
+    beginRecoverySecret {
+        method: Post,
+        path: "enrollment/recovery-secret",
+        scope: in_session,
+        reads: SessionRequest::BeginRecoverySecret,
+        answer: SecretShown(ShownSecret),
+    }
+
+    /// Shows that it was written down.
+    confirmRecoverySecret {
+        method: Post,
+        path: "enrollment/recovery-secret/confirm",
+        scope: in_session,
+        changes: RetypedGroups => SessionRequest::ConfirmRecoverySecret,
+        sample: crate::client::sample::retyped_groups(),
+        answer: Enrolling(SessionState),
+    }
+
+    /// Has a test notification sent to where the new member wants to be alerted.
+    testMemberDestination {
+        method: Post,
+        path: "enrollment/destination",
+        scope: in_session,
+        changes: PushDestination => SessionRequest::TestMemberDestination,
+        sample: crate::client::sample::push_destination(),
+        answer: DestinationTaken(DestinationNext),
+    }
+
+    /// Shows that it arrived, which finishes the enrollment: the member is stored whole, signed in and unlocked.
+    finishEnrollment {
+        method: Post,
+        path: "enrollment/finish",
+        scope: in_session,
+        changes: TypedReference => SessionRequest::FinishEnrollment,
+        sample: crate::client::sample::typed_reference(),
+        answer: Enrolling(SessionState),
+    }
+
+    /// Unlocks the data of the member with their passphrase, or has it stay unlocked until another time.
+    unlock {
+        method: Post,
+        path: "unlock",
+        scope: in_session,
+        changes: UnlockRequest => SessionRequest::Unlock,
+        sample: crate::client::sample::unlock_request(),
+        answer: Unlocked(SessionState),
+    }
+
+    /// Locks it at once, wherever it was unlocked.
+    lock {
+        method: Post,
+        path: "lock",
+        scope: in_session,
+        changes: LockScope => SessionRequest::Lock,
+        sample: LockScope::OwnData,
+        answer: Locked(LockScope),
+    }
+
+    /// What somebody sees of their own account: their passkeys, their devices and where they are alerted.
+    profile {
+        method: Get,
+        path: "profile",
+        scope: in_session,
+        reads: SessionRequest::Profile,
+        answer: Profile(Profile),
+    }
+
+    /// Changes the language of the member, on every device of theirs. Nothing is confirmed for it.
+    setLanguage {
+        method: Post,
+        path: "profile/language",
+        scope: in_session,
+        changes: ChosenLanguage => SessionRequest::SetLanguage,
+        sample: crate::client::sample::chosen_language(),
+        answer: Session(SessionState),
+    }
+
+    /// Begins another passkey for whoever is logged in.
+    beginPasskey {
+        method: Post,
+        path: "profile/passkeys/begin",
+        scope: in_session,
+        reads: SessionRequest::BeginPasskey,
+        answer: PasskeyBegun(AnotherPasskey),
+    }
+
+    /// Brings it. It is theirs once they confirmed it with one that they have.
+    addPasskey {
+        method: Post,
+        path: "profile/passkeys/add",
+        scope: in_session,
+        changes: PasskeyToAdd => SessionRequest::AddPasskey,
+        sample: crate::client::sample::passkey_to_add(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to remove a passkey. The last one is not removed.
+    removePasskey {
+        method: Post,
+        path: "profile/passkeys/remove",
+        scope: in_session,
+        changes: PasskeyToRemove => SessionRequest::RemovePasskey,
+        sample: crate::client::sample::passkey_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks for another passphrase in the place of the one there is, of a member whose data is unlocked.
+    changePassphrase {
+        method: Post,
+        path: "profile/passphrase",
+        scope: in_session,
+        changes: PassphraseChange => SessionRequest::ChangePassphrase,
+        sample: crate::client::sample::passphrase_change(),
+        answer: PassphraseTaken(PassphraseNext),
+    }
+
+    /// Shows that the next recovery secret was written down, where the keys of the member change too.
+    confirmNewRecoverySecret {
+        method: Post,
+        path: "profile/passphrase/recovery-secret",
+        scope: in_session,
+        changes: RetypedGroups => SessionRequest::ConfirmNewRecoverySecret,
+        sample: crate::client::sample::retyped_groups(),
         answer: ToConfirm(StepUpPrompt),
     }
 
@@ -839,6 +1228,187 @@ client_routes! {
         answer: ToConfirm(StepUpPrompt),
     }
 
+    /// The adults who were added and wait, for the adults of the household and for who waits.
+    pendingAdditions {
+        method: Get,
+        path: "additions",
+        scope: in_session,
+        reads: SessionRequest::PendingAdditions,
+        answer: PendingAdditions(PendingAdditions),
+    }
+
+    /// Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it.
+    refuseAddition {
+        method: Post,
+        path: "additions/refuse",
+        scope: in_session,
+        changes: AdditionToSettle => SessionRequest::RefuseAddition,
+        sample: crate::client::sample::addition_to_settle(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it.
+    takeOverAddition {
+        method: Post,
+        path: "additions/take-over",
+        scope: in_session,
+        changes: AdditionToSettle => SessionRequest::TakeOverAddition,
+        sample: crate::client::sample::addition_to_settle(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The members, for the instance admin.
+    members {
+        method: Get,
+        path: "members",
+        scope: in_session,
+        reads: SessionRequest::Members,
+        answer: Members(MemberList),
+    }
+
+    /// The browsers and other devices that are paired with the member who asks.
+    devices {
+        method: Get,
+        path: "devices",
+        scope: in_session,
+        reads: SessionRequest::Devices,
+        answer: Devices(DeviceList),
+    }
+
+    /// Removes one of them, with its sessions. It is done at once: it takes access away alone.
+    removeDevice {
+        method: Post,
+        path: "devices/remove",
+        scope: in_session,
+        changes: DeviceToRemove => SessionRequest::RemoveDevice,
+        sample: crate::client::sample::device_to_remove(),
+        answer: DeviceRemoved(RemovedDevice),
+    }
+
+    /// The remote audit sink, for the instance admin.
+    auditSink {
+        method: Get,
+        path: "audit-sink",
+        scope: in_session,
+        reads: SessionRequest::AuditSink,
+        answer: AuditSink(SinkStatus),
+    }
+
+    /// Asks to set the remote audit sink, in the place of the one there is. Nothing is changed before the instance
+    /// admin confirmed it.
+    setAuditSink {
+        method: Post,
+        path: "audit-sink/set",
+        scope: in_session,
+        changes: SinkToSet => SessionRequest::SetAuditSink,
+        sample: crate::client::sample::sink_to_set(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to remove the remote audit sink. Nothing is changed before the instance admin confirmed it.
+    removeAuditSink {
+        method: Post,
+        path: "audit-sink/remove",
+        scope: in_session,
+        changes: SinkToRemove => SessionRequest::RemoveAuditSink,
+        sample: crate::client::sample::sink_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The last entries of the audit log that the member may read, and what says how the whole log stands.
+    auditLog {
+        method: Get,
+        path: "audit-log",
+        scope: in_session,
+        reads: SessionRequest::AuditLog(None),
+        answer: AuditLog(AuditView),
+    }
+
+    /// Those before, for the `before` of a page that this member was given.
+    auditLogBefore {
+        method: Get,
+        path: "audit-log/before",
+        scope: in_session,
+        reads_by_id: |before| SessionRequest::AuditLog(Some(before)),
+        answer: AuditLog(AuditView),
+    }
+
+    /// Whether the server trusts its clock, or an adult has to look at it.
+    clock {
+        method: Get,
+        path: "clock",
+        scope: in_session,
+        reads: SessionRequest::Clock,
+        answer: Clock(ClockStatus),
+    }
+
+    /// Asks to acknowledge that the clock jumped. Nothing is changed before the adult confirmed it.
+    acknowledgeClock {
+        method: Post,
+        path: "clock/acknowledge",
+        scope: in_session,
+        changes: ClockToAcknowledge => SessionRequest::AcknowledgeClock,
+        sample: crate::client::sample::clock_to_acknowledge(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The alerts for the account of the session.
+    alerts {
+        method: Get,
+        path: "alerts",
+        scope: in_session,
+        reads: SessionRequest::Alerts,
+        answer: Alerts(AlertList),
+    }
+
+    /// How many of them it did not mark as seen.
+    unseenAlerts {
+        method: Get,
+        path: "alerts/unseen",
+        scope: in_session,
+        reads: SessionRequest::UnseenAlerts,
+        answer: UnseenAlerts(UnseenAlerts),
+    }
+
+    /// Marks alerts as seen, for this account alone. It acknowledges nothing of what they are about.
+    markAlertsSeen {
+        method: Post,
+        path: "alerts/seen",
+        scope: in_session,
+        changes: SeenAlerts => SessionRequest::MarkAlertsSeen,
+        sample: crate::client::sample::seen_alerts(),
+        answer: Alerts(AlertList),
+    }
+
+    /// Whether the kill switch holds.
+    killSwitch {
+        method: Get,
+        path: "kill-switch",
+        scope: in_session,
+        reads: SessionRequest::KillSwitch,
+        answer: KillSwitch(KillSwitchStatus),
+    }
+
+    /// Triggers the kill switch, at once and without a confirmation by the server.
+    triggerKillSwitch {
+        method: Post,
+        path: "kill-switch/trigger",
+        scope: in_session,
+        changes: KillSwitchScope => SessionRequest::TriggerKillSwitch,
+        sample: KillSwitchScope::Everything,
+        answer: KillSwitchTriggered(KillSwitchScope),
+    }
+
+    /// Asks to resume after the kill switch. Nothing is changed before the adult confirmed it.
+    resume {
+        method: Post,
+        path: "kill-switch/resume",
+        scope: in_session,
+        changes: KillSwitchToLift => SessionRequest::Resume,
+        sample: crate::client::sample::kill_switch_to_lift(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
     /// Where the links of external content lead, which a client shows beside the frame of the content, and what the
     /// frame is asked for with.
     externalLinks {
@@ -866,8 +1436,12 @@ const fn every_get_only_reads(routes: &[Route]) -> bool {
 pub(super) mod tests {
     use super::*;
 
+    use crate::admin::AdminRequest;
     use crate::client::sample::Nested;
+    use crate::exposure::{Exposure, ListenEnd, OverlayAddress};
     use crate::message::RequestBody;
+    use crate::{Cbor, Wire};
+    use vilicus_types::InterfaceName;
 
     // The Core takes nothing that changes something yet, so the request of the second is none.
     client_routes! {
@@ -958,7 +1532,7 @@ pub(super) mod tests {
                 assert_eq!(asked, Err(ApiError::SessionEnded), "{}", route.path);
             } else {
                 let without = match asked {
-                    Err(ApiError::SetupSessionEnded) => route.of_setup || route.of_recovery,
+                    Err(ApiError::SetupSessionEnded) => route.of_setup || route.by_token,
                     Err(ApiError::NotFound) => route.at_chosen_name,
                     asked => asked.is_ok(),
                 };
@@ -966,6 +1540,20 @@ pub(super) mod tests {
             }
         }
         assert!(of_session > 0);
+    }
+
+    /// AC4 of Story 10.13 (D102): no client has anything that installs a plugin. Those of Vilicus are in its package.
+    #[test]
+    fn no_route_is_of_plugins() {
+        for route in ROUTES {
+            for text in [route.name, route.path] {
+                let text = text.to_ascii_lowercase();
+                assert!(
+                    !text.contains("plugin") && !text.contains("install"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     /// What a client sends for `route`, by its form alone.
@@ -1018,7 +1606,7 @@ pub(super) mod tests {
                     asked:
                         Asked::OfAnybody(_)
                         | Asked::InSetup(_)
-                        | Asked::InRecovery(_)
+                        | Asked::ByToken(_)
                         | Asked::AtChosenName(_),
                     ..
                 } => {
@@ -1086,13 +1674,13 @@ pub(super) mod tests {
         assert!(of_setup > 0);
     }
 
-    /// Story 8.5, AC3: a route of a recovery takes an admin token, and without what a browser holds since it brought one
-    /// the others do nothing.
+    /// Story 8.5, AC3; Story 9.2, AC2: a route by a token takes one, and without what a browser holds since it brought
+    /// it the others do nothing.
     #[test]
-    fn a_route_of_a_recovery_takes_what_its_browser_holds() {
-        let of_recovery = ROUTES.iter().filter(|route| route.of_recovery);
+    fn a_route_by_a_token_takes_what_its_browser_holds() {
+        let by_token = ROUTES.iter().filter(|route| route.by_token);
         let mut without_it = Vec::new();
-        for route in of_recovery {
+        for route in by_token {
             let sample = route.sample.map(|sample| sample());
             let body = sample.as_ref().map(|call| call.as_str().as_bytes());
             let session = crate::client::sample::session();
@@ -1103,9 +1691,29 @@ pub(super) mod tests {
         let refused = Err(ApiError::SetupSessionEnded);
         let code = crate::client::sample::setup_code();
         let expected = [
-            ("openRecovery", Ok(GatewayRequest::OpenRecovery(code))),
+            (
+                "openRecovery",
+                Ok(GatewayRequest::OpenRecovery(code.clone())),
+            ),
             ("beginRecovery", refused.clone()),
-            ("recover", refused),
+            ("recover", refused.clone()),
+            (
+                "openHostEnrollment",
+                Ok(GatewayRequest::OpenHostEnrollment(code.clone())),
+            ),
+            ("beginHostEnrollment", refused.clone()),
+            ("enrollFromHost", refused.clone()),
+            (
+                "openReenrollment",
+                Ok(GatewayRequest::OpenReenrollment(code)),
+            ),
+            ("reenrollment", refused.clone()),
+            ("proveReenrollment", refused.clone()),
+            ("beginReenrollmentPasskey", refused.clone()),
+            ("takeReenrollmentPasskey", refused.clone()),
+            ("testReenrollmentDestination", refused.clone()),
+            ("confirmReenrollmentDestination", refused.clone()),
+            ("completeReenrollment", refused),
         ];
         assert_eq!(without_it, expected);
     }
@@ -1115,7 +1723,17 @@ pub(super) mod tests {
     #[test]
     fn a_route_that_no_device_signs_is_named_here() {
         // Nobody is logged in yet, or there is no member at all.
-        const OF_ANYBODY: [&str; 4] = ["instance", "loginChallenge", "deviceNonce", "login"];
+        // Whoever pairs a browser has no device there yet: the code is all they show.
+        const OF_ANYBODY: [&str; 8] = [
+            "instance",
+            "openPairing",
+            "pairing",
+            "loginChallenge",
+            "deviceNonce",
+            "login",
+            "checkChallenge",
+            "checkPasskey",
+        ];
         // For anybody too, under a name that is not that of the instance yet.
         const AT_CHOSEN_NAME: [&str; 1] = ["setupMark"];
         const IN_SETUP: [&str; 6] = [
@@ -1126,10 +1744,25 @@ pub(super) mod tests {
             "beginAdministrator",
             "makeAdministrator",
         ];
-        // Whoever comes back has no passkey and no device.
-        const IN_RECOVERY: [&str; 3] = ["openRecovery", "beginRecovery", "recover"];
+        // Whoever comes back has no passkey and no device, and neither has the first member.
+        const BY_TOKEN: [&str; 14] = [
+            "openRecovery",
+            "beginRecovery",
+            "recover",
+            "openHostEnrollment",
+            "beginHostEnrollment",
+            "enrollFromHost",
+            "openReenrollment",
+            "reenrollment",
+            "proveReenrollment",
+            "beginReenrollmentPasskey",
+            "takeReenrollmentPasskey",
+            "testReenrollmentDestination",
+            "confirmReenrollmentDestination",
+            "completeReenrollment",
+        ];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
-        let mut in_recovery = Vec::new();
+        let mut by_token = Vec::new();
         let mut at_chosen_name = Vec::new();
         for route in ROUTES {
             let (path, body) = sent(route);
@@ -1137,8 +1770,8 @@ pub(super) mod tests {
             let body = Some(&*body).filter(|body| !body.is_empty());
             let made = (route.make)(id, body).expect("its own sample").asked;
             let (name, scope) = (route.name, (route.needs_session, route.of_setup));
-            let is_in_recovery = matches!(made, Asked::InRecovery(_));
-            assert_eq!(route.of_recovery, is_in_recovery, "{name}");
+            let is_by_token = matches!(made, Asked::ByToken(_));
+            assert_eq!(route.by_token, is_by_token, "{name}");
             let signed = crate::client::sample::signed(route.path);
             let asked = route.ask(id, body, Some(signed)).map(|asked| asked.request);
             let is_signed = matches!(asked, Ok(GatewayRequest::InSession { .. }));
@@ -1151,9 +1784,9 @@ pub(super) mod tests {
                     assert_eq!(scope, (false, true), "{name}");
                     in_setup.push(name);
                 }
-                Asked::InRecovery(_) => {
+                Asked::ByToken(_) => {
                     assert_eq!(scope, (false, false), "{name}");
-                    in_recovery.push(name);
+                    by_token.push(name);
                 }
                 Asked::InSession(_) => assert_eq!(scope, (true, false), "{name}"),
                 Asked::AtChosenName(_) => {
@@ -1169,12 +1802,12 @@ pub(super) mod tests {
             // The setup session opens nothing of a member.
             let session = Some(crate::client::sample::session());
             let of_setup = route.ask_in_setup(id, body, session);
-            let is_taken = route.of_setup || route.of_recovery;
+            let is_taken = route.of_setup || route.by_token;
             assert_eq!(of_setup.is_ok(), is_taken, "{name}");
         }
         assert_eq!(of_anybody, OF_ANYBODY);
         assert_eq!(in_setup, IN_SETUP);
-        assert_eq!(in_recovery, IN_RECOVERY);
+        assert_eq!(by_token, BY_TOKEN);
         assert_eq!(at_chosen_name, AT_CHOSEN_NAME);
     }
 
@@ -1214,19 +1847,82 @@ pub(super) mod tests {
         }
     }
 
-    /// Whether the request of `route` writes as the route says. The Gateway sends no other to the Core.
-    fn is_true_of_its_request(route: &Route) -> bool {
+    /// What the Gateway sends the Core for the sample of `route`.
+    fn request_of(route: &Route) -> GatewayRequest {
         let sample = route.sample.map(|sample| sample());
         let id = route.takes_id.then(crate::client::sample::id);
         let body = sample.as_ref().map(|call| call.as_str().as_bytes());
-        let ask = if route.of_setup || route.of_recovery {
+        let ask = if route.of_setup || route.by_token {
             route.ask_in_setup(id, body, Some(crate::client::sample::session()))
         } else if route.at_chosen_name {
             route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
         } else {
             route.ask(id, body, Some(crate::client::sample::signed(route.path)))
         };
-        ask.expect("its own sample").request.writes() == route.changes_state
+        ask.expect("its own sample").request
+    }
+
+    /// Whether the request of `route` writes as the route says. The Gateway sends no other to the Core.
+    fn is_true_of_its_request(route: &Route) -> bool {
+        request_of(route).writes() == route.changes_state
+    }
+
+    /// Every name in `value`: the keys of its maps, and its texts, of which some are the names of variants.
+    fn names_in(value: &Cbor, names: &mut Vec<String>) {
+        match value {
+            Cbor::Text(text) => names.push(text.clone()),
+            Cbor::Array(items) => items.iter().for_each(|item| names_in(item, names)),
+            Cbor::Map(map) => {
+                for (key, value) in map.iter() {
+                    names_in(key, names);
+                    names_in(value, names);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Story 11.2, AC3 (FR-6, D101): no route changes where the instance listens. What the Core is asked for each has
+    /// nothing of what root asks it on another socket, nor has a route a name or a path for it, and the Core does not take
+    /// that request from the Gateway.
+    #[test]
+    fn no_route_changes_where_the_instance_listens() {
+        let interface = InterfaceName::new("overlay0").expect("a name");
+        let overlay = OverlayAddress::new(interface, [100, 64, 0, 7].into()).expect("one");
+        let listen = AdminRequest::Listen {
+            exposure: Exposure {
+                addresses: vec![[10, 0, 0, 10].into()],
+                overlay: Some(overlay),
+            },
+            is_acknowledged: true,
+        };
+        let mut of_root = Vec::new();
+        names_in(&listen.to_cbor(), &mut of_root);
+        assert!(of_root.contains(&"exposure".to_owned()), "{of_root:?}");
+        for route in ROUTES {
+            let mut asked = Vec::new();
+            names_in(&request_of(route).to_cbor(), &mut asked);
+            assert!(!asked.is_empty(), "{}", route.path);
+            for name in &of_root {
+                assert!(!asked.contains(name), "{}: {name}", route.path);
+            }
+            for text in [route.name, route.path] {
+                let text = text.to_lowercase();
+                for word in ["listen", "expos", "interface", "address"] {
+                    assert!(!text.contains(word), "{text}");
+                }
+            }
+        }
+        let refused =
+            [listen]
+                .into_iter()
+                .chain(ListenEnd::ALL.map(|end| AdminRequest::ListenEnded {
+                    end,
+                    listening: None,
+                }));
+        for request in refused {
+            assert!(GatewayRequest::from_cbor(&request.to_cbor()).is_err());
+        }
     }
 
     /// What a route says of itself is what its request does, and nobody takes the place of another.

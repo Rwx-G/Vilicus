@@ -26,7 +26,7 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 use vilicus_proto::client::Ask;
 use vilicus_proto::frame::{self, FrameError, IncomingFrame};
-use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest};
+use vilicus_proto::gateway::{GatewayMessage, GatewayReply, GatewayRequest, SessionRequest};
 use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloReply, Message, PEER_PROTOCOL, Request, RequestBody,
 };
@@ -47,13 +47,20 @@ const KIND: SocketKind = SocketKind::Control;
 
 /// The requests in progress at once, as many as the Core takes on one connection: the crate of the executable,
 /// which knows both, checks it.
-pub const REQUESTS_AT_ONCE: usize = REQUESTS_OF_CLIENTS + LISTENERS_AT_ONCE + CHANGES_AT_ONCE;
+pub const REQUESTS_AT_ONCE: usize =
+    REQUESTS_OF_CLIENTS + STOPS_AT_ONCE + LISTENERS_AT_ONCE + ALIVE_AT_ONCE + CHANGES_AT_ONCE;
 
 /// Those of clients.
 pub(crate) const REQUESTS_OF_CLIENTS: usize = 7;
 
+/// Those of them that trigger the kill switch, which wait for no other request (Story 10.9). `[ASSUMPTION]`.
+const STOPS_AT_ONCE: usize = 2;
+
 /// The questions whom to serve.
 const LISTENERS_AT_ONCE: usize = 1;
+
+/// The word that it is alive, which waits for none of the others.
+const ALIVE_AT_ONCE: usize = 1;
 
 /// The questions what the change streams say: the one that waits, and the next, for which the Core ends it.
 const CHANGES_AT_ONCE: usize = 2;
@@ -268,7 +275,7 @@ pub(crate) struct Core {
     /// The setup codes that each address may still try.
     pub(crate) setup_tries: Tries,
     /// Those of the admin token, which has no part in them: a browser that brought it goes on whoever else tries.
-    pub(crate) recovery_tries: Tries,
+    pub(crate) token_tries: Tries,
     /// Told when a step of the setup may have changed whom to serve.
     pub(crate) setup_changed: Notify,
     /// The change streams that its clients read.
@@ -288,8 +295,12 @@ struct Peer {
     /// The places of the requests of clients.
     of_clients: Arc<Semaphore>,
     of_peers: Shares<IpAddr>,
+    /// Those of the kill switch.
+    of_stops: Arc<Semaphore>,
     /// That of the question whom to serve, which waits for no client.
     of_the_gateway: Arc<Semaphore>,
+    /// That of the word that it is alive.
+    of_life: Arc<Semaphore>,
     /// Those of the question what the streams say, which waits long.
     of_changes: Arc<Semaphore>,
     /// How long a request waits for its place, and for its answer.
@@ -309,7 +320,9 @@ impl Core {
                 current: Mutex::default(),
                 of_clients: Arc::new(Semaphore::new(REQUESTS_OF_CLIENTS)),
                 of_peers: Shares::new(REQUESTS_OF_ONE_PEER),
+                of_stops: Arc::new(Semaphore::new(STOPS_AT_ONCE)),
                 of_the_gateway: Arc::new(Semaphore::new(LISTENERS_AT_ONCE)),
+                of_life: Arc::new(Semaphore::new(ALIVE_AT_ONCE)),
                 of_changes: Arc::new(Semaphore::new(CHANGES_AT_ONCE)),
                 place: PLACE,
                 answer,
@@ -318,7 +331,7 @@ impl Core {
             large_of_peers: Shares::new(LARGE_ANSWERS_OF_ONE_PEER),
             large_of_members: Shares::new(LARGE_ANSWERS_OF_ONE_MEMBER),
             setup_tries: Tries::default(),
-            recovery_tries: Tries::default(),
+            token_tries: Tries::default(),
             setup_changed: Notify::new(),
             streams: Streams::new(),
             other_answers: Seldom::default(),
@@ -338,7 +351,12 @@ impl Core {
         // Without a place nothing left.
         let all = match ask.request {
             GatewayRequest::Listeners { .. } => &self.peer.of_the_gateway,
+            GatewayRequest::Alive { .. } => &self.peer.of_life,
             GatewayRequest::Changes { .. } => &self.peer.of_changes,
+            GatewayRequest::InSession {
+                request: SessionRequest::TriggerKillSwitch(_),
+                ..
+            } => &self.peer.of_stops,
             GatewayRequest::Instance
             | GatewayRequest::Setup(_)
             | GatewayRequest::OpenSetup(_)
@@ -350,13 +368,31 @@ impl Core {
             | GatewayRequest::OpenRecovery(_)
             | GatewayRequest::BeginRecovery(_)
             | GatewayRequest::Recover { .. }
+            | GatewayRequest::OpenHostEnrollment(_)
+            | GatewayRequest::BeginHostEnrollment(_)
+            | GatewayRequest::EnrollFromHost { .. }
+            | GatewayRequest::OpenReenrollment(_)
+            | GatewayRequest::Reenrollment(_)
+            | GatewayRequest::ProveReenrollment { .. }
+            | GatewayRequest::BeginReenrollmentPasskey(_)
+            | GatewayRequest::TakeReenrollmentPasskey { .. }
+            | GatewayRequest::TestReenrollmentDestination { .. }
+            | GatewayRequest::ConfirmReenrollmentDestination { .. }
+            | GatewayRequest::CompleteReenrollment { .. }
+            | GatewayRequest::OpenPairing(_)
+            | GatewayRequest::Pairing(_)
             | GatewayRequest::LoginChallenge
             | GatewayRequest::DeviceNonce(_)
             | GatewayRequest::Login(_)
+            | GatewayRequest::CheckChallenge
+            | GatewayRequest::CheckPasskey(_)
             | GatewayRequest::InSession { .. }
             | GatewayRequest::FramedContent { .. } => &self.peer.of_clients,
         };
-        let share = from.map(|peer| self.peer.of_peers.of(peer));
+        // Somebody at the same address may have all of its share.
+        let is_stop = Arc::ptr_eq(all, &self.peer.of_stops);
+        let share = from.filter(|_| !is_stop);
+        let share = share.map(|peer| self.peer.of_peers.of(peer));
         let places = timeout(self.peer.place, places(share, all))
             .await
             .map_err(|_| AskError::no_time())?

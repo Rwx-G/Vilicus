@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5).
+"""The browser of the operator, and a push server at home, for the gate on the administrator (Stories 8.4, 8.5) and on the
+first member (Stories 9.1, 9.2, 9.3), whose browser has a DIRECTORY of its own.
 
   network ZONE CHAIN KEY     the names of ZONE on port 53 as egress_probe.py has them, and a push server on port 443
+  front CHAIN KEY PORT TO    a web server on PORT with that certificate, which passes what it gets on to TO of its own host
   group                      reads what a terminal showed, and prints the group of the code that was asked for last
   DIRECTORY BASE AUTHORITY STEP...
                              one step of the browser that keeps what it has in DIRECTORY, at the origin BASE, whose
@@ -11,10 +13,21 @@
   passkey                    makes the passkey and the key of the browser
   recover                    reads what a terminal showed, brings the token on it and makes another passkey; prints an
                              empty line, for the Enter that the terminal waits for
+  enroll FROM JSON           has the administrator, whose browser is that of the directory FROM, confirm the enrollment of
+                             the member JSON, and makes the passkey and the key of the member in this one
+  enroll-from-host           reads what a terminal showed, brings the enrollment token on it and makes the passkey of the member;
+                             prints an empty line
+  pair                       reads what a terminal showed, brings the pairing code on it with the key of the browser, and prints
+                             the number of that key alone
+  paired                     asks what became of that key, and keeps whose it is
+  enter-paired               does that and signs in, and prints an empty line
   sign-in                    signs in with both
+  check                      has the passkey checked, and prints the number alone if there is one
+  enter                      signs in, and prints an empty line
   number                     signs in, and prints the number the page then shows alone
   signed METHOD PATH [JSON]  a request of the session
   confirm JSON               confirms the prompt JSON with the passkey
+  time-of-unlocks JSON       unlocks with JSON and locks, 20 times, and prints how long the unlocks took and no status
 
 A step prints the status and the body of the last answer. It is a browser and an authenticator in software: what a real
 one does with the page is tested in web/browser. Standard library and openssl only.
@@ -22,6 +35,7 @@ one does with the page is tested in web/browser. Standard library and openssl on
 
 import base64
 import hashlib
+import hmac
 import http.client
 import http.server
 import json
@@ -29,10 +43,12 @@ import os
 import re
 import socket
 import ssl
+import statistics
 import struct
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -67,6 +83,33 @@ def network(zone: str, chain: str, key: str) -> None:
     server.socket = context.wrap_socket(server.socket, server_side=True)
     print("listening 443", flush=True)
     server.serve_forever()
+
+
+def carry(source: socket.socket, sink: socket.socket) -> None:
+    """Passes on what comes, until it ends or whoever it is for is gone."""
+    try:
+        while part := source.recv(1 << 16):
+            sink.sendall(part)
+        sink.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+def front(chain: str, key: str, port: str, to: str) -> None:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(chain, key)
+    listener = context.wrap_socket(socket.create_server(("0.0.0.0", int(port))), server_side=True)
+    print(f"listening {port}", flush=True)
+    while True:
+        try:
+            client, _ = listener.accept()
+        except OSError:
+            continue  # It spoke no TLS.
+        with client, socket.create_connection(("127.0.0.1", int(to)), PATIENCE) as behind:
+            asking = threading.Thread(target=carry, args=(client, behind), daemon=True)
+            asking.start()
+            carry(behind, client)
 
 
 def group_asked_for(shown: str) -> str:
@@ -129,10 +172,15 @@ class Browser:
         self.directory.mkdir(exist_ok=True)
         self.host, _, port = base.removeprefix("https://").partition(":")
         self.port = int(port or 443)
+        self.authority = authority
         self.trust = ssl.create_default_context(cafile=authority)
         self.kept_in = self.directory / "kept.json"
         self.kept = json.loads(self.kept_in.read_text()) if self.kept_in.exists() else {"cookies": {}}
         self.passkey, self.device = Key(self.directory / "passkey"), Key(self.directory / "device")
+
+    def credential_id(self) -> bytes:
+        """Each passkey has its own, or the second one of this instance is refused."""
+        return hashlib.sha256(self.passkey.public()).digest()
 
     def keep(self, **what: object) -> None:
         self.kept.update(what)
@@ -183,32 +231,79 @@ class Browser:
     def authenticator_data(self, flags: int) -> bytes:
         return hashlib.sha256(self.host.encode()).digest() + bytes([USER_PRESENT | USER_VERIFIED | flags]) + bytes(4)
 
-    def credential_id(self) -> bytes:
-        return hashlib.sha256(self.passkey.public()).digest()
-
     def recover(self, shown: str) -> tuple[int, dict]:
-        token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
-        status, answer = self.ask("/api/v1/admin/recovery/open", json.dumps({"code": token}))
+        status, answer = self.bring("/api/v1/admin/recovery/open", shown)
         return self.make_passkey("/api/v1/admin/recovery") if status == 200 else (status, answer)
+
+    def bring(self, path: str, shown: str) -> tuple[int, dict]:
+        token = re.findall(r"\b(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}\b", shown)[-1]
+        return self.ask(path, json.dumps({"code": token}))
+
+    def enroll_from_host(self, shown: str) -> tuple[int, dict]:
+        status, answer = self.bring("/api/v1/enrollment/host/open", shown)
+        if status == 200:
+            status, answer = self.make_passkey("/api/v1/enrollment/host")
+        if status == 200:
+            self.keep(session=answer["session"], counter=0)
+        return status, answer
+
+    def pair(self, shown: str) -> str:
+        code = re.findall(r"\b\d{3}-\d{4}-\d{4}\b", shown)[-1]
+        digits, key = code.replace("-", "").encode(), self.device.public()
+        sent = digits[:7]
+        proof = self.device.sign_plain(b"vilicus/v1/device-pop" + sized(sent) + key)
+        brought = {"code": sent.decode(), "device_key": text(key), "device_proof": proof}
+        status, answer = self.ask("/api/v1/pairing/open", json.dumps(brought))
+        if status != 200:
+            sys.exit(f"{status} {answer}")
+        self.keep(device=answer["device"])
+        mac = hmac.digest(digits, b"vilicus/v1/pair-number" + key, "sha256")
+        number = f"{int.from_bytes(mac[:8], 'big') % 10**12:012}"
+        return f"{number[:4]} {number[4:8]} {number[8:]}"
+
+    def paired(self) -> tuple[int, dict]:
+        status, answer = self.ask(f"/api/v1/pairing/{self.kept['device']}")
+        if answer.get("kind") == "paired":
+            self.keep(user_handle=answer["value"]["user_handle"])
+        return status, answer
 
     def make_passkey(self, path: str = "/api/v1/setup/administrator") -> tuple[int, dict]:
         status, asked = self.ask(f"{path}/challenge", method="POST")
         if status != 200:
             return status, asked
+        return self.ask(path, json.dumps(self.made(asked)))
+
+    def enroll(self, administration: str, member: str) -> tuple[int, dict]:
+        administrator = Browser(administration, self.base, self.authority)
+        status, asked = administrator.signed("POST", "/api/v1/enrollment", member)
+        if status != 200:
+            return status, asked
+        status, answer = administrator.confirm(json.dumps(asked))
+        if status != 200:
+            return status, answer
+        status, asked = administrator.signed("POST", "/api/v1/enrollment/passkey/begin")
+        if status != 200:
+            return status, asked
+        status, answer = administrator.signed("POST", "/api/v1/enrollment/passkey", json.dumps(self.made(asked)))
+        if status == 200:
+            self.keep(session=answer["session"], counter=0, cookies=administrator.kept["cookies"])
+        return status, answer
+
+    def made(self, asked: dict) -> dict[str, str]:
+        """The passkey and the key of this browser, made for what was asked."""
         self.keep(device=asked["device"], user_handle=asked["user_handle"])
         point = self.passkey.public()
         cose = b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + point[1:33] + b"\x22\x58\x20" + point[33:]
         data = self.authenticator_data(NEW_CREDENTIAL) + bytes(16) + sized_short(self.credential_id()) + cose
         attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58" + bytes([len(data)]) + data
         key = self.device.public()
-        administrator = {
+        return {
             "registration": asked["registration"],
             "client_data": text(self.client_data("webauthn.create", asked["challenge"])),
             "attestation_object": text(attestation),
             "device_key": text(key),
             "device_proof": self.device.sign_plain(b"vilicus/v1/device-pop" + sized(raw(asked["registration"])) + key),
         }
-        return self.ask(path, json.dumps(administrator))
 
     def assertion(self, challenge: str) -> dict[str, str]:
         client_data, data = self.client_data("webauthn.get", challenge), self.authenticator_data(0)
@@ -235,6 +330,13 @@ class Browser:
             self.keep(session=answer["session"], counter=0)
         return status, answer
 
+    def check(self) -> tuple[int, dict]:
+        """As in a private window: with the passkey, and without the key of the browser."""
+        status, asked = self.ask("/api/v1/check/challenge", method="POST")
+        if status != 200:
+            return status, asked
+        return self.ask("/api/v1/check", json.dumps({"token": asked["token"], "assertion": self.assertion(asked["challenge"])}))
+
     def confirm(self, prompt: str) -> tuple[int, dict]:
         asked = json.loads(prompt)
         step_up = {
@@ -254,10 +356,27 @@ def called(body: str | None) -> str:
     return json.dumps({"call_id": str(uuid.UUID(bytes=bytes(drawn))), "body": json.loads(body)})
 
 
+def time_of_unlocks(browser: Browser, asked: str) -> str:
+    """How long a member waits for 20 unlocks, one after the other, with a lock after each: from the request of the
+    browser to its answer."""
+    times = []
+    for _ in range(20):
+        start = time.monotonic()
+        status, answer = browser.signed("POST", "/api/v1/unlock", asked)
+        times.append(1000 * (time.monotonic() - start))
+        if status == 200:
+            status, answer = browser.signed("POST", "/api/v1/lock", '{"kind":"own_data"}')
+        if status != 200:
+            sys.exit(f"{status} {answer}")
+    return f"20 unlocks: median {statistics.median(times):.0f} ms, shortest {min(times):.0f} ms, longest {max(times):.0f} ms"
+
+
 def main() -> None:
     match sys.argv[1:]:
         case ["network", zone, chain, key]:
             network(zone, chain, key)
+        case ["front", chain, key, port, to]:
+            front(chain, key, port, to)
         case ["group"]:
             print(group_asked_for(sys.stdin.read()))
         case [directory, base, authority, "number"]:
@@ -265,16 +384,39 @@ def main() -> None:
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print(answer["state"]["setup"]["value"]["number"])
-        case [directory, base, authority, "recover"]:
-            status, answer = Browser(directory, base, authority).recover(sys.stdin.read())
+        case [directory, base, authority, "enter"]:
+            status, answer = Browser(directory, base, authority).sign_in()
             if status != 200:
                 sys.exit(f"{status} {answer}")
             print()
+        case [directory, base, authority, "check"]:
+            status, answer = Browser(directory, base, authority).check()
+            print(answer["number"] if status == 200 else f"{status} {json.dumps(answer)}")
+        case [directory, base, authority, ("recover" | "enroll-from-host") as step]:
+            browser = Browser(directory, base, authority)
+            by_token = browser.recover if step == "recover" else browser.enroll_from_host
+            status, answer = by_token(sys.stdin.read())
+            if status != 200:
+                sys.exit(f"{status} {answer}")
+            print()
+        case [directory, base, authority, "enter-paired"]:
+            browser = Browser(directory, base, authority)
+            for step in (browser.paired, browser.sign_in):
+                status, answer = step()
+                if status != 200:
+                    sys.exit(f"{status} {answer}")
+            print()
+        case [directory, base, authority, "pair"]:
+            print(Browser(directory, base, authority).pair(sys.stdin.read()))
+        case [directory, base, authority, "time-of-unlocks", asked]:
+            print(time_of_unlocks(Browser(directory, base, authority), asked))
         case [directory, base, authority, step, *arguments]:
             browser = Browser(directory, base, authority)
             steps = {
                 "ask": browser.ask,
                 "passkey": browser.make_passkey,
+                "enroll": browser.enroll,
+                "paired": browser.paired,
                 "sign-in": browser.sign_in,
                 "signed": browser.signed,
                 "confirm": browser.confirm,

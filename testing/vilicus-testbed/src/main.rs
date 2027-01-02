@@ -11,9 +11,12 @@
 //! `--create-core-db <directory>` made and `--read-core-db` reads, if one is there, and
 //! `core --without-storage` with a storage library that cannot be initialised.
 //! `core --unlock <directory> <audit socket>` runs it on files that the next one unlocks again, for the test
-//! that kills it before it knows that an entry is recorded (Story 6.2). `core --peers <unit>...` opens a socket for each unit, for the release gate that has
-//! doubles and intruders connect to them (Story 5.3), `core --instances <file> <plugin>` has systemd start the
-//! plugin and the AI process double and stops them once the file exists (Story 10.1), and `core --pending-delay` starts a security delay, for
+//! that kills it before it knows that an entry is recorded (Story 6.2). `core --replay <directory> <audit socket>` has root
+//! replay an event that the reference module kept failing (Story 11.5), and `core --ending-consumer <directory> <audit socket>`
+//! has a consumer that ends the process each time (Story 10.3). `core --peers <unit>...` opens a socket for each unit, for the release gate that has
+//! doubles and intruders connect to them (Story 5.3), `core --instances <unlock> <stop> <plugin>` has systemd start the
+//! plugin and the AI process double, unlocks their member once the first file exists, and stops them once the second does
+//! (Stories 10.1 and 10.3), and `core --pending-delay` starts a security delay, for
 //! the one that has the host's CLI end its suspension (Story 5.6). `core --access <directory> <name>` serves the
 //! Gateway as the instance `name`, enrols members and has them confirm an action, for the browser tests of the web
 //! client (Story 7.6). `core --setup <directory> <name>` does as that instance before it has an administrator, for the
@@ -35,6 +38,7 @@ mod peers;
 mod pending;
 mod reader;
 mod registry;
+mod replay;
 mod stop;
 #[cfg(test)]
 mod support;
@@ -61,9 +65,13 @@ fn main() -> ExitCode {
             return ended(stop::run(directory, CallLength::Endless, None));
         }
         ["core", "--unlock", directory, audit] => return ended(stop::unlock(directory, audit)),
+        ["core", "--replay", directory, audit] => return ended(replay::run(directory, audit)),
+        ["core", "--ending-consumer", directory, audit] => {
+            return ended(replay::run_ending(directory, audit));
+        }
         ["core", "--peers", ref units @ ..] => return ended(peers::run(units)),
-        ["core", "--instances", until, plugin] => {
-            return ended(peers::run_instances(until, plugin));
+        ["core", "--instances", unlock, until, plugin] => {
+            return ended(peers::run_instances(unlock, until, plugin));
         }
         ["audit", "--append", socket] => return audit::append(socket),
         ["audit", "--status", socket] => return audit::status(socket),
@@ -85,9 +93,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         ["core", "--read-core-db", directory] => {
-            let (alerts, uptime) = read_core_db(Path::new(directory));
-            println!("uptime: {} ms", uptime.as_millis());
-            for one in alerts {
+            let read = read_core_db(Path::new(directory));
+            println!("uptime: {} ms", read.uptime.as_millis());
+            println!("spooled: {}", read.spooled);
+            for one in read.alerts {
                 println!("alert: {:?}", one.alert);
             }
             return ExitCode::SUCCESS;
@@ -99,8 +108,8 @@ fn main() -> ExitCode {
             eprintln!(
                 "Usage: vilicus-testbed [core --hang main-loop|workers | core --stop-during-a-call \
                  <directory> [<audit socket>] | core --stop-during-an-endless-call <directory> | core \
-                 --unlock <directory> <audit socket> | core --create-core-db <directory> | core --read-core-db <directory> | core \
-                 --without-storage | core --peers <unit>... | core --instances <file> <plugin> | core --pending-delay | core \
+                 --unlock|--replay|--ending-consumer <directory> <audit socket> | core --create-core-db <directory> | core --read-core-db <directory> | core \
+                 --without-storage | core --peers <unit>... | core --instances <unlock> <stop> <plugin> | core --pending-delay | core \
                  --access|--setup <directory> <name> | core --external-content <directory> <contents> <socket> <name> | audit \
                  --append|--status <socket>]"
             );

@@ -90,7 +90,7 @@ jobs:
   build-and-test:
     name: Build - compile and test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,10 +107,87 @@ jobs:
         run: cargo build --workspace --frozen --config ci/cargo-vendored.toml
       # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
       # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
+      # Most tests of the Core wait instead of computing, so twice as many run at once as the runner has processors.
+      - name: Test
+        env:
+          RUST_TEST_THREADS: 8
+        run: |
+          sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
+          cargo test --workspace --frozen --config ci/cargo-vendored.toml -- --skip passkeys::access::tests::unlocking:: --skip passkeys::access::tests::enrolling::
+
+  # The tests of the unlock derive a key at its real cost one after the other, since a process has one limiter
+  # (D128): half the time of all tests. This job runs what build-and-test leaves out, by the same words.
+  unlock-tests:
+    name: Build - tests of the unlock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # D143: vilicus-storage compiles SQLCipher against the system OpenSSL headers and links its
+      # libcrypto; the runner image provides them, and this step makes that dependency explicit.
+      - name: Check the system OpenSSL that SQLCipher builds against (D143)
+        run: |
+          dpkg -s libssl-dev | grep -E '^(Status|Version):'
+          pkg-config --modversion openssl
+      # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
+      # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
       - name: Test
         run: |
           sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
-          cargo test --workspace --frozen --config ci/cargo-vendored.toml
+          cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking:: --skip passkeys::access::tests::unlocking::reenrolling::
+
+  # The tests of an enrollment derive keys at their real cost as well: half of what build-and-test took once the tests of
+  # the unlock had left it. Left out there by the same words too.
+  enrolling-tests:
+    name: Build - tests of the enrollment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # D143: vilicus-storage compiles SQLCipher against the system OpenSSL headers and links its
+      # libcrypto; the runner image provides them, and this step makes that dependency explicit.
+      - name: Check the system OpenSSL that SQLCipher builds against (D143)
+        run: |
+          dpkg -s libssl-dev | grep -E '^(Status|Version):'
+          pkg-config --modversion openssl
+      # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
+      # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
+      - name: Test
+        run: |
+          sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
+          cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::enrolling::
+
+  # Those of the re-enrollment (Story 9.12) took the tests of the unlock, which they are among, past their 45 minutes.
+  reenrolling-tests:
+    name: Build - tests of the re-enrollment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # D143: vilicus-storage compiles SQLCipher against the system OpenSSL headers and links its
+      # libcrypto; the runner image provides them, and this step makes that dependency explicit.
+      - name: Check the system OpenSSL that SQLCipher builds against (D143)
+        run: |
+          dpkg -s libssl-dev | grep -E '^(Status|Version):'
+          pkg-config --modversion openssl
+      # The Core locks the working memory of Argon2id at its real cost, for the admin recovery code (Story 8.4) among
+      # others: LimitMEMLOCK of vilicus-core.service, which a runner's own limit is far below.
+      - name: Test
+        run: |
+          sudo prlimit --pid $$ --memlock=$((1040 * 1024 * 1024))
+          cargo test -p vilicus-core --lib --frozen --config ci/cargo-vendored.toml -- passkeys::access::tests::unlocking::reenrolling::
 
   # Story 4.2 (AC2, AC6, AC7, AC9, AC10; D131, E16): the key memory regression harness of
   # crates/vilicus-crypto/examples/key_memory on the release build, each group in a container of
@@ -294,7 +371,7 @@ jobs:
   web-browsers:
     name: Web - content security policy in browsers
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,7 +379,21 @@ jobs:
       - name: Build vilicus
         run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml
       - name: Test the client in browsers
-        run: bash web/browser/run.sh target/debug/vilicus target/debug/vilicus-testbed
+        run: bash web/browser/run.sh --only pages target/debug/vilicus target/debug/vilicus-testbed
+
+  # Story 8.4: the setup of an instance in the same browsers, each with an instance of its own.
+  web-setup:
+    name: Web - setup in browsers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build vilicus
+        run: docker run --rm -v "$PWD:/w" -w /w -e CARGO_PROFILE_DEV_DEBUG=none rust:1.99-trixie@sha256:e259494b14672950a909b4c54527e19d29cae6ebf980672114c8bb85e5594e4a cargo build -p vilicus -p vilicus-testbed --frozen --config ci/cargo-vendored.toml
+      - name: Set instances up in browsers
+        run: bash web/browser/run.sh --only setup target/debug/vilicus target/debug/vilicus-testbed
 
   # Story 7.5 (AD-19, D139, D182): hostile content of the testbed's records in the same browsers, from the shipped
   # executable, directly and behind Caddy and nginx, with what a browser does to content that is not sanitized.
@@ -424,7 +515,7 @@ jobs:
     name: End to end - Debian 13 VM smoke test
     runs-on: ubuntu-24.04
     # Above the sum of its steps' limits, with the build.
-    timeout-minutes: 110
+    timeout-minutes: 160
     env:
       VM_CPUS: "2"
       VM_MEMORY_MIB: "4096"
@@ -489,6 +580,22 @@ jobs:
       - name: Collect the guest facts and console
         if: always()
         run: python3 ci/vm_harness.py collect --out "$VM_RESULTS"
+      # Story 12.7: what differs on a host whose keys are under the secret of the host. A fresh guest, since the first
+      # one had a TPM as its instances were made.
+      - name: Stop the VM with a TPM
+        if: always()
+        run: python3 ci/vm_harness.py down
+      - name: Boot the Debian 13 VM without a TPM
+        id: up-without-tpm
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          VM_TPM: "0"
+        run: python3 ci/vm_harness.py up
+      - name: Release gates in the guest without a TPM
+        if: ${{ !cancelled() && steps.up-without-tpm.outcome == 'success' }}
+        timeout-minutes: 30
+        run: python3 ci/release_gates.py run --without-tpm --out "$VM_RESULTS/release-gates-without-tpm"
       - name: Upload the VM results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

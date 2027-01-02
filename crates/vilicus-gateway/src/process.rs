@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use sd_notify::NotifyState;
 use tokio::runtime::Builder;
@@ -11,7 +12,7 @@ use tokio::runtime::Builder;
 use crate::certificate::Given;
 use crate::client::Core;
 use crate::listener::{self, Refused};
-use crate::server::{self, Limits};
+use crate::server::{self, Limits, Pulse};
 use crate::tls::{self, CertificateError};
 use crate::{activation, log};
 
@@ -20,6 +21,9 @@ const CREDENTIALS: &str = "/run/credentials/vilicus-gateway.service";
 
 /// Threads of the runtime: the Gateway waits for sockets, and its handshakes are short.
 const WORKERS: usize = 2;
+
+/// Keep-alives that fit in the `WatchdogSec=` of the unit at least.
+const BEATS_PER_WATCHDOG: u32 = 10;
 
 /// Why the Gateway did not start.
 enum Failed {
@@ -72,7 +76,7 @@ fn serve() -> Result<std::convert::Infallible, Failed> {
         Given::Pair(_) => "its",
         Given::Nothing | Given::Refused(_) => "no",
     };
-    server::start(runtime.handle(), listeners, given, core, Limits::GATEWAY)
+    let pulse = server::start(runtime.handle(), listeners, given, core, Limits::GATEWAY)
         .map_err(Failed::Runtime)?;
     log::line(format_args!(
         "ready, with {certificate} instance certificate, on {}",
@@ -83,5 +87,24 @@ fn serve() -> Result<std::convert::Infallible, Failed> {
             "systemd was not told that the Gateway is ready: {error}"
         ));
     }
+    if let Some(watchdog) = sd_notify::watchdog_enabled() {
+        runtime.spawn(keep_alive(pulse, watchdog, || {
+            // One that is lost is made up by the next.
+            let _ = sd_notify::notify(&[NotifyState::Watchdog]);
+        }));
+    }
     runtime.block_on(std::future::pending())
 }
+
+/// Has systemd told by `tell`, often within `watchdog`, for as long as the loops that take the clients answer. A Core
+/// that is away changes nothing of it: to start the Gateway again would not bring it back.
+async fn keep_alive(mut pulse: Pulse, watchdog: Duration, tell: impl Fn()) {
+    loop {
+        pulse.beat().await;
+        tell();
+        tokio::time::sleep(watchdog / BEATS_PER_WATCHDOG).await;
+    }
+}
+
+#[cfg(test)]
+mod tests;

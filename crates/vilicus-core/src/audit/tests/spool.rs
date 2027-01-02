@@ -10,6 +10,7 @@ use vilicus_storage::AUDIT_SPOOL_FILE_NAME;
 
 use super::*;
 use crate::alert::{Alert, InstanceAdminAlert, Intruder, SocketName};
+use crate::clock::Clocks;
 use crate::clock::testing::SetClocks;
 use crate::core_db::tests::{SMALL, new_paths, utc};
 use crate::core_db::{BesideNewCoreDb, CorePaths, SpoolRefused, SpoolSize, create};
@@ -31,6 +32,7 @@ pub(super) struct Core {
     pub(super) core_db: Arc<Opening>,
     pub(super) writer: Writer,
     pub(super) trail: Trail,
+    pub(super) clocks: Arc<SetClocks>,
     alerts: Arc<Alerts>,
     threads: Joined,
 }
@@ -65,8 +67,9 @@ impl Core {
         meanwhile(&writer);
         let threads = Joined::new();
         let clocks = Arc::new(SetClocks::at(noon()));
+        let on: Arc<dyn Clocks> = Arc::<SetClocks>::clone(&clocks);
         core_db
-            .open(&paths, clocks, &Arc::default(), &threads)
+            .open(&paths, on, &Arc::default(), &threads)
             .expect("opened");
         Self {
             runtime,
@@ -75,6 +78,7 @@ impl Core {
             threads,
             writer,
             trail,
+            clocks,
             alerts,
         }
     }
@@ -678,7 +682,11 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
     for how in Authentication::ALL.iter().copied() {
         let is_emergency = match how {
             Authentication::Unlock
+            | Authentication::UnlockAtHost
+            | Authentication::Extended
+            | Authentication::ExtendedAtHost
             | Authentication::Lock
+            | Authentication::WindowEnded
             | Authentication::Login
             | Authentication::Logout
             | Authentication::SessionProof
@@ -688,8 +696,21 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::PasskeyAdded
             | Authentication::Setup
             | Authentication::AdminRecovery
+            | Authentication::PasskeyCheck
             | Authentication::Request
-            | Authentication::DeviceAdded => false,
+            | Authentication::PairingOpened
+            | Authentication::DeviceAdded
+            | Authentication::DeviceAddedAtHost
+            | Authentication::AuthorizedReenrollment
+            | Authentication::ReenrollmentOpened
+            | Authentication::Reenrolled
+            | Authentication::Enrolled
+            | Authentication::EnrolledFromHost
+            | Authentication::PassphraseChanged
+            | Authentication::EnrollmentOpened
+            | Authentication::AuthorizedAddition
+            | Authentication::AuthorizedRefusal
+            | Authentication::Admitted => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -720,7 +741,11 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                         assert_eq!(refused.err(), Some(Unrecorded::Away));
                         false
                     }
-                    Authentication::Login
+                    Authentication::UnlockAtHost
+                    | Authentication::Extended
+                    | Authentication::ExtendedAtHost
+                    | Authentication::WindowEnded
+                    | Authentication::Login
                     | Authentication::Logout
                     | Authentication::SessionProof
                     | Authentication::DeviceRemoved => {
@@ -732,8 +757,21 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::PasskeyAdded
                     | Authentication::Setup
                     | Authentication::AdminRecovery
+                    | Authentication::PasskeyCheck
                     | Authentication::Request
-                    | Authentication::DeviceAdded => core
+                    | Authentication::PairingOpened
+                    | Authentication::DeviceAdded
+                    | Authentication::DeviceAddedAtHost
+                    | Authentication::AuthorizedReenrollment
+                    | Authentication::ReenrollmentOpened
+                    | Authentication::Reenrolled
+                    | Authentication::Enrolled
+                    | Authentication::EnrolledFromHost
+                    | Authentication::PassphraseChanged
+                    | Authentication::EnrollmentOpened
+                    | Authentication::AuthorizedAddition
+                    | Authentication::AuthorizedRefusal
+                    | Authentication::Admitted => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

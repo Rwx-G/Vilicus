@@ -15,14 +15,21 @@
 //! - [`secret`]: the frame that carries a passphrase.
 //! - [`egress`]: what the Core tells the egress proxy.
 //! - [`gateway`]: what the Gateway asks the Core.
+//! - [`exposure`]: where the Gateway listens, as root says it.
 //! - [`client`]: the client API, its JSON and its routes.
 //! - [`audit`]: the entries of the audit log, and what its writer is asked.
+//! - [`audit_sink`]: what the remote audit sink is sent.
 //! - [`mcp`]: what an AI process asks the Core, in JSON.
+//! - [`pairing`]: the code that pairs a further browser, and the number of its key.
+//! - [`plugin`]: what a plugin asks the Core.
+//! - [`plugin_state`]: what a plugin asks of its own state store.
+//! - [`capability_token`]: what either shows with each request.
 //! - [`session`]: the secret of a web session.
 //! - [`signed`]: what a paired device signs.
 //! - [`step_up`]: the request a member confirms.
 //! - [`webauthn`]: what a browser hands back from a passkey ceremony.
 //! - [`canonical`]: the bytes that are hashed or signed.
+//! - [`swap`]: what root acknowledged of the swap of the host.
 //!
 //! ```
 //! use vilicus_proto::{SocketKind, frame};
@@ -43,20 +50,28 @@
 
 pub mod admin;
 pub mod audit;
+pub mod audit_sink;
 pub mod canonical;
+pub mod capability_token;
 pub mod changes;
 pub mod client;
 pub mod egress;
+pub mod exposure;
 pub mod frame;
 pub mod gateway;
+pub mod health;
 pub mod mcp;
 pub mod message;
 pub mod one_time_token;
+pub mod pairing;
+pub mod plugin;
+pub mod plugin_state;
 pub mod profile;
 pub mod secret;
 pub mod session;
 pub mod signed;
 pub mod step_up;
+pub mod swap;
 pub mod value;
 mod vocabulary;
 pub mod webauthn;

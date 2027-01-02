@@ -37,7 +37,7 @@ fn tasks() -> ModuleName {
     ModuleName::from_static("tasks")
 }
 
-fn faulted(module: &'static str) -> Alert {
+pub(super) fn faulted(module: &'static str) -> Alert {
     InstanceAdminAlert::ModuleFaulted {
         module: ModuleName::from_static(module),
         partition: Partition::Household,
@@ -46,7 +46,7 @@ fn faulted(module: &'static str) -> Alert {
     .into()
 }
 
-fn refused(member: Id) -> Alert {
+pub(super) fn refused(member: Id) -> Alert {
     AdultsAlert::MemberKeyRefused {
         member,
         check: MemberKeyCheck::Commitment,
@@ -55,7 +55,7 @@ fn refused(member: Id) -> Alert {
 }
 
 /// One alert of each kind at least, and every shape its parameters take.
-fn samples() -> Vec<Alert> {
+pub(super) fn samples() -> Vec<Alert> {
     let (module, partition) = (tasks(), Partition::Household);
     let (topic, consumer) = (
         DeclaredName::topic(REACT),
@@ -66,18 +66,22 @@ fn samples() -> Vec<Alert> {
         AdultsAlert::WrappersRefused.into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::Adult(ella()),
+            is_own: true,
         }
         .into(),
         AdultsAlert::SuspensionAcknowledged {
             by: Acknowledger::InstanceAdmin,
+            is_own: false,
         }
         .into(),
         AdultsAlert::WrappersMissing.into(),
         AdultsAlert::PasskeyCounter { member: ella() }.into(),
+        AdultsAlert::WrongPassphrasesAtHost { member: ella() }.into(),
         AdultsAlert::WrappersUnchecked.into(),
         AdultsAlert::WrapperWriteMissing.into(),
         AdultsAlert::CoreDbBehind.into(),
         AdultsAlert::CertificateExpiring { not_after: noon() }.into(),
+        AdultsAlert::AuditChainBroken.into(),
         AdultsAlert::PrivateDestinationNamed {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 8443,
@@ -87,11 +91,157 @@ fn samples() -> Vec<Alert> {
         }
         .into(),
         AdultsAlert::AdministratorRecovered { at: noon() }.into(),
+        AdultsAlert::ExposureChanged {
+            is_as_asked: true,
+            is_public: false,
+            has_overlay: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureChanging {
+            is_public: true,
+            has_overlay: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::ExposureUnknown { at: noon() }.into(),
         AdultsAlert::AdminCodeReplacing { at: noon() }.into(),
+        AdultsAlert::AdministratorUnchecked { at: noon() }.into(),
+        InstanceAdminAlert::AdministratorUnchecked { at: noon() }.into(),
+        AdultsAlert::MemberEnrolled {
+            member: ella(),
+            passkeys: 1,
+            devices: 1,
+            from_host: false,
+        }
+        .into(),
+        AdultsAlert::MemberEnrolled {
+            member: ella(),
+            passkeys: 1,
+            devices: 1,
+            from_host: true,
+        }
+        .into(),
+        AdultsAlert::MemberReenrolled {
+            member: ella(),
+            revoked_passkeys: 2,
+            revoked_devices: 1,
+            passkeys: 1,
+            devices: 3,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::DevicePaired {
+            member: ella(),
+            passkeys: 1,
+            devices: 2,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AdultAdded {
+            member: noe(),
+            by: ella(),
+            passkeys: 1,
+            devices: 1,
+        }
+        .into(),
+        AdultsAlert::AdditionEnded {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
+        AdultsAlert::AdultAdmitted {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
+        AdultsAlert::AdditionTakenOver {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
+        AdultsAlert::AdultRefused {
+            member: noe(),
+            by: ella(),
+            is_own: false,
+            from_host: false,
+        }
+        .into(),
+        AdultsAlert::AdultRefused {
+            member: noe(),
+            by: ella(),
+            is_own: true,
+            from_host: true,
+        }
+        .into(),
+        AdultsAlert::MemberSuspended {
+            member: ella(),
+            by: ella(),
+            passkeys: 2,
+            devices: 1,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::MemberSuspended {
+            member: ella(),
+            by: noe(),
+            passkeys: 1,
+            devices: 3,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: Some(ella()),
+            from_host: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: None,
+            from_host: false,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchTriggered {
+            member: None,
+            from_host: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::KillSwitchLifted {
+            by: ella(),
+            at: noon(),
+        }
+        .into(),
         AdultsAlert::PrivateDestinationRemoved {
             host: InstanceName::new("push.home.arpa").expect("a name"),
             port: 443,
+            has_sink: false,
             at: noon(),
+        }
+        .into(),
+        AdultsAlert::PrivateDestinationRemoved {
+            host: InstanceName::new("push.home.arpa").expect("a name"),
+            port: 443,
+            has_sink: true,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkSet {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkRemoved {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 8443,
+            at: noon(),
+        }
+        .into(),
+        AdultsAlert::AuditSinkUnreached {
+            host: InstanceName::new("sink.example.org").expect("a name"),
+            port: 443,
         }
         .into(),
         InstanceAdminAlert::NewerThanCode {
@@ -153,7 +303,20 @@ fn samples() -> Vec<Alert> {
         replaced(Some(9)),
         end_lost(9, 4),
         InstanceAdminAlert::AuditEndUnchecked.into(),
+        InstanceAdminAlert::AuditChainBroken.into(),
+        InstanceAdminAlert::AuditChainUnchecked.into(),
         InstanceAdminAlert::GatewaySocketMissing.into(),
+        InstanceAdminAlert::MemberEnrolled {
+            member: ella(),
+            from_host: false,
+        }
+        .into(),
+        InstanceAdminAlert::MemberEnrolled {
+            member: ella(),
+            from_host: true,
+        }
+        .into(),
+        InstanceAdminAlert::HouseholdUnknown.into(),
         InstanceAdminAlert::CertificateExpiring { not_after: noon() }.into(),
         InstanceAdminAlert::NotificationsHeld { member: None }.into(),
         InstanceAdminAlert::NotificationsHeld {
@@ -162,6 +325,29 @@ fn samples() -> Vec<Alert> {
         .into(),
         InstanceAdminAlert::AlertsDropped.into(),
     ];
+    for change in AccountChange::ALL {
+        for member in [None, Some(ella())] {
+            samples.push(
+                AdultsAlert::AccountChanged {
+                    change,
+                    member,
+                    passkeys: 2,
+                    devices: 1,
+                    at: noon(),
+                }
+                .into(),
+            );
+        }
+        samples.push(
+            InstanceAdminAlert::AccountChanged {
+                change,
+                passkeys: 2,
+                devices: 1,
+                at: noon(),
+            }
+            .into(),
+        );
+    }
     let unit = PeerUnit::parse("vilicus-ai@assistant-1-local.service").expect("a unit");
     for socket in [SocketName::Admin, SocketName::Peer(unit)] {
         for intruder in [
@@ -296,15 +482,27 @@ fn what_every_adult_is_told_the_sockets_the_audit_log_the_certificate_and_a_loss
                     | InstanceAdminAlert::AuditEntryLost
                     | InstanceAdminAlert::AuditEntryRefused
                     | InstanceAdminAlert::AuditLogReplaced { .. }
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
+                    | InstanceAdminAlert::AuditChainBroken
+                    | InstanceAdminAlert::AuditChainUnchecked
             )
         );
         let of_the_certificate = matches!(
             alert,
             Alert::InstanceAdmin(InstanceAdminAlert::CertificateExpiring { .. })
         );
+        let of_the_household = matches!(
+            alert,
+            Alert::InstanceAdmin(
+                InstanceAdminAlert::MemberEnrolled { .. }
+                    | InstanceAdminAlert::HouseholdUnknown
+                    | InstanceAdminAlert::AccountChanged { .. }
+            )
+        );
         let is_security = told_to_adults
+            || of_the_household
             || counts_losses
             || of_a_socket
             || of_the_audit_log
@@ -342,29 +540,29 @@ fn the_text_of_an_alert_names_its_file() {
     );
 }
 
-fn new_store(label: &str) -> (std::path::PathBuf, CoreStore) {
+pub(super) fn new_store(label: &str) -> (std::path::PathBuf, CoreStore) {
     let directory = scratch_dir(label);
     let zone = TimeZoneName::parse("UTC").expect("a name");
     let store = create_core(&directory, &KEY, seal(), &zone, None, noon()).expect("created");
     (directory, store)
 }
 
-fn within<T>(
+pub(super) fn within<T>(
     store: &mut CoreStore,
     work: impl FnOnce(&CoreTables<'_>) -> vilicus_storage::Result<T>,
 ) -> T {
     store.transaction(work).expect("committed")
 }
 
-fn raise(store: &mut CoreStore, alert: &Alert) {
+pub(super) fn raise(store: &mut CoreStore, alert: &Alert) {
     within(store, |tables| queue::raise(tables, alert, 1, noon()));
 }
 
-fn all(store: &mut CoreStore) -> Vec<QueuedAlert> {
+pub(super) fn all(store: &mut CoreStore) -> Vec<QueuedAlert> {
     within(store, queue::all)
 }
 
-fn deliver(store: &mut CoreStore, id: AlertId, recipient: AlertRecipient) {
+pub(super) fn deliver(store: &mut CoreStore, id: AlertId, recipient: AlertRecipient) {
     within(store, |tables| {
         queue::address(tables, id, &[recipient], noon())?.expect("addressed");
         queue::begin(tables, id, recipient, noon())?.expect("begun");
@@ -373,7 +571,7 @@ fn deliver(store: &mut CoreStore, id: AlertId, recipient: AlertRecipient) {
     .expect("delivered");
 }
 
-const ADMIN: AlertRecipient = AlertRecipient::InstanceAdmin;
+pub(super) const ADMIN: AlertRecipient = AlertRecipient::InstanceAdmin;
 
 /// AC5: once per cause, until somebody began to receive it.
 #[test]
@@ -648,14 +846,14 @@ fn an_interrupted_delivery_is_never_repeated_silently() {
 }
 
 /// The member number `number` of a full household.
-fn member(number: u64) -> Id {
+pub(super) fn member(number: u64) -> Id {
     let mut random = [0; 10];
     random[2..].copy_from_slice(&number.to_be_bytes());
     Id::new_v7(noon(), random).expect("an id")
 }
 
 /// An alert to the instance admin about its own file.
-fn not_served(number: u64) -> Alert {
+pub(super) fn not_served(number: u64) -> Alert {
     InstanceAdminAlert::FileNotServed {
         module: tasks(),
         partition: Partition::Member(member(number)),
@@ -663,7 +861,7 @@ fn not_served(number: u64) -> Alert {
     .into()
 }
 
-fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
+pub(super) fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
     let (_, mut store) = new_store(label);
     within(&mut store, |tables| {
         (0..ALERT_QUEUE_MAX).try_for_each(|number| queue::raise(tables, &alert(number), 1, noon()))
@@ -671,7 +869,7 @@ fn filled(label: &str, alert: impl Fn(u64) -> Alert) -> CoreStore {
     store
 }
 
-fn find(queued: &[QueuedAlert], alert: &Alert) -> Option<u32> {
+pub(super) fn find(queued: &[QueuedAlert], alert: &Alert) -> Option<u32> {
     queued
         .iter()
         .find(|queued| queued.alert == *alert)
@@ -694,7 +892,8 @@ fn a_full_queue_makes_room_from_what_was_delivered() {
     );
 }
 
-/// What was sent about security may not have been seen, so the others that were sent go first, however old it is.
+/// What was sent about security may not have been seen, so the others that were sent go first, however old it is. It goes
+/// after them here, since ella has no account.
 #[test]
 fn a_full_queue_makes_room_from_what_is_not_about_security_first() {
     let mut store = filled("alerts-delivered-security", |number| match number {
@@ -786,6 +985,28 @@ fn an_alert_whose_cause_is_over_says_so() {
     raise(&mut store, &missing);
     assert_eq!(over(&mut store), old);
     assert_eq!(all(&mut store).len(), 4);
+}
+
+/// Story 11.1, AC7: the end of a broken chain is told to both audiences, and is not that of the checks that fail.
+#[test]
+fn a_broken_chain_and_one_that_is_not_checked_end_apart() {
+    let (_, mut store) = new_store("alerts-chain-over");
+    let unchecked: Alert = InstanceAdminAlert::AuditChainUnchecked.into();
+    let broken = [
+        InstanceAdminAlert::AuditChainBroken.into(),
+        AdultsAlert::AuditChainBroken.into(),
+    ];
+    for alert in broken.iter().chain([&unchecked]) {
+        raise(&mut store, alert);
+    }
+    let mut ended = |what| -> Vec<Alert> {
+        within(&mut store, |tables| queue::end(tables, what, noon()));
+        let over = all(&mut store).into_iter();
+        let over = over.filter(|one| one.over_at.is_some());
+        over.map(|one| one.alert).collect()
+    };
+    assert_eq!(ended(Over::AuditChainBroken), broken);
+    assert_eq!(ended(Over::AuditChainUnchecked).last(), Some(&unchecked));
 }
 
 /// What is over waits for `core.db` as an alert does.

@@ -9,6 +9,8 @@
 #   log has it;
 # - AC6: the Core's user, which may put a link to /run or / in the place of nothing systemd mounts; the
 #   arrangement before D175, set up beside it, gives an instance what the link leads to;
+# - Story 10.13, AC1: what the plugin stores is encrypted in the directory of the Core, and there for its next run;
+# - Story 10.9, AC4: `vilicus killswitch` has both stopped, and a Core that starts anew starts neither;
 # - AC8: one slice bounds the tasks and the memory of all instances, and one mount what the Core puts in their
 #   directories, which systemd removes itself;
 # - nothing is left in a directory over a restart of its instance or of the Core, and an instance that the Core which
@@ -42,8 +44,8 @@ of_core() { sudo -u vilicus-core -g vilicus-core "$@" 2>/dev/null; }
 
 # --- AC1: started by the Core
 sudo mkdir -p $gate
-# `stop` lies outside what the Core sees of /run.
-override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --instances $gate/stop double" BindReadOnlyPaths=$gate
+# Both files lie outside what the Core sees of /run.
+override $core ExecStart= "ExecStart=$opt/vilicus-testbed core --instances $gate/unlock $gate/stop double" BindReadOnlyPaths=$gate
 override $ai ExecStart= "ExecStart=$opt/vilicus-double-ai stay $peers/core.sock"
 sudo systemctl start vilicus.target
 wait_for "the Core started the plugin" said $core "^vilicus core: $plugin: started\$"
@@ -59,16 +61,39 @@ is "the modes" "$(cd / && sudo stat -c '%a %U %G' $peers $peers/$plugin $peers/$
 # --- AC2 and AC5
 wait_for "the plugin is served" said $plugin '^served$'
 echo "ok: the plugin is greeted and served"
+# Story 10.3: nothing is done for a member who is locked, and both go on once they are unlocked.
+wait_for "the plugin is refused before the unlock" said $plugin '^before the unlock: module_unavailable$'
+wait_for "and so is the AI process" said $ai '^before the unlock: "module_unavailable"$'
+sudo touch $gate/unlock
 wait_for "the AI process is served" said $ai '^served$'
 # The numbers are those the protocol gives.
 is "what the AI process is answered" "$(journal_of $ai | sed -n '/^discover: /,/^an unknown method: /p')" 'discover: "2026-07-28"
 another version: -32022
-tools: "repeat"
-call: "milk"
+tools: "reference.list_items"
+call: []
+another tool: "scope.action"
+no tool: -32602
 an unknown argument: -32602
 an argument twice: -32602
 an unknown parameter: -32602
 an unknown method: -32601'
+# Story 10.2: each is given a token as it connects, and nothing is done without it.
+is "the tokens of the AI process" "$(journal_of $ai | sed -n '/^a token: /p; /^without a token: /p; /^another token: /p')" \
+  'a token: 32 digits
+without a token: "token.missing"
+another token: "token.unknown"'
+wait_for "the plugin calls a tool" said $plugin '^call: {"more":false,"read":\[\],"records":\[\]}$'
+wait_for "and none its token is not for" said $plugin '^another tool: scope.action$'
+wait_for "nor one there is not" said $plugin '^no tool: call.invalid$'
+wait_for "and none without its token" said $plugin '^without a token: token.missing$'
+# Story 10.13: what it stores is in the directory of the Core, encrypted, and it has none to write in.
+wait_for "the plugin stores something" said $plugin '^state: absent, then stored$'
+stores=/var/lib/vilicus/plugins
+store=$(sudo find $stores -name '*.db')
+is "one store, for the household" "$(basename "$store")" state.home.db
+is "the modes of its directory" "$(sudo stat -c '%a %U' $stores "$(dirname "$store")" | xargs)" "700 vilicus-core 700 vilicus-core"
+sudo grep -rqE "a-secret-of-the-double|kept" $stores && failed "the store of the plugin is readable"
+echo "ok: nothing of it is readable on the disk"
 group=$(systemctl show --property=ControlGroup --value $plugin)
 is "the plugin is in the slice" "$group" "/vilicus.slice/$slice/$plugin"
 is "the AI process is in the slice" "$(systemctl show --property=ControlGroup --value $ai)" "/vilicus.slice/$slice/$ai"
@@ -131,6 +156,7 @@ for unit in $plugin $ai; do
   within_a_minute "the next Core started $unit" twice "$unit"
   is "with nothing of the last one" "$(sudo ls -A "$peers/$unit")" core.sock
 done
+wait_for "the plugin finds what it stored" said $plugin '^state: kept, then stored$'
 within_a_minute "it stops the one nobody asked it for" ended $stranger
 is "and no other" "$(systemctl is-active $plugin $ai | xargs)" "active active"
 sudo rm -rf "${overrides:?}/$stranger.d"
@@ -143,6 +169,25 @@ for unit in $plugin $ai; do
 done
 for unit in $plugin $ai; do wait_for "the directory of $unit goes with it" gone "$peers/$unit"; done
 echo "ok: their directories went with them"
+sudo systemctl stop $core
+
+# --- Story 10.9, AC4: root stops everything, as the shipped command does it
+started_times() { test "$(times "^vilicus core: $2: started\$")" = "$1"; }
+refused_by_the_switch() { said $core "^vilicus core: .*${1%.service}.*: not started: the kill switch holds"; }
+sudo rm $gate/stop
+sudo systemctl start $core
+for unit in $plugin $ai; do
+  within_a_minute "$unit runs again" started_times 3 "$unit"
+done
+sudo /usr/bin/vilicus killswitch </dev/null || failed "vilicus killswitch"
+for unit in $plugin $ai; do within_a_minute "the kill switch stops $unit" ended "$unit"; done
+for unit in $plugin $ai; do wait_for "the directory of $unit goes with it" gone "$peers/$unit"; done
+sudo systemctl restart $core
+for unit in $plugin $ai; do
+  within_a_minute "the next Core starts no $unit" refused_by_the_switch "$unit"
+  is "it does not run" "$(systemctl is-active "$unit" || true)" inactive
+  is "it was not started" "$(times "^vilicus core: $unit: started\$")" 3
+done
 sudo systemctl stop $core
 
 # --- AC6: an instance shows what it finds where its directory is mounted

@@ -11,6 +11,8 @@
 #            which lies in ../files/ci/gates/ of the guest beside packaging/ (ci/vm/README.md)
 #   timeout  optional, whole seconds the command may run (DEFAULT_GATE_TIMEOUT of
 #            ci/release_gates.py otherwise); a gate that runs longer fails, and later gates run
+#   without_tpm  optional, true for a gate that runs a second time in a guest without a TPM, since what it checks is
+#            another there
 #
 # A gate without a target, with another target or with any other key fails the runner before any
 # gate runs. Package gates run before the testbed artefact is copied into the guest.
@@ -42,6 +44,7 @@ command = 'bash ../files/ci/gates/package.sh'
 target = "package"
 checks = "a purge erases the household, its keys and the users of the package once that was confirmed twice at a terminal, and nothing else of the host; without a terminal, at any other answer and beside a link, a mount or a process it erases nothing, and the instance can be used again"
 timeout = 900
+without_tpm = true
 command = 'bash ../files/ci/gates/purge.sh'
 
 [gate.testbed-executables-start]
@@ -176,6 +179,20 @@ checks = "the shipped sockets listen on the private addresses of the host alone;
 timeout = 420
 command = 'bash ../files/ci/gates/gateway.sh'
 
+# Story 11.2.
+[gate.package-listens-where-root-says]
+target = "package"
+checks = "root alone says where Vilicus listens: private addresses at once, a public one once it is acknowledged, and one overlay network by its interface, whose peers are served through it alone; the Core runs on, a restart leaves it so, and an interface that was made again is served after a restart of the Gateway; what is refused changes no file, what does not serve is put back, and what the operator wrote is not written over; the command, the alert and `vilicus status` go by what the kernel has open, where a file or a socket of somebody else says otherwise too"
+timeout = 420
+command = 'bash ../files/ci/gates/listen.sh'
+
+# Story 11.4.
+[gate.package-waits-for-unencrypted-swap]
+target = "package"
+checks = "the Core does not start on a host with a swap file that is not encrypted, and that can hibernate or does not hold the units back from it, until root acknowledged it at a terminal, and says why in the journal and in `vilicus status`; it starts without a question where neither is so, where there is no swap, where it is encrypted and where it stays in memory; one area of several is enough; the command and the status go by what the check saw from its sandbox, so that what holds the start back can be acknowledged, a swap file that it cannot look at too; an acknowledgement does not hold for more than was shown; and an installation says that the start is held back and what helps"
+timeout = 420
+command = 'bash ../files/ci/gates/swap.sh'
+
 # Story 8.2.
 [gate.package-setup-is-opened-with-a-code]
 target = "package"
@@ -185,9 +202,24 @@ command = 'bash ../files/ci/gates/bootstrap.sh'
 # Story 8.4. Its browser and its passkey are software; those of web/browser are real.
 [gate.package-setup-makes-the-administrator]
 target = "package"
-timeout = 420
-checks = "an installed instance is set up as an operator does it, from the code to the backup secret: the first passkey and the key of the browser end the bootstrap for good; the admin recovery code is on the terminal of root alone, after a new start of the Gateway and the number of the browser, and one that was cut short counts for nothing; a test notification goes through the egress proxy to a push server at home, once the administrator named it, and its reference confirms it; the administrator and root replace the admin recovery code together; with it alone root brings back an administrator who lost the passkey, whose former passkey is over and whose new one can do nothing before root checked it; no secret is in the journal or in a file; the administrator signs in again after a restart"
+timeout = 600
+checks = "an installed instance is set up as an operator does it, from the code to the first member: the first passkey and the key of the browser end the bootstrap for good; the admin recovery code is on the terminal of root alone, after a new start of the Gateway and the number of the browser, and one that was cut short counts for nothing; a test notification goes through the egress proxy to a push server at home, once the administrator named it, and its reference confirms it; the administrator and root replace the admin recovery code together; with it alone root brings back an administrator who lost the passkey, whose former passkey is over and whose new one can do nothing before root checked it; no secret is in the journal or in a file; the administrator signs in again after a restart; the first member is enrolled whole, begun by root with the admin recovery code and a token, after an enrollment by the administrator that a crash of the Core cut short and that left nothing, and signs in after another crash; their command ends once they signed in again through another Gateway, and root enrolls nobody beside them; they unlock and lock in the browser, and unlock at the host with their own passphrase, typed at a terminal, which the browser is told of; they pair a further browser with their passphrase at a terminal, in which nobody signs in before its check, and sign in there with their passkey after a crash; a token to make another passkey with is given at the terminal for their own passphrase alone, and ends with the command, after which they have what they had; root stops every assistant, which locks what they unlocked and holds over a restart, until they resume with their passkey; at the end they suspend themselves there, after which their session is over and neither a sign-in, a restart, an unlock at the host nor a token for another passkey lets them in; neither their passphrase, their recovery secret nor the token is in the journal or in a file; a remote audit sink at home is set, it gets a record then, one at the stop and one at the start, and root finds every place of its file in the log"
 command = 'bash ../files/ci/gates/administrator.sh'
+
+# Story 12.7, AC1 to AC7. It changes the machine id of the guest, and puts it back.
+[gate.package-secret-of-the-host-has-a-copy]
+target = "package"
+checks = "on a host without a TPM no start and no command has systemd delete the secret of the host under another machine id, the copy is made once, and the keys are sealed again from it on a yes alone"
+timeout = 900
+without_tpm = true
+command = 'bash ../files/ci/gates/host_secret.sh'
+
+# Story 12.7, AC10. In a view of the mounts of its own.
+[gate.package-systemd-keeps-the-secret-as-known]
+target = "package"
+checks = "the systemd of the guest is one that was tried, and the file of the secret, the hash in it and the variable for another file are as the check and the way back take them"
+timeout = 180
+command = 'bash ../files/ci/gates/host_secret_systemd.sh'
 
 # Story 5.7, AC2. It leaves PCR 7 of the guest extended until the next boot, so it is the last of the package.
 [gate.package-keys-are-sealed-to-the-tpm]
@@ -262,7 +294,7 @@ command = 'bash ../files/ci/gates/socket_peers.sh'
 # Story 10.1, AC1 to AC6 and AC8.
 [gate.testbed-instances]
 target = "testbed"
-checks = "the Core has systemd start and stop a plugin and an AI process, greets the one and gives the other its tools over MCP, refuses MCP from anybody else and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all, and one mount what the Core puts in their directories; nothing is left there over a restart, and what the Core did not start is stopped"
+checks = "the Core has systemd start and stop a plugin and an AI process, greets the one and gives the other its tools over MCP, each with the capability token it is given and not without it, refuses MCP from anybody else and whoever breaks the protocol, and has the refusal of another unit in the audit log; no link of the Core's user has a directory of the host mounted in an instance; one slice bounds them all, and one mount what the Core puts in their directories; nothing is left there over a restart, and what the Core did not start is stopped; once root triggered the kill switch both are stopped, and the next Core starts neither"
 timeout = 600
 command = 'bash ../files/ci/gates/instances.sh'
 

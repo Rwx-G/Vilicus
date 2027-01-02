@@ -147,6 +147,7 @@ fn run_inner(scenario: &str, variant: &str, material: &Path) -> Result<()> {
         "core-rows-mac" => core_rows_mac(material, core),
         "audit-parameters" => audit_parameters(material, core),
         "audit-spool" => audit_spool(material, core),
+        "audit-sink" => audit_sink(material, core),
         "audit-chain" => audit_chain(material, core),
         "setup-certificate" => setup_certificate(&file, core),
         "login-challenge" => login_challenge(&file, core),
@@ -598,31 +599,57 @@ fn audit_spool(material_path: &Path, core: bool) -> Result<()> {
         pause("LIVE");
         drop((instance, spool_key));
     } else {
-        let read = std::fs::read(&credential)?;
-        let mut instance = vec![0_u8; 64];
-        instance[32..].copy_from_slice(&read);
-        drop(read);
-        say(&format!(
-            "PLANTED instance {:x}",
-            instance[32..].as_ptr().addr()
-        ));
-        let info = material::hkdf_info("vilicus/v1/core/audit-spool", &[]);
-        let (prk, spool_key) = asis_derive(&instance[32..], &info)?;
-        let unbound = UnboundKey::new(&AES_256_GCM, &spool_key).map_err(material::other)?;
-        let key = LessSafeKey::new(unbound);
-        let mut sealed = entry.to_vec();
-        let tag = key
-            .seal_in_place_separate_tag(
-                Nonce::assume_unique_for_key(NONCE),
-                Aad::from(CONTEXT),
-                &mut sealed,
-            )
-            .map_err(material::other)?;
-        std::hint::black_box(&tag);
-        pause("LIVE");
-        drop((instance, prk, spool_key, key, sealed));
+        asis_instance_seal(&credential, "vilicus/v1/core/audit-spool", entry)?;
     }
     pause("DROPPED");
+    Ok(())
+}
+
+/// D192: the same credential derives the key of the records for the audit sink, which seals one and opens it. The default
+/// shape is as in [`audit_spool`].
+fn audit_sink(material_path: &Path, core: bool) -> Result<()> {
+    let credential = material::credential_path(material_path);
+    let [entry, clear] = SET_RECORDS;
+    if core {
+        let instance = InstanceKey::from_credential(&credential, 1)?;
+        let sink_key = measured("sink-key", || instance.audit_sink_key())?;
+        let sealed = measured("sink-seal", || sink_key.seal(clear, entry))?;
+        measured("sink-open", || sink_key.open(clear, &sealed))?;
+        pause("LIVE");
+        drop((instance, sink_key));
+    } else {
+        asis_instance_seal(&credential, "vilicus/v1/core/audit-sink", entry)?;
+    }
+    pause("DROPPED");
+    Ok(())
+}
+
+/// The default shape of a key derived from the instance key under `label` that seals `content`: the same key on
+/// aws-lc-rs directly, with its AES-256-GCM key object kept until the drop.
+fn asis_instance_seal(credential: &Path, label: &str, content: &[u8]) -> Result<()> {
+    let read = std::fs::read(credential)?;
+    let mut instance = vec![0_u8; 64];
+    instance[32..].copy_from_slice(&read);
+    drop(read);
+    say(&format!(
+        "PLANTED instance {:x}",
+        instance[32..].as_ptr().addr()
+    ));
+    let info = material::hkdf_info(label, &[]);
+    let (prk, sealing_key) = asis_derive(&instance[32..], &info)?;
+    let unbound = UnboundKey::new(&AES_256_GCM, &sealing_key).map_err(material::other)?;
+    let key = LessSafeKey::new(unbound);
+    let mut sealed = content.to_vec();
+    let tag = key
+        .seal_in_place_separate_tag(
+            Nonce::assume_unique_for_key(NONCE),
+            Aad::from(CONTEXT),
+            &mut sealed,
+        )
+        .map_err(material::other)?;
+    std::hint::black_box(&tag);
+    pause("LIVE");
+    drop((instance, prk, sealing_key, key, sealed));
     Ok(())
 }
 
@@ -712,26 +739,32 @@ fn login_challenge(file: &File, core: bool) -> Result<()> {
     Ok(())
 }
 
-/// Story 5.2, N1, and D176: the instance key, the key of `core.db`, the MAC key of its rows and the key of the
-/// parameters in audit entries are held as SIGTERM arrives. The two MAC keys still work after the wipe, then
-/// are dropped as their holders do; a second one of each never is, as when a holder is stuck, and goes with
-/// the wipe before an abort.
+/// Story 5.2, N1, and D176: the instance key, the key of `core.db`, the MAC key of its rows, the key of the
+/// parameters in audit entries and that of the records for the audit sink are held as SIGTERM arrives. The last
+/// three still work after the wipe, then are dropped as their holders do; a second one of each never is, as when a
+/// holder is stuck, and goes with the wipe before an abort.
 fn sigterm_core_rows(material_path: &Path) -> Result<()> {
     let instance = InstanceKey::from_credential(&material::credential_path(material_path), 1)?;
     let file_key = instance.core_metadata_key()?;
     let (rows_key, stuck) = (instance.core_rows_key()?, instance.core_rows_key()?);
     let parameters_key = instance.audit_parameters_key()?;
-    let stuck = (stuck, instance.audit_parameters_key()?);
+    let sink_key = instance.audit_sink_key()?;
+    let stuck = (
+        stuck,
+        instance.audit_parameters_key()?,
+        instance.audit_sink_key()?,
+    );
     KEEPS_ROWS_KEY.store(true, Ordering::SeqCst);
     // The answer comes once the harness saw the wipe.
     pause("LIVE");
     let seals = rows_key.seal(&SET_RECORDS).is_ok();
     let hashes = parameters_key.hash(material::member(), &[7; 32]).is_ok();
+    let hides = sink_key.seal(b"", SET_RECORDS[0]).is_ok();
     let opens = file_key.with_sqlcipher_key_text(|_| ()).is_ok();
     say(&format!(
-        "AFTER seals={seals} hashes={hashes} opens={opens}"
+        "AFTER seals={seals} hashes={hashes} hides={hides} opens={opens}"
     ));
-    drop((rows_key, parameters_key));
+    drop((rows_key, parameters_key, sink_key));
     pause("DROPPED");
     vilicus_crypto::wipe_key_memory_before_abort();
     pause("ABORTING");

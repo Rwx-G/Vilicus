@@ -54,6 +54,7 @@ So that health, journal and budget data never leave the instance and no call sil
 **Then** it is refused
 
 **Dependencies:**
+- Story 10.2: `Scope::provider` is the provider of the AI process, bound as the token is issued (`Held::issue`); this story holds it to the data types
 - Story 10.5 (session taint and token issuance path)
 
 **References:**

@@ -1,7 +1,7 @@
 import type { SessionState, SetupMark, SetupState } from "./api/client-api.generated.ts";
 import type { Outcome } from "./api/request.ts";
 import { type InstanceView, notSetUp, unavailable } from "./instance.ts";
-import type { NoAssertion } from "./passkey.ts";
+import type { NoAssertion, OtherAccount } from "./passkey.ts";
 import { signInView } from "./session.ts";
 import { errorTextKey, type TextKey, unsignedTextKey } from "./text.ts";
 
@@ -60,7 +60,7 @@ export function isAtName(): boolean {
  * What came of a sign-in while root did not confirm yet who the administrator is: nobody but the operator has a passkey
  * here then, so one that is not accepted is no passkey they chose wrong.
  */
-export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion): InstanceView {
+export function firstSignInView(outcome: Outcome<SessionState> | NoAssertion | OtherAccount): InstanceView {
   const isAnothers =
     outcome.kind === "refused" && ["login.refused", "device.not_paired", "device.refused"].includes(outcome.error.code);
   return isAnothers
@@ -89,7 +89,10 @@ export function setupView(outcome: Outcome<SetupState>): InstanceView {
         chosen: answer.value,
       };
     case "named":
-      return isAtName() ? adminNeeded : named(answer.value.name);
+      if (!isAtName()) {
+        return named(answer.value.name);
+      }
+      return answer.value.is_swap_accepted === true ? { ...adminNeeded, warning: "setup.swap_accepted" } : adminNeeded;
   }
 }
 
@@ -155,6 +158,58 @@ export type AdministratorFailure = Failure | NoAssertion;
 
 /** What the administrator is told when a step of the secret was refused. */
 export const secretErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/**
+ * What a new member is told when a step of their enrollment was refused. They have no account to sign in to yet, and no
+ * command gives them the code of a setup. A session that is over does not say that they are no member: the last step may
+ * be done in another tab, and root ends the sessions of a member who is checked.
+ */
+export function enrollStepErrorKey(outcome: Failure): TextKey {
+  const isRefused = (code: string): boolean => outcome.kind === "refused" && outcome.error.code === code;
+  if (isRefused("setup.code_expired")) {
+    return "enroll.too_late";
+  }
+  const isElsewhere = isRefused("session.ended") || (outcome.kind === "unsigned" && outcome.why === "no_session");
+  return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
+}
+
+/** What a member is told when the passphrase they chose instead of theirs was refused. */
+export const passphraseErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/** What a member is told when their data was not unlocked, or not locked. */
+export const unlockErrorKey = (outcome: Failure): TextKey => refusedKey(outcome);
+
+/** What whoever enrolls the first member is told when there is no passkey for them. */
+export function enrollErrorKey(failure: AdministratorFailure): TextKey {
+  switch (failure.kind) {
+    case "not_given":
+      return "setup.admin.not_given";
+    case "other_address":
+      return "passkey.other_address";
+    case "no_passkeys":
+      return "passkey.none";
+    case "unsigned":
+      return unsignedTextKey(failure);
+    default:
+      return isInDoubt(failure) ? "enroll.in_doubt" : refusedKey(failure);
+  }
+}
+
+/** What whoever pairs this browser is told when its key was not taken (Story 9.7). */
+export function pairErrorKey(failure: Failure): TextKey {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "pairing.code_mistyped":
+        return "pair.code.mistyped";
+      case "pairing.code_refused":
+        return "pair.code.refused";
+      case "setup.too_many_tries":
+        return "pair.too_many_tries";
+    }
+  }
+  // The same code and key are answered as the first time.
+  return failure.kind !== "unsigned" && isInDoubt(failure) ? "pair.in_doubt" : refusedKey(failure);
+}
 
 /** So many that a random byte gives each as often, and none that is read as another. */
 const SYMBOLS = "abcdefghijkmnpqrstuvwxyz23456789";

@@ -19,6 +19,7 @@ use vilicus_proto::message::{
     FIRST_VERSION, Hello, HelloRefusal, HelloReply, Message, PEER_PROTOCOL, ProtocolVersion,
     Request, RequestBody, Response,
 };
+use vilicus_proto::plugin::PluginMessage;
 use vilicus_proto::wire::{DecodeError, Wire};
 use vilicus_proto::{Cbor, SocketKind, frame};
 use vilicus_types::{ClientError, Id, Principal, RetryClass, Taint, UtcMillis};
@@ -27,9 +28,12 @@ use super::directory::mode_of;
 use super::*;
 use crate::alert::{InstanceAdminAlert, Intruder, SocketName};
 use crate::audit::tests::{Writer, hash_of, instance_key, recording};
+use crate::clock::Clocks;
+use crate::clock::testing::SetClocks;
+use crate::tokens::Tokens;
 
 /// Far above what any step of these tests takes, so that a hang fails instead of lasting.
-const LONG: Duration = Duration::from_secs(20);
+pub(crate) const LONG: Duration = Duration::from_secs(20);
 
 /// Long enough to show that something does not come.
 const NOTHING_COMES: Duration = Duration::from_millis(300);
@@ -195,7 +199,7 @@ fn runtime_of(workers: usize) -> Runtime {
 
 /// The Core's sockets with one unit, whose processes are those of `procs`.
 pub(crate) struct Core {
-    runtime: Runtime,
+    pub(crate) runtime: Runtime,
     pub(crate) directory: PathBuf,
     /// Where systemd makes the directories of the units.
     pub(crate) peers: PathBuf,
@@ -205,12 +209,26 @@ pub(crate) struct Core {
     pub(crate) sockets: Arc<Sockets>,
     alerts: Arc<Alerts>,
     pub(crate) writer: Writer,
+    /// Its capability tokens.
+    pub(crate) tokens: Tokens,
     pub(crate) stop: Stop,
     service: Arc<Echo>,
     ended: mpsc::Receiver<()>,
 }
 
 impl Core {
+    /// A household where nobody is unlocked.
+    pub(crate) fn household(&self) -> crate::household::Household {
+        let trail = crate::audit::tests::trail_to(
+            self.runtime.handle(),
+            &self.writer,
+            Arc::default(),
+            crate::audit::tests::PATIENT,
+        );
+        let clocks = Arc::new(SetClocks::at(crate::record::tests::noon()));
+        crate::household::Household::new(clocks, Arc::default(), trail.0)
+    }
+
     pub(crate) fn new(limits: Limits) -> Self {
         Self::on(runtime(), limits)
     }
@@ -228,6 +246,9 @@ impl Core {
         );
         let hashes = trail.0.parameter_hashes();
         hashes.key_from(&instance_key()).expect("keyed");
+        let on: Arc<dyn Clocks> = Arc::new(SetClocks::at(crate::record::tests::noon()));
+        let tokens = Tokens::new(on, trail.0.clone());
+        tokens.suspended_are([]);
         let sockets = Sockets::open(
             runtime.handle().clone(),
             &directory,
@@ -256,6 +277,7 @@ impl Core {
             sockets,
             alerts,
             writer,
+            tokens,
             stop,
             service,
             ended,
@@ -357,7 +379,7 @@ pub(crate) fn list(root: &Path, group: &str, pids: &[u32]) {
     fs::write(group.join("cgroup.procs"), pids).expect("written");
 }
 
-pub(crate) fn until(condition: impl Fn() -> bool) {
+pub(crate) fn until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + LONG;
     while !condition() {
         assert!(Instant::now() < deadline, "it never came true");
@@ -1060,10 +1082,19 @@ fn peer_process() {
             .spawn();
         std::process::exit(i32::from(child.is_err()));
     }
+    if act.as_deref() == Ok("leave a child with its token") {
+        client.greet(&unit);
+        let PluginMessage::Token(token) = client.receive() else {
+            std::process::exit(1);
+        };
+        println!("token {}", token.to_text());
+        let child = Command::new("cat").stdin(OwnedFd::from(client.0)).spawn();
+        std::process::exit(i32::from(child.is_err()));
+    }
     std::process::exit(0);
 }
 
-fn peer(path: &Path, act: &str) -> Command {
+pub(crate) fn peer(path: &Path, act: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("this binary"));
     command
         .args(["--exact", "sockets::tests::peer_process", "--ignored"])

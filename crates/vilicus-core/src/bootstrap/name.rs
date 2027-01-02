@@ -33,7 +33,7 @@
 
 use std::io;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use vilicus_proto::client::{
@@ -60,6 +60,10 @@ pub const RESTART_COMMAND: &str = "vilicus bootstrap restart";
 /// page has it in a condition (`packaging/systemd/vilicus-gateway-setup.socket`).
 pub const SETUP_ENDED_FILE: &str = "setup-ended";
 
+/// There while the Core runs on a host whose root acknowledged that its memory can reach swap that is not known to be
+/// encrypted: `vilicus-swap.service` makes this empty file, or removes it, before each start of the Core (D202).
+pub const SWAP_ACCEPTED_FILE: &str = "/run/vilicus/swap-accepted/now";
+
 /// The actions of the audit log.
 const CHOOSE: ActionName = ActionName::from_static("bootstrap.name");
 const NAME: ActionName = ActionName::from_static("instance.name");
@@ -71,6 +75,8 @@ pub(crate) struct NameSetup {
     pub(crate) bootstrap: Bootstrap,
     pub(crate) access: Access,
     pub(crate) setup: Arc<Setup>,
+    /// [`SWAP_ACCEPTED_FILE`], but for a test.
+    pub(crate) swap_accepted: PathBuf,
 }
 
 impl NameSetup {
@@ -86,6 +92,7 @@ impl NameSetup {
             bootstrap,
             access,
             setup,
+            swap_accepted: SWAP_ACCEPTED_FILE.into(),
         }
     }
 
@@ -93,6 +100,9 @@ impl NameSetup {
     pub(crate) async fn begin(self) {
         self.bootstrap.clone().begin().await;
         while self.settle().await.is_err() {
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+        while self.access.look().await.is_err() {
             tokio::time::sleep(LOOK_AGAIN).await;
         }
     }
@@ -129,7 +139,10 @@ impl NameSetup {
     async fn progress(&self) -> Result<SetupState, ApiError> {
         if let Some(name) = self.access.instance_name().await? {
             let name = name.as_str().to_owned();
-            return Ok(SetupState::Named(SetupName { name }));
+            return Ok(SetupState::Named(SetupName {
+                name,
+                is_swap_accepted: matches!(is_there(&self.swap_accepted), Ok(true)).then_some(true),
+            }));
         }
         let choice = self.choice().await?;
         Ok(choice.map_or(SetupState::NameNeeded, |choice| {

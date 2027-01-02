@@ -9,17 +9,24 @@
 //! against it need.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use vilicus_crypto::{MemberDek, PartitionRoot, SecretText};
-use vilicus_proto::admin::{AdminReply, AdminRequest};
-use vilicus_types::{ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName};
+use vilicus_crypto::{
+    FoundedHousehold, HouseholdKey, MemberDek, MemberKeyPairs, PartitionRoot, SecretText,
+};
+use vilicus_proto::admin::{AdminReply, AdminRequest, MemberToSuspend};
+use vilicus_proto::client::NewMember;
+use vilicus_types::{
+    ClientFacingError, ErrorCode, Id, ModuleName, TimeZoneName, UNLOCK_WINDOW_DEFAULT,
+};
 
 use crate::alert::queue::{self, QueuedAlert};
 use crate::audit::ParameterHashes;
 use crate::clock::HostClocks;
 use crate::core_db::{self, BesideNewCoreDb, CorePaths};
+use crate::deadlines::UnlockWindowLength;
 use crate::execution::ScopeFile;
 use crate::keys::{HeldFileKey, KeyError, create_file};
 use crate::passkeys::access::Access;
@@ -32,9 +39,9 @@ pub use vilicus_storage::{
 };
 use vilicus_storage::{PrivateDestinationRow, PushDestinationRow};
 
-/// A push server that takes all it is sent, and keeps it: what a phone would show.
+/// A push server that takes all it is sent, unless it is away, and keeps it: what a phone would show.
 #[derive(Clone, Default)]
-pub struct PushServer(Arc<Mutex<Vec<Pushed>>>);
+pub struct PushServer(Arc<Mutex<Vec<Pushed>>>, Arc<AtomicBool>);
 
 /// A notification, and the topic it came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +53,11 @@ pub struct Pushed {
 }
 
 impl PushServer {
+    /// Whether it is away from now on, and takes nothing.
+    pub fn set_away(&self, is_away: bool) {
+        self.1.store(is_away, Ordering::Relaxed);
+    }
+
     /// What came, the first one first.
     pub fn pushed(&self) -> Vec<Pushed> {
         self.0
@@ -61,6 +73,9 @@ impl Transport for PushServer {
     }
 
     async fn send(&self, destination: &PushDestinationRow, body: &str) -> Sent {
+        if self.1.load(Ordering::Relaxed) {
+            return Sent::Refused;
+        }
         let pushed = Pushed {
             topic: destination.topic.clone(),
             text: body.to_owned(),
@@ -111,11 +126,86 @@ impl Host {
     ///
     /// Without room in the key memory.
     pub async fn recover(&self, code: &str) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::Recover, code).await
+    }
+
+    /// Has the Core look at `code`, which root types at `vilicus member enroll-first` for `new`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn enroll_first(&self, new: NewMember, code: &str) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::EnrollFirst(new), code).await
+    }
+
+    /// Has the Core look at `passphrase`, which `member` types at `vilicus device pair`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn begin_pairing(
+        &self,
+        member: Id,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::BeginPairing { member }, passphrase)
+            .await
+    }
+
+    /// Has the Core look at `passphrase`, which `member` types at `vilicus member reenroll`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn begin_reenrollment(
+        &self,
+        member: Id,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::BeginReenrollment { member }, passphrase)
+            .await
+    }
+
+    /// Has the member who was enrolled first suspend themselves with `passphrase`, which root types at `vilicus member suspend`.
+    ///
+    /// # Panics
+    ///
+    /// Without a member, or without room in the key memory.
+    pub async fn suspend_first_member(&self, passphrase: &str) -> Result<AdminReply, ErrorCode> {
+        let AdminReply::Members(members) = self.ask(AdminRequest::Members).await? else {
+            panic!("no list of the members");
+        };
+        let first = members.first().expect("a member");
+        let asked = MemberToSuspend {
+            member: first.id,
+            by: first.id,
+            leaves_nobody: true,
+        };
+        self.ask_with(AdminRequest::SuspendMember(asked), passphrase)
+            .await
+    }
+
+    /// Has the Core look at `passphrase`, which the adult `by` types at `vilicus member add` for `new`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn add_adult(
+        &self,
+        by: Id,
+        new: NewMember,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        let request = AdminRequest::AddAdult { by, new };
+        self.ask_with(request, passphrase).await
+    }
+
+    async fn ask_with(&self, request: AdminRequest, code: &str) -> Result<AdminReply, ErrorCode> {
         let mut incoming = SecretText::incoming(code.len()).expect("room for a secret");
         incoming.space().copy_from_slice(code.as_bytes());
         incoming.advance(code.len());
         let typed = incoming.finish().expect("a text");
-        let answered = self.service.answer_to(AdminRequest::Recover, Some(typed));
+        let answered = self.service.answer_to(request, Some(typed));
         answered.await.map_err(|refused| refused.code())
     }
 }
@@ -146,6 +236,56 @@ pub fn create_keyed_file(
     Ok(ScopeFile { file, key })
 }
 
+/// The household key, as an unlock has it from what is stored.
+pub(crate) fn key_of(
+    founded: &FoundedHousehold,
+    key_pairs: &MemberKeyPairs,
+    dek: &MemberDek,
+) -> HouseholdKey {
+    let opened = key_pairs.member_key();
+    let opened = opened.open_household_key(&founded.wrapped, &founded.permanent_mac);
+    let confirmed = opened
+        .expect("opened")
+        .confirm_commitment(dek, &founded.commitment);
+    confirmed.expect("confirmed")
+}
+
+/// Unlocks `member`, alone in a household that is founded here, as an unlock of the product does once it has the keys, and
+/// returns once their files serve. Files that an earlier run left have keys that nobody has any more, and are removed.
+pub(crate) async fn unlock_anew(access: &Access, member: Id) {
+    let household = access.household();
+    let data = household.data().expect("the directory is known");
+    let execution = household.execution().expect("the Core runs");
+    let modules = execution.handlers().registry().modules().iter();
+    let names: Vec<String> = modules
+        .flat_map(|module| {
+            let name = ModuleName::from_static(module.name);
+            [Partition::Household, Partition::Member(member)]
+                .map(|partition| ModuleFile::new(data, name.clone(), partition).file_name())
+        })
+        .collect();
+    // With each go its epoch and its copies, beside which no other is made under its name.
+    for left in std::fs::read_dir(data).expect("read") {
+        let left = left.expect("read");
+        let is_of = |name: &String| left.file_name().to_string_lossy().starts_with(name);
+        if names.iter().any(is_of) {
+            std::fs::remove_file(left.path()).expect("removed");
+        }
+    }
+    let now = household.stamper().now();
+    let dek = Arc::new(MemberDek::generate(member, 1).expect("a key"));
+    let key_pairs = MemberKeyPairs::generate(member).expect("keys");
+    let founded = FoundedHousehold::create(1, &key_pairs, &dek, now).expect("founded");
+    let key = key_of(&founded, &key_pairs, &dek);
+    let length = UnlockWindowLength::new(UNLOCK_WINDOW_DEFAULT).expect("in bounds");
+    let asked = household.asked(member);
+    let openings = household
+        .unlock(dek, Some(Arc::new(key)), length, asked)
+        .await;
+    let openings = openings.expect("unlocked").expect("locked before");
+    assert!(household.open(openings).await, "the files serve");
+}
+
 /// Where a Core run by a test finds its instance key and its `core.db`: in `directory`.
 pub fn core_paths(directory: &Path) -> CorePaths {
     CorePaths {
@@ -170,15 +310,29 @@ pub fn create_core_db(directory: &Path) {
     core_db::create(&paths, &zone, beside, &HostClocks::default()).expect("created");
 }
 
-/// What a Core that ended left in the `core.db` of [`core_paths`], read in a process of its own: the
-/// alerts and the accumulated uptime.
-pub fn read_core_db(directory: &Path) -> (Vec<QueuedAlert>, Duration) {
+/// What is in the `core.db` of a Core that runs or ended.
+pub struct InCoreDb {
+    /// The alerts that are queued.
+    pub alerts: Vec<QueuedAlert>,
+    /// The accumulated uptime.
+    pub uptime: Duration,
+    /// How many audit entries wait in the spool.
+    pub spooled: u64,
+}
+
+/// What is in the `core.db` of [`core_paths`], read in a process of its own.
+pub fn read_core_db(directory: &Path) -> InCoreDb {
     vilicus_crypto::harden_process().expect("hardened");
     vilicus_crypto::lock_key_memory().expect("a pool");
     let mut store = core_db::store_of(&core_paths(directory));
     let left = store.transaction(|tables| {
         let uptime = Duration::from_millis(tables.clock()?.uptime);
-        Ok::<_, StorageError>((queue::all(tables)?, uptime))
+        let spool = tables.audit_spool()?;
+        Ok::<_, StorageError>(InCoreDb {
+            alerts: queue::all(tables)?,
+            uptime,
+            spooled: spool.map_or(0, |row| row.next - row.first),
+        })
     });
     left.expect("read")
 }

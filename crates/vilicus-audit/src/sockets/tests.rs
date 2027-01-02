@@ -10,7 +10,8 @@ use std::time::Instant;
 use tokio::runtime::Runtime;
 use vilicus_peer::ControlGroup;
 use vilicus_proto::audit::{
-    AuditAdminMessage, AuditCheckStep, AuditEntry, AuditFinding, AuditMessage, AuditPosition,
+    AuditAdminMessage, AuditAdminReply, AuditCheckStep, AuditEntry, AuditFinding, AuditMessage,
+    AuditPosition, AuditReading, AuditReply,
 };
 use vilicus_proto::message::Hello;
 use vilicus_types::RetryClass;
@@ -218,6 +219,95 @@ fn root_is_answered_one_question_at_a_time() {
         admin.receive(),
         Some(AuditAdminMessage::Response(_))
     ));
+}
+
+fn check_chain(core: &mut Client, last: u8, after: Option<AuditPosition>) {
+    core.send(&AuditRequest::check_chain(id(last), after));
+}
+
+/// Story 11.1, AC7: the Core is told how the chain stands and up to where, and nothing of an entry.
+#[test]
+fn the_core_has_the_chain_checked() {
+    let running = for_core("core-check");
+    let mut core = Client::core(&running);
+    let first = core.append(entry(1)).expect("answered").expect("recorded");
+    let head = core.append(entry(2)).expect("answered").expect("recorded");
+    core.send(&AuditRequest::check(id(8)));
+    let Some(AuditMessage::Response(response)) = core.receive() else {
+        panic!("no answer");
+    };
+    let Ok(AuditReply::Ready(log)) = response.result else {
+        panic!("no log");
+    };
+    for after in [None, Some(first)] {
+        check_chain(&mut core, 9, after);
+        let Some(AuditMessage::Response(response)) = core.receive() else {
+            panic!("no answer");
+        };
+        let whole = AuditReply::Found(AuditFinding::Whole { log, head });
+        assert_eq!(response.result, Ok(whole));
+    }
+}
+
+/// Story 11.1, AC7: with a check on each connection it can have, the Core keeps root waiting for one step.
+#[test]
+fn root_waits_for_one_step_of_the_core() {
+    let running = for_core("core-turns");
+    let writer = &running.writer;
+    let turn = running.runtime.block_on(writer.root_turn.acquire());
+    let mut asking: Vec<Client> = (0..CONNECTIONS).map(|_| Client::core(&running)).collect();
+    let short = Duration::from_millis(300);
+    for core in &mut asking {
+        check_chain(core, 9, None);
+        core.0.set_read_timeout(Some(short)).expect("set");
+    }
+    // They wait before root does.
+    std::thread::sleep(short);
+    let next = running.runtime.block_on(async {
+        let next = writer.root_turn.acquire();
+        drop(turn);
+        tokio::time::timeout(LONG, next).await.expect("in turn")
+    });
+    let begun = Instant::now();
+    let mut answered = 0;
+    while answered == 0 {
+        assert!(begun.elapsed() < LONG, "no step ended");
+        for core in &mut asking {
+            answered += u32::from(core.0.read(&mut [0; 512]).is_ok());
+        }
+    }
+    assert_eq!(answered, 1);
+    drop(next);
+}
+
+/// Story 11.10: while as many readings wait as the Core can have, one thread is left for the entries.
+#[test]
+fn entries_are_recorded_while_readings_wait() {
+    let running = for_core("core-reads");
+    let writer = &running.writer;
+    let turn = running.runtime.block_on(writer.root_turn.acquire());
+    let mut asking: Vec<Client> = (1..CONNECTIONS).map(|_| Client::core(&running)).collect();
+    let reading = AuditReading {
+        member: id(200),
+        before: None,
+        most: 1,
+    };
+    for core in &mut asking {
+        core.send(&AuditRequest::read(id(9), reading));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let mut core = Client::core(&running);
+    assert!(matches!(core.append(entry(1)), Some(Ok(_))));
+    drop(turn);
+    for core in &mut asking {
+        let Some(AuditMessage::Response(response)) = core.receive() else {
+            panic!("no answer");
+        };
+        let Ok(AuditReply::Read(page)) = response.result else {
+            panic!("no page");
+        };
+        assert_eq!((page.entries, page.reached), (vec![entry(1)], 0));
+    }
 }
 
 /// AC1: a process the kernel does not list in the Core's cgroup reads not even a refusal.

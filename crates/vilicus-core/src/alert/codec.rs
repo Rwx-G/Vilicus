@@ -11,7 +11,10 @@ use vilicus_types::{
     UtcMillis,
 };
 
-use super::{AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck, SocketName};
+use super::{
+    AccountChange, AdultsAlert, DeclaredName, InstanceAdminAlert, Intruder, MemberKeyCheck,
+    SocketName,
+};
 use crate::availability::Fault;
 use crate::private_destinations::PrivateRange;
 use crate::sockets::PeerUnit;
@@ -93,6 +96,14 @@ named! {
         OtherUnitDeclared => "other_unit_declared",
         NotRoot => "not_root",
     }
+    AccountChange {
+        PasskeyAdded => "passkey_added",
+        PasskeyRemoved => "passkey_removed",
+        DeviceRemoved => "device_removed",
+        Passphrase => "passphrase",
+        PassphraseAndKeys => "passphrase_and_keys",
+        Destination => "destination",
+    }
     MemberKeyCheck {
         RecordSet => "record_set",
         EnrollmentKey => "enrollment_key",
@@ -118,6 +129,16 @@ impl Parameter for Acknowledger {
             "instance_admin" => Some(Self::InstanceAdmin),
             adult => Id::read(adult).map(Self::Adult),
         }
+    }
+}
+
+impl Parameter for bool {
+    fn write(&self) -> String {
+        self.to_string()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        text.parse().ok()
     }
 }
 
@@ -217,17 +238,40 @@ stored! {
         MemberKeyRefused = "member_key_refused" { member, check },
         WrappersRefused = "wrappers_refused" {},
         SecurityDelaysSuspended = "security_delays_suspended" { cause },
-        SuspensionAcknowledged = "suspension_acknowledged" { by },
+        SuspensionAcknowledged = "suspension_acknowledged" { by, is_own },
         WrappersMissing = "wrappers_missing" {},
         PasskeyCounter = "passkey_counter" { member },
+        WrongPassphrasesAtHost = "wrong_passphrases_at_host" { member },
         WrappersUnchecked = "wrappers_unchecked" {},
         WrapperWriteMissing = "wrapper_write_missing" {},
         CoreDbBehind = "core_db_behind" {},
         CertificateExpiring = "certificate_expiring" { not_after },
+        AuditChainBroken = "audit_chain_broken" {},
         PrivateDestinationNamed = "private_destination_named" { host, port, range, replaced, at },
-        PrivateDestinationRemoved = "private_destination_removed" { host, port, at },
+        MemberEnrolled = "member_enrolled" { member, passkeys, devices, from_host },
+        DevicePaired = "device_paired" { member, passkeys, devices, at },
+        AdultAdded = "adult_added" { member, by, passkeys, devices },
+        AdditionEnded = "addition_ended" { member, by },
+        AdultAdmitted = "adult_admitted" { member, by },
+        AdditionTakenOver = "addition_taken_over" { member, by },
+        AdultRefused = "adult_refused" { member, by, is_own, from_host },
+        MemberSuspended = "member_suspended" { member, by, passkeys, devices, at },
+        MemberReenrolled = "member_reenrolled" {
+            member, revoked_passkeys, revoked_devices, passkeys, devices, at
+        },
+        KillSwitchTriggered = "kill_switch_triggered" { member, from_host, at },
+        KillSwitchLifted = "kill_switch_lifted" { by, at },
+        PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
+        AuditSinkSet = "audit_sink_set" { host, port, at },
+        AuditSinkRemoved = "audit_sink_removed" { host, port, at },
+        AuditSinkUnreached = "audit_sink_unreached" { host, port },
         AdministratorRecovered = "administrator_recovered" { at },
         AdminCodeReplacing = "admin_code_replacing" { at },
+        AdministratorUnchecked = "administrator_unchecked" { at },
+        AccountChanged = "account_changed" { change, member, passkeys, devices, at },
+        ExposureChanged = "exposure_changed" { is_as_asked, is_public, has_overlay, at },
+        ExposureChanging = "exposure_changing" { is_public, has_overlay, at },
+        ExposureUnknown = "exposure_unknown" { at },
     }
 }
 
@@ -258,9 +302,15 @@ stored! {
         AuditLogReplaced = "audit_log_replaced" { entries_before, logs },
         AuditEndLost = "audit_end_lost" { entries_before, entries_now },
         AuditEndUnchecked = "audit_end_unchecked" {},
+        AuditChainBroken = "audit_chain_broken" {},
+        AuditChainUnchecked = "audit_chain_unchecked" {},
+        MemberEnrolled = "member_enrolled" { member, from_host },
+        HouseholdUnknown = "household_unknown" {},
         GatewaySocketMissing = "gateway_socket_missing" {},
         CertificateExpiring = "certificate_expiring" { not_after },
         NotificationsHeld = "notifications_held" { member },
+        AdministratorUnchecked = "administrator_unchecked" { at },
+        AccountChanged = "account_changed" { change, passkeys, devices, at },
         AlertsDropped = "alerts_dropped" {},
     }
 }
@@ -312,9 +362,63 @@ impl Alert {
         }
     }
 
+    /// Whether it is about `member`. Whoever waits to be admitted to the household is shown these alone, so every kind is
+    /// named here.
+    pub(crate) fn is_about(&self, member: Id) -> bool {
+        let Self::EveryAdult(alert) = self else {
+            return false;
+        };
+        match alert {
+            AdultsAlert::MemberKeyRefused { member: about, .. }
+            | AdultsAlert::PasskeyCounter { member: about }
+            | AdultsAlert::MemberEnrolled { member: about, .. }
+            | AdultsAlert::WrongPassphrasesAtHost { member: about }
+            | AdultsAlert::AdultAdded { member: about, .. }
+            | AdultsAlert::AdditionEnded { member: about, .. }
+            | AdultsAlert::AdultAdmitted { member: about, .. }
+            | AdultsAlert::AdultRefused { member: about, .. }
+            | AdultsAlert::DevicePaired { member: about, .. }
+            | AdultsAlert::MemberReenrolled { member: about, .. }
+            | AdultsAlert::AccountChanged {
+                member: Some(about),
+                ..
+            }
+            | AdultsAlert::KillSwitchTriggered {
+                member: Some(about),
+                ..
+            }
+            | AdultsAlert::MemberSuspended { member: about, .. } => *about == member,
+            // Whoever waits would learn that an adult was suspended, and could make use of it (D212).
+            AdultsAlert::AdditionTakenOver { .. } => false,
+            AdultsAlert::WrappersRefused
+            | AdultsAlert::SecurityDelaysSuspended { .. }
+            | AdultsAlert::SuspensionAcknowledged { .. }
+            | AdultsAlert::WrappersMissing
+            | AdultsAlert::WrappersUnchecked
+            | AdultsAlert::WrapperWriteMissing
+            | AdultsAlert::CoreDbBehind
+            | AdultsAlert::CertificateExpiring { .. }
+            | AdultsAlert::AuditChainBroken
+            | AdultsAlert::PrivateDestinationNamed { .. }
+            | AdultsAlert::PrivateDestinationRemoved { .. }
+            | AdultsAlert::AuditSinkSet { .. }
+            | AdultsAlert::AuditSinkRemoved { .. }
+            | AdultsAlert::AuditSinkUnreached { .. }
+            | AdultsAlert::AdministratorRecovered { .. }
+            | AdultsAlert::AdminCodeReplacing { .. }
+            | AdultsAlert::AdministratorUnchecked { .. }
+            | AdultsAlert::AccountChanged { member: None, .. }
+            | AdultsAlert::KillSwitchTriggered { member: None, .. }
+            | AdultsAlert::KillSwitchLifted { .. }
+            | AdultsAlert::ExposureChanged { .. }
+            | AdultsAlert::ExposureChanging { .. }
+            | AdultsAlert::ExposureUnknown { .. } => false,
+        }
+    }
+
     /// Whether it is about security: the queue never drops such an alert. What is told to every adult
-    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance
-    /// and the loss of other alerts.
+    /// is, and so are the alerts about the sockets of the Core, the audit log, the certificate of the instance,
+    /// the account of the administrator, and the loss of other alerts.
     pub fn is_security(&self) -> bool {
         match self {
             Self::EveryAdult(_) => true,
@@ -331,7 +435,13 @@ impl Alert {
                     | InstanceAdminAlert::AuditLogReplaced { .. }
                     | InstanceAdminAlert::AuditEndLost { .. }
                     | InstanceAdminAlert::AuditEndUnchecked
+                    | InstanceAdminAlert::AuditChainBroken
+                    | InstanceAdminAlert::AuditChainUnchecked
                     | InstanceAdminAlert::CertificateExpiring { .. }
+                    | InstanceAdminAlert::MemberEnrolled { .. }
+                    | InstanceAdminAlert::HouseholdUnknown
+                    | InstanceAdminAlert::AdministratorUnchecked { .. }
+                    | InstanceAdminAlert::AccountChanged { .. }
             ),
         }
     }

@@ -1,17 +1,50 @@
 import type {
+  Account,
+  AccountNotice,
+  AdditionState,
+  AnotherPasskey,
   ApiError,
+  AuditedAction,
+  AuditedFor,
+  AuditedOutcome,
+  AuditView,
   Call,
   Changed,
+  CheckNumber,
   DestinationNext,
   DeviceNonce,
+  EnrollmentStep,
   Id,
   InstanceState,
+  KillSwitchScope,
+  KillSwitchStatus,
+  LockScope,
   LoggedIn,
   LoginChallenge,
   LogoutScope,
+  MemberAccount,
+  NewMember,
   NewPasskey,
+  MemberList,
+  DeviceList,
+  RemovedDevice,
   NamedDestinations,
+  AlertList,
+  UnseenAlerts,
+  NamedMember,
+  PairingState,
+  PendingDevice,
+  ClockStatus,
+  PassphraseNext,
+  PendingAdditions,
+  Profile,
+  PushServer,
   RecoveryStep,
+  Reenrollment,
+  ReenrollmentPasskey,
+  ReenrollmentStep,
+  SinkStatus,
+  SinkTaking,
   SessionId,
   SessionState,
   SetupEnd,
@@ -23,7 +56,7 @@ import type {
   StepUpResult,
 } from "./client-api.generated.ts";
 import { byItself, routes } from "./client-api.generated.ts";
-import { type Header, inTurn, type Turn, type Unsigned } from "../device.ts";
+import { atOnce, type Header, inTurn, type Owner, type Turn, type Unsigned } from "../device.ts";
 import { newCallId } from "./values.ts";
 
 /** What came of a request. */
@@ -206,6 +239,74 @@ export async function change<Body, Answer>(
   return outcome.kind === "refused" && outcome.error.code === "request.replayed" ? { kind: "no_answer" } : outcome;
 }
 
+/** How long the answer to {@link changeAtOnce} may take. `[ASSUMPTION]`: whoever waits is in a hurry, and may ask again. */
+const AT_ONCE_MS = 15_000;
+/** How often it is sent where another request overtook it. `[ASSUMPTION]` */
+const AT_ONCE_TIMES = 3;
+
+/**
+ * The same for what cannot wait for the other requests of this browser, and does no harm when it is done twice: it is
+ * sent again where another request overtook it, which looks like one that the browser sent twice.
+ */
+export async function changeAtOnce<Body, Answer>(
+  { method, path }: ChangingRoute,
+  body: Body,
+  isAnswer: (value: unknown) => value is Answer,
+): Promise<Outcome<Answer>> {
+  const late = AbortSignal.timeout(AT_ONCE_MS);
+  try {
+    for (let time = 1; time <= AT_ONCE_TIMES; time += 1) {
+      const call: Call<Body> = { call_id: newCallId(), body };
+      const sent = await atOnce((turn) => sendInTurn(turn, method, path, JSON.stringify(call), () => late));
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind !== "refused" || outcome.error.code !== "request.replayed") {
+        return outcome;
+      }
+    }
+  } catch {
+    // No answer.
+  }
+  return { kind: "no_answer" };
+}
+
+/**
+ * The same for a route that opens a session of `owner` in the place of the one it is asked in. No tab sends a request
+ * between the moment the cookie changes and the moment the id of the new session is kept.
+ */
+export async function changeSession<Body>(
+  { method, path }: ChangingRoute,
+  body: Body,
+  isAnswer: (value: unknown) => value is LoggedIn,
+  owner: Owner,
+  /** Keeps what the new session is signed with, before anything is sent, or says why nothing is to be sent. */
+  keep: () => Promise<Unsigned | null>,
+): Promise<Outcome<LoggedIn>> {
+  const call: Call<Body> = { call_id: newCallId(), body };
+  const limit = () => within(never, ANSWER_MS);
+  try {
+    return await inTurn(async (turn): Promise<Outcome<LoggedIn>> => {
+      const unkept = await keep();
+      if (unkept !== null) {
+        return unkept;
+      }
+      const sent = await sendInTurn(turn, method, path, JSON.stringify(call), limit);
+      if (sent.kind === "unsigned") {
+        return sent;
+      }
+      const outcome = outcomeOf(sent.response.ok, await sent.response.json(), isAnswer);
+      if (outcome.kind === "answered") {
+        await turn.open(outcome.answer.session, owner);
+      }
+      return outcome;
+    });
+  } catch {
+    return { kind: "no_answer" };
+  }
+}
+
 /**
  * Sends a request of the session in this turn. One that only reads, and that the browser sent twice, is asked once
  * more. After a passkey was used in it the session has another id: whoever does not know it asks for it, with the one
@@ -343,16 +444,68 @@ export function isSessionState(value: unknown): value is SessionState {
     hasFields(value) &&
     typeof value["member"] === "string" &&
     typeof value["proof_minutes"] === "number" &&
-    (value["setup"] === undefined || isSetupStep(value["setup"]))
+    isAccount(value["account"]) &&
+    (value["setup"] === undefined || isSetupStep(value["setup"])) &&
+    (value["enrollment"] === undefined || isEnrollmentStep(value["enrollment"])) &&
+    isOptionalNumber(value["enrollment_seconds_left"]) &&
+    Array.isArray(value["notices"]) &&
+    value["notices"].every(isAccountNotice)
   );
 }
+
+/** Each kind of an `AccountNotice`, or this does not compile. */
+const NOTICE_KINDS = {
+  one_passkey: null,
+  no_destination: null,
+} satisfies Record<AccountNotice["kind"], null>;
+
+const isAccountNotice = (value: unknown): value is AccountNotice =>
+  hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(NOTICE_KINDS, value["kind"]);
+
+function isAccount(value: unknown): value is Account {
+  if (!hasFields(value)) {
+    return false;
+  }
+  return value["kind"] === "administrator" || (value["kind"] === "member" && isMemberAccount(value["value"]));
+}
+
+function isMemberAccount(value: unknown): value is MemberAccount {
+  return (
+    hasFields(value) &&
+    typeof value["name"] === "string" &&
+    typeof value["language"] === "string" &&
+    typeof value["window_minutes"] === "number" &&
+    typeof value["has_household"] === "boolean" &&
+    isOptionalNumber(value["unlocked_minutes"])
+  );
+}
+
+/** Each kind of an `EnrollmentStep`, or this does not compile. */
+const ENROLLMENT_KINDS = {
+  passphrase: null,
+  recovery_secret: null,
+  destination: null,
+} satisfies Record<EnrollmentStep["kind"], null>;
+
+function isEnrollmentStep(value: unknown): value is EnrollmentStep {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(ENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  return value["kind"] !== "destination" || (hasFields(value["value"]) && isOptionalServer(value["value"]["server"]));
+}
+
+const isOptionalServer = (value: unknown): value is PushServer | undefined =>
+  value === undefined || (hasFields(value) && typeof value["host"] === "string" && typeof value["port"] === "number");
 
 /** Each kind of a `SetupStep`, or this does not compile. */
 const STEP_KINDS = {
   server: null,
+  signed_in: null,
   destination: null,
   backup_secret: null,
+  destination_again: null,
   first_member: null,
+  other_household: null,
 } satisfies Record<SetupStep["kind"], null>;
 
 function isSetupStep(value: unknown): value is SetupStep {
@@ -361,6 +514,8 @@ function isSetupStep(value: unknown): value is SetupStep {
   }
   return value["kind"] !== "server" || (hasFields(value["value"]) && isOptionalText(value["value"]["number"]) && typeof value["value"]["has_code"] === "boolean");
 }
+
+const isOptionalNumber = (value: unknown): value is number | undefined => value === undefined || typeof value === "number";
 
 const isOptionalText = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
 
@@ -393,6 +548,10 @@ const SETUP_KINDS = {
   named: null,
 } satisfies Record<SetupState["kind"], null>;
 
+export function isCheckNumber(value: unknown): value is CheckNumber {
+  return hasFields(value) && typeof value["number"] === "string";
+}
+
 export function isSetupEnd(value: unknown): value is SetupEnd {
   return hasFields(value) && value["kind"] === "ended";
 }
@@ -407,19 +566,98 @@ export function isRecoveryStep(value: unknown): value is RecoveryStep {
   return hasFields(value) && typeof value["kind"] === "string" && Object.hasOwn(RECOVERY_KINDS, value["kind"]);
 }
 
+function isNewMember(value: unknown): value is NewMember {
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string";
+}
+
+export function isNamedMember(value: unknown): value is NamedMember {
+  return hasFields(value) && isNewMember(value["member"]) && isOptionalNumber(value["seconds_left"]);
+}
+
 export function isNewPasskey(value: unknown): value is NewPasskey {
+  return (
+    isToMake(value) &&
+    typeof value["device"] === "string" &&
+    isOptionalText(value["name"]) &&
+    isOptionalNumber(value["seconds_left"])
+  );
+}
+
+export function isAnotherPasskey(value: unknown): value is AnotherPasskey {
+  return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one: unknown) => typeof one === "string");
+}
+
+export function isReenrollmentPasskey(value: unknown): value is ReenrollmentPasskey {
+  return hasFields(value) && isAnotherPasskey(value["asked"]) && typeof value["device"] === "string";
+}
+
+/** Each kind of a `ReenrollmentStep`, or this does not compile. */
+const REENROLLMENT_KINDS = {
+  passphrase: null,
+  passkey: null,
+  destination: null,
+  keep: null,
+  done: null,
+} satisfies Record<ReenrollmentStep["kind"], null>;
+
+function isReenrollmentStep(value: unknown): value is ReenrollmentStep {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(REENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  const { kind, value: of } = value;
+  switch (kind) {
+    case "destination":
+      return hasFields(of) && (of["stored"] === undefined || isOwnDestination(of["stored"])) && isOptionalServer(of["server"]);
+    case "keep":
+      return hasFields(of) && Array.isArray(of["passkeys"]) && of["passkeys"].every(isOwnPasskey) && isDeviceList(of);
+    default:
+      return true;
+  }
+}
+
+export function isReenrollment(value: unknown): value is Reenrollment {
+  return (
+    hasFields(value) &&
+    typeof value["name"] === "string" &&
+    typeof value["language"] === "string" &&
+    typeof value["seconds_left"] === "number" &&
+    isReenrollmentStep(value["step"])
+  );
+}
+
+/** What every passkey that is to be made has. */
+function isToMake(value: unknown): value is Record<string, unknown> {
   return (
     hasFields(value) &&
     typeof value["registration"] === "string" &&
     typeof value["challenge"] === "string" &&
     typeof value["rp_id"] === "string" &&
     typeof value["user_handle"] === "string" &&
-    typeof value["device"] === "string" &&
     typeof value["timeout_seconds"] === "number" &&
     Array.isArray(value["algorithms"]) &&
     value["algorithms"].every(
       (one: unknown) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256"),
     )
+  );
+}
+
+export function isPendingDevice(value: unknown): value is PendingDevice {
+  return hasFields(value) && typeof value["device"] === "string";
+}
+
+/** Each kind of a `PairingState`, or this does not compile. */
+const PAIRING_KINDS = {
+  waiting: null,
+  paired: null,
+  over: null,
+} satisfies Record<PairingState["kind"], null>;
+
+export function isPairingState(value: unknown): value is PairingState {
+  return (
+    hasFields(value) &&
+    typeof value["kind"] === "string" &&
+    Object.hasOwn(PAIRING_KINDS, value["kind"]) &&
+    (value["kind"] !== "paired" || (hasFields(value["value"]) && typeof value["value"]["user_handle"] === "string"))
   );
 }
 
@@ -458,6 +696,39 @@ export function isDestinationNext(value: unknown): value is DestinationNext {
   return hasFields(value) && (value["kind"] === "typed" || (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])));
 }
 
+export function isPassphraseNext(value: unknown): value is PassphraseNext {
+  return (
+    hasFields(value) &&
+    ((value["kind"] === "recovery_secret" && isShownSecret(value["value"])) ||
+      (value["kind"] === "confirmed" && isStepUpPrompt(value["value"])))
+  );
+}
+
+const isOwnPasskey = (one: unknown): boolean =>
+  hasFields(one) &&
+  typeof one["credential"] === "string" &&
+  typeof one["registered_at"] === "string" &&
+  ["string", "undefined"].includes(typeof one["signed_in_at"]) &&
+  typeof one["is_synced"] === "boolean";
+
+const isOwnDestination = (one: unknown): boolean =>
+  hasFields(one) &&
+  typeof one["host"] === "string" &&
+  typeof one["port"] === "number" &&
+  typeof one["language"] === "string" &&
+  typeof one["confirmed_at"] === "string" &&
+  typeof one["is_failing"] === "boolean";
+
+export function isProfile(value: unknown): value is Profile {
+  return (
+    hasFields(value) &&
+    Array.isArray(value["passkeys"]) &&
+    value["passkeys"].every(isOwnPasskey) &&
+    typeof value["devices"] === "number" &&
+    (value["destination"] === undefined || isOwnDestination(value["destination"]))
+  );
+}
+
 export function isNamedDestinations(value: unknown): value is NamedDestinations {
   const isOne = (one: unknown): boolean =>
     hasFields(one) &&
@@ -468,8 +739,191 @@ export function isNamedDestinations(value: unknown): value is NamedDestinations 
   return hasFields(value) && Array.isArray(value["destinations"]) && value["destinations"].every(isOne);
 }
 
+/** Each state of an addition, and whether it has an end. */
+export const ADDITION_ENDS: Readonly<Record<AdditionState["kind"], boolean>> = {
+  delay: true,
+  unreached: true,
+  adult_suspended: true,
+  suspended: false,
+  orphaned: false,
+  unchecked: false,
+  due: false,
+};
+
+export function isPendingAdditions(value: unknown): value is PendingAdditions {
+  const isState = (state: unknown): boolean =>
+    hasFields(state) &&
+    Object.entries(ADDITION_ENDS).some(
+      ([kind, hasEnd]) =>
+        state["kind"] === kind &&
+        (!hasEnd || (hasFields(state["value"]) && typeof state["value"]["ends_at"] === "string")),
+    );
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["member"] === "string" &&
+    typeof one["name"] === "string" &&
+    ["undefined", "string"].includes(typeof one["added_by"]) &&
+    typeof one["is_own"] === "boolean" &&
+    typeof one["may_refuse"] === "boolean" &&
+    typeof one["enrolled_at"] === "string" &&
+    typeof one["is_checked"] === "boolean" &&
+    isState(one["state"]);
+  return hasFields(value) && Array.isArray(value["additions"]) && value["additions"].every(isOne);
+}
+
+export function isMemberList(value: unknown): value is MemberList {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["name"] === "string" &&
+    typeof one["is_unlocked"] === "boolean" &&
+    typeof one["is_suspended"] === "boolean" &&
+    typeof one["is_waiting"] === "boolean";
+  return hasFields(value) && Array.isArray(value["members"]) && value["members"].every(isOne);
+}
+
+export function isDeviceList(value: unknown): value is DeviceList {
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    typeof one["id"] === "string" &&
+    typeof one["paired_at"] === "string" &&
+    ["undefined", "string"].includes(typeof one["signed_in_at"]) &&
+    typeof one["is_signed_in"] === "boolean" &&
+    typeof one["is_this"] === "boolean";
+  return hasFields(value) && Array.isArray(value["devices"]) && value["devices"].every(isOne);
+}
+
+export function isRemovedDevice(value: unknown): value is RemovedDevice {
+  return hasFields(value) && typeof value["was_this"] === "boolean";
+}
+
+export function isSinkStatus(value: unknown): value is SinkStatus {
+  const isInForce = (sink: unknown): boolean =>
+    hasFields(sink) &&
+    typeof sink["host"] === "string" &&
+    typeof sink["port"] === "number" &&
+    typeof sink["set_at"] === "string" &&
+    ["undefined", "string"].includes(typeof sink["taken_at"]) &&
+    ["undefined", "string"].includes(typeof sink["failing_since"]);
+  return hasFields(value) && (value["sink"] === undefined || isInForce(value["sink"]));
+}
+
+/** Each kind of whom an entry is of, of an outcome and of what a sink does, or this does not compile. */
+const AUDITED_FOR = { own: null, at_host: null, itself: null, nobody: null, administrator: null, somebody_else: null } satisfies Record<AuditedFor["kind"], null>;
+const OUTCOMES = { done: null, refused: null, failed: null, unknown: null } satisfies Record<AuditedOutcome["kind"], null>;
+const TAKING = { absent: null, not_yet: null, takes: null, takes_nothing: null } satisfies Record<SinkTaking["kind"], null>;
+
+/** Whether `value` has a kind of `kinds`, with a text where the kind has one. */
+const isOfKind = (kinds: Readonly<Record<string, null>>, withText: ReadonlyArray<string>, value: unknown): boolean =>
+  hasFields(value) &&
+  typeof value["kind"] === "string" &&
+  Object.hasOwn(kinds, value["kind"]) &&
+  (!withText.includes(value["kind"]) || typeof value["value"] === "string");
+
+function isAuditedAction(value: unknown): value is AuditedAction {
+  const isServer = (server: unknown): boolean =>
+    hasFields(server) &&
+    typeof server["host"] === "string" &&
+    typeof server["port"] === "number" &&
+    isOptionalText(server["range"]);
+  return (
+    hasFields(value) &&
+    typeof value["at"] === "string" &&
+    typeof value["principal"] === "string" &&
+    typeof value["name"] === "string" &&
+    typeof value["tier"] === "string" &&
+    isOfKind(AUDITED_FOR, [], value["whose"]) &&
+    isOfKind(OUTCOMES, ["refused", "failed"], value["outcome"]) &&
+    isOptionalText(value["parameters_hash"]) &&
+    (value["server"] === undefined || isServer(value["server"]))
+  );
+}
+
+export function isAuditView(value: unknown): value is AuditView {
+  return (
+    hasFields(value) &&
+    Array.isArray(value["entries"]) &&
+    value["entries"].every(isAuditedAction) &&
+    isOptionalText(value["before"]) &&
+    typeof value["head_hash"] === "string" &&
+    isOfKind(TAKING, ["takes", "takes_nothing"], value["sink"])
+  );
+}
+
+export function isClockStatus(value: unknown): value is ClockStatus {
+  const isOne = (suspended: unknown): boolean =>
+    hasFields(suspended) &&
+    typeof suspended["suspension"] === "string" &&
+    typeof suspended["last_doubt"] === "string" &&
+    typeof suspended["cause"] === "string" &&
+    ["undefined", "string"].includes(typeof suspended["before"]) &&
+    typeof suspended["after"] === "string" &&
+    typeof suspended["is_measured"] === "boolean" &&
+    typeof suspended["is_own"] === "boolean" &&
+    typeof suspended["may_acknowledge"] === "boolean" &&
+    Array.isArray(suspended["delays"]);
+  return (
+    hasFields(value) &&
+    typeof value["now"] === "string" &&
+    (value["suspended"] === undefined || isOne(value["suspended"]))
+  );
+}
+
+const isUint64 = (value: unknown): boolean => typeof value === "string" && /^\d{1,20}$/.test(value);
+
+export function isUnseenAlerts(value: unknown): value is UnseenAlerts {
+  return hasFields(value) && isUint64(value["all"]) && isUint64(value["security"]);
+}
+
+/** What an alert is about is of a kind that this page may not know, if the server is newer. */
+export function isAlertList(value: unknown): value is AlertList {
+  const isSubject = (subject: unknown): boolean =>
+    hasFields(subject) &&
+    typeof subject["kind"] === "string" &&
+    hasFields(subject["value"]) &&
+    typeof subject["value"]["kind"] === "string" &&
+    (subject["value"]["value"] === undefined || hasFields(subject["value"]["value"]));
+  const isOne = (one: unknown): boolean =>
+    hasFields(one) &&
+    isUint64(one["id"]) &&
+    isSubject(one["subject"]) &&
+    typeof one["is_security"] === "boolean" &&
+    typeof one["raised_at"] === "string" &&
+    typeof one["last_raised_at"] === "string" &&
+    isUint64(one["times"]) &&
+    ["undefined", "string"].includes(typeof one["over_at"]) &&
+    typeof one["is_seen"] === "boolean";
+  return (
+    hasFields(value) &&
+    Array.isArray(value["alerts"]) &&
+    value["alerts"].every(isOne) &&
+    isUnseenAlerts(value["left_out"]) &&
+    isUint64(value["left_out_seen"]) &&
+    typeof value["is_waiting"] === "boolean" &&
+    isUint64(value["passkeys"]) &&
+    isUint64(value["devices"])
+  );
+}
+
 export function isLogoutScope(value: unknown): value is LogoutScope {
   return hasFields(value) && value["kind"] === "this_session";
+}
+
+export function isLockScope(value: unknown): value is LockScope {
+  return hasFields(value) && value["kind"] === "own_data";
+}
+
+export function isKillSwitchScope(value: unknown): value is KillSwitchScope {
+  return hasFields(value) && value["kind"] === "everything";
+}
+
+export function isKillSwitchStatus(value: unknown): value is KillSwitchStatus {
+  const isOne = (held: unknown): boolean =>
+    hasFields(held) &&
+    typeof held["switch"] === "string" &&
+    ["undefined", "string"].includes(typeof held["since"]) &&
+    typeof held["is_kept"] === "boolean" &&
+    typeof held["may_lift"] === "boolean";
+  return hasFields(value) && (value["in_force"] === undefined || isOne(value["in_force"]));
 }
 
 export function isStepUpResult(value: unknown): value is StepUpResult {

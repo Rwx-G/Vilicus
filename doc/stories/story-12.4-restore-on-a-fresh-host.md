@@ -21,6 +21,7 @@ So that the household gets its data back after losing the host, without an old b
 **When** root runs `vilicus restore` and types the backup secret at the prompt
 **Then** the manifest MAC, hashes and completeness are checked before anything is written
 **And** no key unwrapped from the archive with the backup private key is used before the manifest is verified against the sequence number and hash held by the remote sink (AD-31), as HPKE usage rule U10 requires, since HPKE base mode authenticates no sender (D120, `spikes/hpke-review/REVIEW.md` section 7)
+**And** the operator brings a copy of the file of the sink, whose latest record has that number and hash in clear: Vilicus has no right to read there, and the restore has no key yet (D192, points 1 and 5)
 
 **AC2 (FR-53, D106)**
 **Given** a manifest whose MAC fails, or whose sequence number is older than the latest one recorded by the remote sink
@@ -31,6 +32,7 @@ So that the household gets its data back after losing the host, without an old b
 **Given** a valid backup
 **When** the restore completes
 **Then** the instance and audit keys are written as new credentials sealed to the new host's TPM, or as file credentials without one
+**And** without one the host has the copy of its secret once both keys opened, through the same code as `vilicus instance create` (D197)
 **And** the backup private key is discarded
 
 **AC4 (FR-53, D52)**
@@ -73,6 +75,12 @@ So that the household gets its data back after losing the host, without an old b
 **When** `vilicus restore` completes
 **Then** it prints the private destinations of the restored `core.db`, each with its host, port and range, and says that one that was taken back since is in force again
 **And** every adult is alerted that the instance was restored and that the list is to be looked at
+
+**AC11 (D193, R127)**
+**Given** a backup, or files put back by hand, in which `core.db` is of before the first member and `wrappers.db` or a file of the household partition is not
+**When** `vilicus restore` checks it, or the Core starts on it
+**Then** the restore refuses it and names the files that do not belong together
+**And** the Core enrolls nobody, alerts the instance admin and says in the setup to put back the files of one backup (Story 9.1: `SetupStep::OtherHousehold`), except where AC8 made the new `core.db` on purpose: there the members come back with their own secrets, and the texts say that instead
 
 **Dependencies:**
 - Story 12.3 (verified backups)

@@ -356,6 +356,49 @@ fn the_question_about_the_streams_has_its_places() {
     });
 }
 
+/// Story 10.9: the kill switch waits for no other request, of its own address or of all, and has no place of theirs.
+#[test]
+fn the_kill_switch_has_its_places() {
+    let fake = FakeCore::new(NOT_SET_UP);
+    let mut core = Core::at(fake.socket.clone(), ANSWER);
+    let peer = Arc::get_mut(&mut core.peer).expect("not shared yet");
+    peer.place = Duration::from_millis(50);
+    let address = [10, 0, 0, 10].into();
+    let in_session = |request| {
+        let ask = in_session(request, "POST", "/api", "");
+        let call_id = request_id().expect("an id").into();
+        Ask {
+            request: ask,
+            call_id: Some(call_id),
+        }
+    };
+    let stop = || {
+        let everything = vilicus_proto::client::KillSwitchScope::Everything;
+        in_session(SessionRequest::TriggerKillSwitch(everything))
+    };
+    let is_sent = |error: &AskError| !matches!(error, AskError::NotSent(_));
+    runtime().block_on(async {
+        let hold = |places: &Arc<Semaphore>, count: usize| {
+            let held = Arc::clone(places).try_acquire_many_owned(count.try_into().expect("few"));
+            held.expect("all are free")
+        };
+        let share = core.peer.of_peers.of(address);
+        let _of_one = hold(&share, REQUESTS_OF_ONE_PEER);
+        let of_clients = hold(&core.peer.of_clients, REQUESTS_OF_CLIENTS);
+        let answered = core.ask(Some(address), stop()).await;
+        assert!(answered.as_ref().err().is_none_or(is_sent), "{answered:?}");
+        let other = in_session(SessionRequest::Logout(
+            vilicus_proto::client::LogoutScope::ThisSession,
+        ));
+        let error = core.ask(None, other).await.expect_err("no place");
+        assert!(!is_sent(&error), "{error}");
+        drop(of_clients);
+        let _of_stops = hold(&core.peer.of_stops, STOPS_AT_ONCE);
+        let error = core.ask(None, stop()).await.expect_err("no place");
+        assert!(!is_sent(&error), "{error}");
+    });
+}
+
 /// A request the Core never answers in time ends alone: those beside it get their answers, and the next ones go
 /// over another connection.
 #[test]
@@ -405,8 +448,7 @@ fn no_request_gets_the_answer_of_another() {
         std::thread::sleep(Duration::from_millis((u64::from(number) * 7) % 13));
         Some(Ok(GatewayReply::Session(SessionState {
             member: member(number),
-            proof_minutes: 15,
-            setup: None,
+            ..crate::test_support::state()
         })))
     });
     let hasty = Core::at(fake.socket.clone(), Duration::from_millis(5)).peer;

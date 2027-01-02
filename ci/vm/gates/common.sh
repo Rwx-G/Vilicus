@@ -19,6 +19,7 @@ directory_unit() { echo "vilicus-peer-directory@$1"; }
 
 failed() {
   echo "FAILED: $1"
+  test -z "${status_said:-}" || printf 'vilicus status said, when it was last waited for:\n%s\n' "$status_said"
   sudo journalctl --no-pager --since "-10min" -u 'vilicus-*' | tail -80
   exit 1
 }
@@ -75,7 +76,7 @@ install_shipped() {
   # Were it still installed, apt would install nothing, and the data directory removed below would stay away.
   state=$(dpkg-query --show --showformat='${db:Status-Status}' vilicus 2>/dev/null || true)
   test "$state" != installed || failed "the purge of the package of the gate before: $said"
-  sudo rm -rf --one-file-system /var/lib/vilicus \
+  sudo rm -rf --one-file-system /var/lib/vilicus /var/lib/vilicus-host \
     /etc/credstore.encrypted/vilicus.instance-key /etc/credstore.encrypted/vilicus.audit-key
   apt install "$package"/vilicus_*.deb || failed "the installation of the package"
   sudo install -d -m 0755 "$opt"

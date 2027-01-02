@@ -139,7 +139,29 @@ const unkept = (error: unknown): Unsigned => ({
 /** Where the key of each account is. */
 const DEVICES = { administrator: "device_administrator", member: "device_member" } as const satisfies Record<Owner, string>;
 
+/**
+ * Where the key is of a member who comes back (Story 9.12), until the Core has it. What signs a member in here stays good
+ * until then. The page may be loaded anew meanwhile, as they read their test in another app.
+ */
+const COMING_BACK = "device_coming_back";
+
 const kept = {
+  comingBack: (): Promise<Device | undefined> => inStore("readonly", (store) => store.get(COMING_BACK)),
+  keepComingBack: (device: Device) => inStore("readwrite", (store) => store.put(device, COMING_BACK)),
+  forgetComingBack: () => inStore("readwrite", (store) => store.delete(COMING_BACK)),
+  /** Has it take the place of the one there was for a member, if there is one. Both are written, or neither. */
+  settleComingBack: () =>
+    inStore<Device | undefined>("readwrite", (store) => {
+      const reading = store.get(COMING_BACK);
+      reading.addEventListener("success", () => {
+        const device: Device | undefined = reading.result;
+        if (device !== undefined) {
+          store.put(device, DEVICES.member);
+          store.delete(COMING_BACK);
+        }
+      });
+      return reading;
+    }),
   device: (owner: Owner): Promise<Device | undefined> => inStore("readonly", (store) => store.get(DEVICES[owner])),
   session: (): Promise<OwnSession | undefined> => inStore("readonly", (store) => store.get("session")),
   keepDevice: (owner: Owner, device: Device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
@@ -354,6 +376,33 @@ export async function forgetRemoved(id: Id): Promise<void> {
   }
 }
 
+/** Whether this browser has the key of a member who comes back, which the Core took and did not store yet. */
+export async function hasComingBack(): Promise<boolean> {
+  try {
+    return (await kept.comingBack()) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Forgets that key. Throws when it stays: the Core may not be told of another one then. */
+export async function forgetComingBack(): Promise<void> {
+  await kept.forgetComingBack();
+}
+
+/**
+ * The Core stored that key: it is the one of the member here now, if it is not already. Whether this browser has the key of
+ * a member then.
+ */
+export async function settleComingBack(): Promise<boolean> {
+  try {
+    await kept.settleComingBack();
+    return (await kept.device("member")) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 /** Why this browser could keep no key, or `null`. It is tried, since some say so only when something is written. */
 export async function keepsAnything(): Promise<Unsigned | null> {
   try {
@@ -397,6 +446,8 @@ export interface NewDevice {
   readonly proof: Base64Url;
   /** Keeps it as that of `owner`, with the id the Core gave it, and whose passkey goes with it. */
   readonly keep: (owner: Owner, device: OwnDevice) => Promise<void>;
+  /** Keeps it as that of a member who comes back, beside the one there is ({@link settleComingBack}). */
+  readonly keepComingBack: (device: OwnDevice) => Promise<void>;
 }
 
 /**
@@ -413,6 +464,10 @@ export async function newDevice(context: Uint8Array): Promise<NewDevice> {
       await kept.keepDevice(owner, { ...device, key: privateKey });
       // A browser may refuse, and then it may take the key away when it runs short of space. Firefox asks the member,
       // who may never answer, so nothing waits for it.
+      void navigator.storage.persist();
+    },
+    keepComingBack: async (device) => {
+      await kept.keepComingBack({ ...device, key: privateKey });
       void navigator.storage.persist();
     },
   };

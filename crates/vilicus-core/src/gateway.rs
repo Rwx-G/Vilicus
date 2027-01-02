@@ -918,6 +918,46 @@ impl Service for GatewayService {
                 .to_its_end(async move { access.enroll_from_host(&session, made).await })
                 .await
                 .map(GatewayReply::LoggedIn),
+            GatewayRequest::OpenReenrollment(token) => self
+                .to_its_end(async move { access.open_reenrollment(&token).await })
+                .await
+                .map(GatewayReply::ReenrollmentOpened),
+            GatewayRequest::Reenrollment(session) => access
+                .reenrollment(&session)
+                .await
+                .map(GatewayReply::Reenrollment)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::ProveReenrollment { session, typed } => self
+                .to_its_end(async move { access.prove_reenrollment(&session, typed).await })
+                .await
+                .map(GatewayReply::Reenrollment),
+            GatewayRequest::BeginReenrollmentPasskey(session) => access
+                .begin_reenrollment_passkey(&session)
+                .await
+                .map(GatewayReply::ReenrollmentPasskey)
+                .map_err(|refused| refused.to_client_error()),
+            GatewayRequest::TakeReenrollmentPasskey { session, made } => self
+                .to_its_end(async move { access.take_reenrollment_passkey(&session, made).await })
+                .await
+                .map(GatewayReply::Reenrollment),
+            GatewayRequest::TestReenrollmentDestination { session, asked } => self
+                .to_its_end(
+                    async move { access.test_reenrollment_destination(&session, asked).await },
+                )
+                .await
+                .map(GatewayReply::Reenrollment),
+            GatewayRequest::ConfirmReenrollmentDestination { session, typed } => self
+                .to_its_end(async move {
+                    access
+                        .confirm_reenrollment_destination(&session, &typed)
+                        .await
+                })
+                .await
+                .map(GatewayReply::Reenrollment),
+            GatewayRequest::CompleteReenrollment { session, kept } => self
+                .to_its_end(async move { access.complete_reenrollment(&session, kept).await })
+                .await
+                .map(GatewayReply::Reenrollment),
             GatewayRequest::LoginChallenge => access
                 .begin_login()
                 .await

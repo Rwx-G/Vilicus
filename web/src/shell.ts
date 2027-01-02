@@ -37,6 +37,7 @@ import type { KillSwitchNotice } from "./kill-switch.ts";
 import "./kill-switch.ts";
 import "./member-list.ts";
 import "./pair.ts";
+import "./reenroll.ts";
 import "./passkey-check.ts";
 import "./private-destinations.ts";
 import type { OwnAccount } from "./profile.ts";
@@ -269,7 +270,7 @@ class Shell extends Component {
 
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   private get isOfInstance(): boolean {
-    return !["admin_recovery", "enroll_from_host", "pair", "check", "not_found"].includes(this.page);
+    return !["admin_recovery", "enroll_from_host", "pair", "reenroll", "check", "not_found"].includes(this.page);
   }
 
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
@@ -676,6 +677,8 @@ class Shell extends Component {
         return "enroll_host.title";
       case "pair":
         return "pair.title";
+      case "reenroll":
+        return "reenroll.title";
       case "check":
         return "check.title";
       case "profile":
@@ -798,6 +801,15 @@ class Shell extends Component {
     `;
   }
 
+  /** Nor this one. */
+  private comingBack(): TemplateResult {
+    return html`
+      <h1 tabindex="-1">${text("reenroll.title")}</h1>
+      <p>${text("reenroll.explanation")}</p>
+      <vilicus-reenroll @made=${this.startAgain}></vilicus-reenroll>
+    `;
+  }
+
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   private checking(): TemplateResult {
     return html`
@@ -817,6 +829,8 @@ class Shell extends Component {
         return this.enrollingFromHost();
       case "pair":
         return this.pairing();
+      case "reenroll":
+        return this.comingBack();
       case "check":
         return this.checking();
       case "not_found":

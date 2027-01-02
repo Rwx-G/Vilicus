@@ -3,6 +3,7 @@
 
 use vilicus_proto::client::{ApiError, InstanceState, KillSwitchScope, LockScope, Method, ROUTES};
 use vilicus_proto::message::{Message, Response};
+use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
 use vilicus_types::{Id, UtcMillis, sha256_hex};
 
 use super::*;
@@ -430,6 +431,12 @@ fn no_get_of_the_client_api_changes_anything() {
         let signed = route.needs_session.then(|| page.get(&path));
         let ask = if route.of_setup {
             route.ask_in_setup(id, None, None)
+        } else if route.by_token {
+            route.ask_in_setup(
+                id,
+                None,
+                Some(SessionSecret::from_bytes([7; SESSION_SECRET_LEN])),
+            )
         } else if route.at_chosen_name {
             route.ask_at_chosen_name(&InstanceName::new("home.example.org").expect("a name"))
         } else {
@@ -455,6 +462,10 @@ fn no_get_of_the_client_api_changes_anything() {
                     _ => ApiError::NotFound,
                 };
                 assert_eq!(refused, expected.to_client_error());
+            }
+            Err(refused) if route.by_token => {
+                // No token waits either.
+                assert_eq!(refused, ApiError::SetupSessionEnded.to_client_error());
             }
             result => {
                 let reply = result.expect("answered");

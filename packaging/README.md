@@ -519,12 +519,55 @@ The terminal says how many passkeys and paired devices the member has now, and s
 | The member cannot sign in at the end | Type `no` twice: the browser is taken away. If the page said that Vilicus does not know this browser, take it that somebody is between it and Vilicus, and do not use it. If the member typed their passphrase into it, they change it |
 | The member has more passkeys or devices than they know of | One is of somebody else, or of a browser that lost its key. The member signs in and opens "Your browsers and devices" from "Your account": it shows when each was paired and last used, and removes any of them. They remove what they do not know. If a passkey is not theirs either, they remove it in "Your account" too: it is good in any browser that is paired with them. `sudo vilicus member suspend` takes all browsers of the member away at once and keeps them out, and no command lifts that yet |
 | The page says that the browser is paired with a member already | Two members who share a computer each take a browser profile of their own |
+| The member has no passkey any more | `sudo vilicus member reenroll`, in the next section |
 | More than one member has the name | The command does not guess, and pairs nothing |
 | The command says that the member is suspended | Nobody pairs a browser with them until another adult lifts that |
 | An alert says that a browser was paired, and it was not you | Somebody knows your passphrase and is root on this host. Stop `vilicus.target` and find out who |
 
 A page that is false from the beginning can show a number that fits. That is why the Gateway is started again before the page is opened
 and once more before the member signs in, and why the sign-in is looked at.
+
+## A member who lost every passkey
+
+This is for a member who can sign in nowhere any more and still knows the passphrase they unlock with: their phone is gone, or their
+passkeys stopped working after the instance was renamed or restored. If one of their passkeys still works, they need a browser and not
+this: `vilicus device pair` above. Without the passphrase only their recovery secret helps. The administrator comes back with
+`sudo vilicus admin recover`.
+
+You need root, the member, the browser they want to use from now on, and the phone that their notifications go to, or another one. As for
+one more browser, log in as root at the console if you can.
+
+```
+sudo vilicus member reenroll
+```
+
+1. Type the name of the member. It may also stand after the command; the history of the shell keeps it then.
+2. The command starts the Gateway again. Then the member types their own passphrase. Yours does not work for somebody else.
+3. The member opens the page that the command names, in the browser they want to use, best in one that never opened this instance, and
+   reloads it. They type the token that the terminal shows. It works once, and for 15 minutes.
+4. **The page asks for the token first and for the passphrase second.** A page that asks for the passphrase first is not this instance.
+   From the token on there are 15 minutes for all the steps.
+5. The member makes a passkey, has a test sent to where they are alerted, and types what it shows. They may choose another place there.
+6. The page shows the passkeys and browsers that the member had. **All of it stops working that they do not tick**, and nothing is ticked
+   beforehand. They are signed out everywhere, and their data is locked. Every adult gets an alert with the numbers.
+7. Once the page says that it is done, press Enter. The rest is as for one more browser: the command starts the Gateway again, the member
+   signs in from a new tab with the new passkey, and types no passphrase before the command has ended well. Type `yes` when you see that
+   they are signed in. After two times `no` the command takes the browser away.
+
+Until step 6 is done nothing of the member changes, and whoever stops before it leaves them as they were. The next run of the command ends the
+one before, for whichever member that was.
+
+| What happened | What to do |
+|---|---|
+| The passphrase was wrong in the page | Again, after a moment. After a few wrong ones the token is over: run the command again |
+| The page was closed or loaded again | It goes on where it was. If it asks for the token, type the same one again. If it has to make the passkey again, delete the one before from the device |
+| No test arrives | Choose another place on that page. Without a place that reaches the member it does not end |
+| The page says that the chosen device has a passkey already | Vilicus still knows one that is on it. If it works, pair a browser instead. If not, make the new one on another device |
+| The page says that another member signs in with this browser | Take another browser, and run the command again |
+| The member cannot sign in at the end | Type `no` twice. The browser is taken away, and the passkey that was made is still one of theirs. Run the command again and keep nothing that is not theirs: that revokes it |
+| The command says that the member is suspended | They come back once another adult lifts that |
+| The command says that a browser still waits for its check | Finish that first: it begins with it |
+| An alert says that somebody came back, and it was not you | Somebody knows your passphrase and is root on this host, or stood beside somebody who is. Have another adult suspend you, and find out who |
 
 ## The two keys
 

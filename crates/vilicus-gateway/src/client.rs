@@ -371,6 +371,14 @@ impl Core {
             | GatewayRequest::OpenHostEnrollment(_)
             | GatewayRequest::BeginHostEnrollment(_)
             | GatewayRequest::EnrollFromHost { .. }
+            | GatewayRequest::OpenReenrollment(_)
+            | GatewayRequest::Reenrollment(_)
+            | GatewayRequest::ProveReenrollment { .. }
+            | GatewayRequest::BeginReenrollmentPasskey(_)
+            | GatewayRequest::TakeReenrollmentPasskey { .. }
+            | GatewayRequest::TestReenrollmentDestination { .. }
+            | GatewayRequest::ConfirmReenrollmentDestination { .. }
+            | GatewayRequest::CompleteReenrollment { .. }
             | GatewayRequest::OpenPairing(_)
             | GatewayRequest::Pairing(_)
             | GatewayRequest::LoginChallenge

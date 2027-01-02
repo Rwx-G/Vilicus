@@ -14,13 +14,14 @@ use crate::client::{
     AdditionToSettle, AlertList, AnotherPasskey, AuditView, CertificateFinding, CheckNumber,
     ChosenLanguage, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName,
     DestinationToRemove, DeviceList, DeviceNonce, DeviceToPair, DeviceToRemove, InstanceState,
-    KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
+    KeptWaysIn, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
     LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
     NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd,
     PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAdditions, PendingDevice, Profile,
-    PushDestination, ReachedName, RecoveryStep, RemovedDevice, RetypedGroups, SeenAlerts,
-    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
-    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference,
+    PushDestination, ReachedName, RecoveryStep, Reenrollment, ReenrollmentPasskey,
+    ReenrollmentTest, RemovedDevice, RetypedGroups, SeenAlerts, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedPassphrase, TypedReference,
     UnlockRequest, UnseenAlerts, base64url, from_base64url,
 };
 use crate::message::{Message, RequestBody};
@@ -110,6 +111,47 @@ pub enum GatewayRequest {
         session: SessionSecret,
         /// What it made.
         made: MadePasskey,
+    },
+    /// The token of a re-enrollment, which lets this browser alone go on with it (Story 9.12).
+    OpenReenrollment(SetupCode),
+    /// How far it is, asked with what the browser holds since.
+    Reenrollment(SessionSecret),
+    /// The passphrase of its member.
+    ProveReenrollment {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// It.
+        typed: TypedPassphrase,
+    },
+    /// What their passkey is made for. The Core forgets it by itself.
+    BeginReenrollmentPasskey(SessionSecret),
+    /// That passkey and the key of its browser.
+    TakeReenrollmentPasskey {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// What it made.
+        made: MadePasskey,
+    },
+    /// A test of where the member is alerted.
+    TestReenrollmentDestination {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// Where.
+        asked: ReenrollmentTest,
+    },
+    /// What the test showed there.
+    ConfirmReenrollmentDestination {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// It.
+        typed: TypedReference,
+    },
+    /// What stays of what the member had. It ends the re-enrollment.
+    CompleteReenrollment {
+        /// What the browser holds.
+        session: SessionSecret,
+        /// It.
+        kept: KeptWaysIn,
     },
     /// The key of a browser that is to be paired, with the pairing code (Story 9.7).
     OpenPairing(DeviceToPair),
@@ -558,6 +600,8 @@ impl RequestBody for GatewayRequest {
             | Self::BeginAdministrator(_)
             | Self::BeginRecovery(_)
             | Self::BeginHostEnrollment(_)
+            | Self::Reenrollment(_)
+            | Self::BeginReenrollmentPasskey(_)
             | Self::Pairing(_)
             | Self::LoginChallenge
             | Self::CheckChallenge
@@ -572,6 +616,12 @@ impl RequestBody for GatewayRequest {
             | Self::Recover { .. }
             | Self::OpenHostEnrollment(_)
             | Self::EnrollFromHost { .. }
+            | Self::OpenReenrollment(_)
+            | Self::ProveReenrollment { .. }
+            | Self::TakeReenrollmentPasskey { .. }
+            | Self::TestReenrollmentDestination { .. }
+            | Self::ConfirmReenrollmentDestination { .. }
+            | Self::CompleteReenrollment { .. }
             | Self::OpenPairing(_)
             | Self::Login(_)
             | Self::CheckPasskey(_) => true,
@@ -637,6 +687,31 @@ impl Wire for GatewayRequest {
             Self::EnrollFromHost { session, made } => wire::tagged(
                 "enroll_from_host",
                 wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
+            ),
+            Self::OpenReenrollment(token) => wire::tagged("open_reenrollment", token.to_cbor()),
+            Self::Reenrollment(session) => wire::tagged("reenrollment", session.to_cbor()),
+            Self::BeginReenrollmentPasskey(session) => {
+                wire::tagged("begin_reenrollment_passkey", session.to_cbor())
+            }
+            Self::ProveReenrollment { session, typed } => wire::tagged(
+                "prove_reenrollment",
+                wire::record([("session", session.to_cbor()), ("typed", typed.to_cbor())]),
+            ),
+            Self::TakeReenrollmentPasskey { session, made } => wire::tagged(
+                "take_reenrollment_passkey",
+                wire::record([("session", session.to_cbor()), ("made", made.to_cbor())]),
+            ),
+            Self::TestReenrollmentDestination { session, asked } => wire::tagged(
+                "test_reenrollment_destination",
+                wire::record([("session", session.to_cbor()), ("asked", asked.to_cbor())]),
+            ),
+            Self::ConfirmReenrollmentDestination { session, typed } => wire::tagged(
+                "confirm_reenrollment_destination",
+                wire::record([("session", session.to_cbor()), ("typed", typed.to_cbor())]),
+            ),
+            Self::CompleteReenrollment { session, kept } => wire::tagged(
+                "complete_reenrollment",
+                wire::record([("session", session.to_cbor()), ("kept", kept.to_cbor())]),
             ),
             Self::OpenPairing(device) => wire::tagged("open_pairing", device.to_cbor()),
             Self::Pairing(device) => wire::tagged("pairing", device.to_cbor()),
@@ -756,6 +831,53 @@ impl Wire for GatewayRequest {
                 let request = Self::EnrollFromHost {
                     session: fields.required("session")?,
                     made: fields.required("made")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "open_reenrollment" => {
+                SetupCode::from_cbor(read.payload(TYPE)?).map(Self::OpenReenrollment)
+            }
+            "reenrollment" => SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::Reenrollment),
+            "begin_reenrollment_passkey" => {
+                SessionSecret::from_cbor(read.payload(TYPE)?).map(Self::BeginReenrollmentPasskey)
+            }
+            "prove_reenrollment" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::ProveReenrollment {
+                    session: fields.required("session")?,
+                    typed: fields.required("typed")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "take_reenrollment_passkey" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::TakeReenrollmentPasskey {
+                    session: fields.required("session")?,
+                    made: fields.required("made")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "test_reenrollment_destination" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::TestReenrollmentDestination {
+                    session: fields.required("session")?,
+                    asked: fields.required("asked")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "confirm_reenrollment_destination" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::ConfirmReenrollmentDestination {
+                    session: fields.required("session")?,
+                    typed: fields.required("typed")?,
+                };
+                fields.finish().map(|()| request)
+            }
+            "complete_reenrollment" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::CompleteReenrollment {
+                    session: fields.required("session")?,
+                    kept: fields.required("kept")?,
                 };
                 fields.finish().map(|()| request)
             }
@@ -904,6 +1026,12 @@ pub enum GatewayReply {
     Recovered(RecoveryStep),
     /// To [`GatewayRequest::OpenHostEnrollment`].
     HostEnrollmentOpened(NewHostEnrollment),
+    /// To [`GatewayRequest::OpenReenrollment`].
+    ReenrollmentOpened(NewReenrollment),
+    /// To [`GatewayRequest::Reenrollment`], and to each of its steps.
+    Reenrollment(Reenrollment),
+    /// To [`GatewayRequest::BeginReenrollmentPasskey`].
+    ReenrollmentPasskey(ReenrollmentPasskey),
     /// To [`GatewayRequest::OpenPairing`]: the code was right.
     PairingOpened(PendingDevice),
     /// To [`GatewayRequest::Pairing`].
@@ -1074,6 +1202,34 @@ impl Wire for NewHostEnrollment {
     }
 }
 
+/// What the browser that brought the token of a re-enrollment has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewReenrollment {
+    /// What it shows from now on, in the cookie of the setup.
+    pub secret: SessionSecret,
+    /// How far it is.
+    pub state: Reenrollment,
+}
+
+impl Wire for NewReenrollment {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("secret", self.secret.to_cbor()),
+            ("state", self.state.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "NewReenrollment")?;
+        let opened = Self {
+            secret: fields.required("secret")?,
+            state: fields.required("state")?,
+        };
+        fields.finish()?;
+        Ok(opened)
+    }
+}
+
 /// What an answer changes in the session the browser holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionChange<'a> {
@@ -1097,12 +1253,15 @@ impl GatewayReply {
             Self::SetupOpened(session) => SessionChange::OpensSetup(&session.secret),
             Self::RecoveryOpened(secret) => SessionChange::OpensSetup(secret),
             Self::HostEnrollmentOpened(opened) => SessionChange::OpensSetup(&opened.secret),
+            Self::ReenrollmentOpened(opened) => SessionChange::OpensSetup(&opened.secret),
             Self::LoggedOut(_) | Self::DeviceRemoved(RemovedDevice { was_this: true }) => {
                 SessionChange::Ends
             }
             Self::AdministratorMade(_) => SessionChange::EndsSetup,
             // It is kept: a browser that lost this answer asks again with it, and it opens nothing else any more.
             Self::Recovered(_)
+            | Self::Reenrollment(_)
+            | Self::ReenrollmentPasskey(_)
             | Self::Listeners(_)
             | Self::Heard
             | Self::Instance(_)
@@ -1172,6 +1331,13 @@ impl Wire for GatewayReply {
             Self::HostEnrollmentOpened(opened) => {
                 wire::tagged("host_enrollment_opened", opened.to_cbor())
             }
+            Self::ReenrollmentOpened(opened) => {
+                wire::tagged("reenrollment_opened", opened.to_cbor())
+            }
+            Self::Reenrollment(state) => wire::tagged("reenrollment", state.to_cbor()),
+            Self::ReenrollmentPasskey(asked) => {
+                wire::tagged("reenrollment_passkey", asked.to_cbor())
+            }
             Self::PairingOpened(device) => wire::tagged("pairing_opened", device.to_cbor()),
             Self::Pairing(state) => wire::tagged("pairing", state.to_cbor()),
             Self::LoginChallenge(given) => wire::tagged("login_challenge", given.to_cbor()),
@@ -1240,6 +1406,13 @@ impl Wire for GatewayReply {
             "recovered" => RecoveryStep::from_cbor(payload).map(Self::Recovered),
             "host_enrollment_opened" => {
                 NewHostEnrollment::from_cbor(payload).map(Self::HostEnrollmentOpened)
+            }
+            "reenrollment_opened" => {
+                NewReenrollment::from_cbor(payload).map(Self::ReenrollmentOpened)
+            }
+            "reenrollment" => Reenrollment::from_cbor(payload).map(Self::Reenrollment),
+            "reenrollment_passkey" => {
+                ReenrollmentPasskey::from_cbor(payload).map(Self::ReenrollmentPasskey)
             }
             "pairing_opened" => PendingDevice::from_cbor(payload).map(Self::PairingOpened),
             "pairing" => PairingState::from_cbor(payload).map(Self::Pairing),
@@ -1484,8 +1657,9 @@ mod tests {
         AboutMember, Account, AccountNotice, AlertSubject, AlertToAdults, AuditedAction,
         AuditedFor, AuditedOutcome, AuditedServer, Changed, ChangedRecord, DelaysSuspended,
         DestinationStep, EnrollmentStep, KillSwitchInForce, ListedDevice, ListedMember,
-        MemberAccount, NamedDestination, PairedDevice, PushServer, ServerStep, SetupName,
-        SetupStep, ShownAlert, ShownMember, SinkInForce, SinkTaking, sample,
+        MemberAccount, NamedDestination, PairedDevice, PushServer, ReenrollmentChoice,
+        ReenrollmentDestination, ReenrollmentStep, ServerStep, SetupName, SetupStep, ShownAlert,
+        ShownMember, SinkInForce, SinkTaking, sample,
     };
     use crate::wire::{ByteString, decode, encode};
     use vilicus_types::Language;
@@ -1594,6 +1768,33 @@ mod tests {
                 session: secret(),
                 made: sample::made_passkey(),
             },
+            GatewayRequest::OpenReenrollment(sample::setup_code()),
+            GatewayRequest::Reenrollment(secret()),
+            GatewayRequest::ProveReenrollment {
+                session: secret(),
+                typed: sample::typed_passphrase(),
+            },
+            GatewayRequest::BeginReenrollmentPasskey(secret()),
+            GatewayRequest::TakeReenrollmentPasskey {
+                session: secret(),
+                made: sample::made_passkey(),
+            },
+            GatewayRequest::TestReenrollmentDestination {
+                session: secret(),
+                asked: sample::reenrollment_test(),
+            },
+            GatewayRequest::TestReenrollmentDestination {
+                session: secret(),
+                asked: ReenrollmentTest::Stored,
+            },
+            GatewayRequest::ConfirmReenrollmentDestination {
+                session: secret(),
+                typed: sample::typed_reference(),
+            },
+            GatewayRequest::CompleteReenrollment {
+                session: secret(),
+                kept: sample::kept_ways_in(),
+            },
             GatewayRequest::OpenPairing(sample::device_to_pair()),
             GatewayRequest::Pairing(sample::id()),
             GatewayRequest::LoginChallenge,
@@ -1684,6 +1885,8 @@ mod tests {
                 | GatewayRequest::BeginAdministrator(_)
                 | GatewayRequest::BeginRecovery(_)
                 | GatewayRequest::BeginHostEnrollment(_)
+                | GatewayRequest::Reenrollment(_)
+                | GatewayRequest::BeginReenrollmentPasskey(_)
                 | GatewayRequest::Pairing(_)
                 | GatewayRequest::LoginChallenge
                 | GatewayRequest::CheckChallenge
@@ -1698,6 +1901,12 @@ mod tests {
                 | GatewayRequest::Recover { .. }
                 | GatewayRequest::OpenHostEnrollment(_)
                 | GatewayRequest::EnrollFromHost { .. }
+                | GatewayRequest::OpenReenrollment(_)
+                | GatewayRequest::ProveReenrollment { .. }
+                | GatewayRequest::TakeReenrollmentPasskey { .. }
+                | GatewayRequest::TestReenrollmentDestination { .. }
+                | GatewayRequest::ConfirmReenrollmentDestination { .. }
+                | GatewayRequest::CompleteReenrollment { .. }
                 | GatewayRequest::OpenPairing(_)
                 | GatewayRequest::Login(_)
                 | GatewayRequest::CheckPasskey(_) => true,
@@ -1991,6 +2200,28 @@ mod tests {
                     seconds_left: Some(840),
                 },
             }),
+            GatewayReply::ReenrollmentOpened(NewReenrollment {
+                secret: secret(),
+                state: sample::reenrollment(ReenrollmentStep::Passphrase),
+            }),
+            GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Passkey)),
+            GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Destination(
+                ReenrollmentDestination {
+                    stored: sample::profile().destination,
+                    server: None,
+                },
+            ))),
+            GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Keep(
+                ReenrollmentChoice {
+                    passkeys: sample::profile().passkeys,
+                    devices: Vec::new(),
+                },
+            ))),
+            GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Done)),
+            GatewayReply::ReenrollmentPasskey(ReenrollmentPasskey {
+                asked: sample::another_passkey(),
+                device: sample::id(),
+            }),
             GatewayReply::PairingOpened(PendingDevice {
                 device: sample::id(),
             }),
@@ -2211,9 +2442,9 @@ mod tests {
                 | GatewayReply::DeviceRemoved(RemovedDevice { was_this: true }) => {
                     SessionChange::Ends
                 }
-                GatewayReply::RecoveryOpened(_) | GatewayReply::HostEnrollmentOpened(_) => {
-                    SessionChange::OpensSetup(&secret())
-                }
+                GatewayReply::RecoveryOpened(_)
+                | GatewayReply::HostEnrollmentOpened(_)
+                | GatewayReply::ReenrollmentOpened(_) => SessionChange::OpensSetup(&secret()),
                 GatewayReply::AdministratorMade(_) => SessionChange::EndsSetup,
                 _ => SessionChange::None,
             };

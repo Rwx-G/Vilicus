@@ -55,5 +55,6 @@ pub use crate::passkeys::access::adding::ADD_COMMAND;
 pub use crate::passkeys::access::from_host::{ENROLL_FIRST_COMMAND, ENROLLMENT_PAGE, member_name};
 pub use crate::passkeys::access::pairing::{PAIR_COMMAND, PAIRING_PAGE};
 pub use crate::passkeys::access::recovery::{RECOVER_COMMAND, RECOVERY_PAGE};
+pub use crate::passkeys::access::reenrolling::{REENROLL_COMMAND, REENROLLMENT_PAGE};
 pub use crate::sockets::{AdminClient, AskError, ControlGroup, PeerUnit, Server, UnitCgroups};
 pub use crate::unlock::characters::shown_at_terminal;

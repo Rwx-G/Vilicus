@@ -28,6 +28,7 @@ mod instance;
 mod killswitch;
 mod listen;
 mod member_add;
+mod member_reenroll;
 mod member_suspend;
 mod member_veto;
 mod open_sockets;
@@ -161,6 +162,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     enroll_first::ENROLL_FIRST,
     device_pair::PAIR,
     member_add::ADD,
+    member_reenroll::REENROLL,
     member_veto::VETO,
     member_suspend::SUSPEND,
     clock::ACKNOWLEDGE,
@@ -180,9 +182,15 @@ fn words_of(command: &HostCommand) -> Option<&'static str> {
         (listen::LISTEN, listen::WORDS),
         (unlock::UNLOCK, unlock::WORDS),
         (device_pair::PAIR, device_pair::WORDS),
+        (member_reenroll::REENROLL, device_pair::WORDS),
     ];
     let of = taken.into_iter().find(|(one, _)| one == command);
     of.map(|(_, words)| words)
+}
+
+/// Whether `command` is about a member who is named on its line or when asked.
+fn is_of_a_member(command: &HostCommand) -> bool {
+    [device_pair::PAIR, member_reenroll::REENROLL].contains(command)
 }
 
 /// Whether `words` may follow `command` on its line.
@@ -190,7 +198,7 @@ fn takes(command: &HostCommand, words: &[OsString]) -> bool {
     match command {
         command if *command == listen::LISTEN => listen::Asked::read(words).is_some(),
         command if *command == unlock::UNLOCK => unlock::member(words).is_some(),
-        command if *command == device_pair::PAIR => device_pair::takes(words),
+        command if is_of_a_member(command) => device_pair::takes(words),
         _ => words.is_empty(),
     }
 }
@@ -505,8 +513,7 @@ mod tests {
                 continue;
             };
             if words_of(command).is_some() {
-                // A browser is paired with whoever is named when asked, too.
-                let alone = (*command == device_pair::PAIR).then_some(Command::Host(command));
+                let alone = is_of_a_member(command).then_some(Command::Host(command));
                 assert_eq!(parsed(&[noun, verb]), alone);
                 let with = [noun, verb, "10.0.0.10"];
                 assert_eq!(parsed(&with), Some(Command::Host(command)));

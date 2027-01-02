@@ -577,7 +577,7 @@ impl Access {
     }
 
     /// The push server of the administrator, which most households have for everybody.
-    async fn server_of_admin(&self) -> Result<Option<PushServer>, ApiError> {
+    pub(super) async fn server_of_admin(&self) -> Result<Option<PushServer>, ApiError> {
         let read = self
             .core_db()?
             .passkeys(|tables| tables.push_destinations());
@@ -1161,7 +1161,7 @@ impl Access {
     }
 
     /// Now, as `core.db` counts from it.
-    async fn moment(&self) -> Result<Moment, ApiError> {
+    pub(super) async fn moment(&self) -> Result<Moment, ApiError> {
         let at = self.0.clocks.read().wall;
         let read = self.core_db()?.passkeys(move |tables| tables.moment(at));
         read.await.map_err(|_| ApiError::StorageUnavailable)

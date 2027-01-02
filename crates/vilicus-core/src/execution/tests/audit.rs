@@ -101,6 +101,9 @@ kinds!(
     BeginPairing,
     ConfirmPairing,
     EndPairing,
+    BeginReenrollment,
+    Reenrollment,
+    EndReenrollment,
     DeviceToCheck,
     PairedSignOut,
     PairedSignedIn,
@@ -129,6 +132,9 @@ kinds!(
     PairingOpened,
     DeviceAdded,
     DeviceAddedFromHost,
+    AuthorizedReenrollment,
+    ReenrollmentOpened,
+    Reenrolled,
     DeviceRemoved,
     Enrolled,
     EnrolledFromHost,
@@ -175,6 +181,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::BeginPairing { .. }) => Kind::BeginPairing,
             Some(AdminRequest::ConfirmPairing { .. }) => Kind::ConfirmPairing,
             Some(AdminRequest::EndPairing) => Kind::EndPairing,
+            Some(AdminRequest::BeginReenrollment { .. }) => Kind::BeginReenrollment,
+            Some(AdminRequest::Reenrollment) => Kind::Reenrollment,
+            Some(AdminRequest::EndReenrollment) => Kind::EndReenrollment,
             Some(AdminRequest::DeviceToCheck) => Kind::DeviceToCheck,
             Some(AdminRequest::PairedSignOut { .. }) => Kind::PairedSignOut,
             Some(AdminRequest::PairedSignedIn { .. }) => Kind::PairedSignedIn,
@@ -222,6 +231,9 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::PairingOpened => Kind::PairingOpened,
             Authentication::DeviceAdded => Kind::DeviceAdded,
             Authentication::DeviceAddedAtHost => Kind::DeviceAddedFromHost,
+            Authentication::AuthorizedReenrollment => Kind::AuthorizedReenrollment,
+            Authentication::ReenrollmentOpened => Kind::ReenrollmentOpened,
+            Authentication::Reenrolled => Kind::Reenrolled,
             Authentication::DeviceRemoved => Kind::DeviceRemoved,
             Authentication::Enrolled => Kind::Enrolled,
             Authentication::EnrolledFromHost => Kind::EnrolledFromHost,
@@ -507,6 +519,22 @@ impl Core {
                 self.wait(asked).expect("ended");
                 "device.end_pairing"
             }
+            Kind::BeginReenrollment => {
+                let asked = AdminRequest::BeginReenrollment { member: ella() };
+                let asked = self.admin.answer_to(asked, Some(secret_text("x")));
+                self.wait(asked).expect_err("no member");
+                "member.begin_reenrollment"
+            }
+            Kind::Reenrollment => {
+                let asked = self.admin.answer(AdminRequest::Reenrollment);
+                self.wait(asked).expect("none");
+                "member.reenrollment"
+            }
+            Kind::EndReenrollment => {
+                let asked = self.admin.answer(AdminRequest::EndReenrollment);
+                self.wait(asked).expect("ended");
+                "member.end_reenrollment"
+            }
             Kind::DeviceToCheck => {
                 let asked = self.admin.answer(AdminRequest::DeviceToCheck);
                 self.wait(asked).expect("none");
@@ -764,6 +792,15 @@ impl Core {
                 let how = Authentication::DeviceAddedAtHost;
                 self.authenticate(how, "member.add_device_from_host")
             }
+            Kind::AuthorizedReenrollment => {
+                let how = Authentication::AuthorizedReenrollment;
+                self.authenticate(how, "member.authorize_reenrollment")
+            }
+            Kind::ReenrollmentOpened => {
+                let how = Authentication::ReenrollmentOpened;
+                self.authenticate(how, "member.open_reenrollment")
+            }
+            Kind::Reenrolled => self.authenticate(Authentication::Reenrolled, "member.reenroll"),
             Kind::DeviceRemoved => {
                 self.authenticate(Authentication::DeviceRemoved, "member.remove_device")
             }
@@ -887,9 +924,13 @@ fn read_by(kind: Kind) -> (bool, bool) {
         | Kind::PairingOpened
         | Kind::DeviceAdded
         | Kind::DeviceAddedFromHost
+        | Kind::AuthorizedReenrollment
+        | Kind::ReenrollmentOpened
+        | Kind::Reenrolled
         | Kind::DeviceRemoved
         // Whose browser it is, also when it is refused.
         | Kind::BeginPairing
+        | Kind::BeginReenrollment
         | Kind::PairedSignOut
         | Kind::PairedSignedIn
         | Kind::RemovePaired
@@ -915,6 +956,8 @@ fn read_by(kind: Kind) -> (bool, bool) {
         // No pairing is under way here. Of one that is, its member reads.
         | Kind::ConfirmPairing
         | Kind::EndPairing
+        | Kind::Reenrollment
+        | Kind::EndReenrollment
         | Kind::DeviceToCheck
         // It may have been about the data of anybody.
         | Kind::EventReplay
@@ -965,6 +1008,9 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::PairingOpened
             | Kind::DeviceAdded
             | Kind::DeviceAddedFromHost
+            | Kind::AuthorizedReenrollment
+            | Kind::ReenrollmentOpened
+            | Kind::Reenrolled
             | Kind::DeviceRemoved
             | Kind::Enrolled
             | Kind::EnrolledFromHost
@@ -998,6 +1044,9 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::MayEnrollFirst
             | Kind::EnrollFirst
             | Kind::BeginPairing
+            | Kind::BeginReenrollment
+            | Kind::Reenrollment
+            | Kind::EndReenrollment
             | Kind::ConfirmPairing
             | Kind::EndPairing
             | Kind::DeviceToCheck

@@ -54,6 +54,11 @@ export abstract class ByToken extends Component {
   /** What there is to know before the passkey is made. It begins with a heading that takes the focus. */
   protected abstract beforehand(): TemplateResult;
 
+  /** What there is to know before the token is brought, besides how one gets it. */
+  protected beforeToken(): TemplateResult {
+    return html``;
+  }
+
   /** Makes the passkey and brings it to the Core. */
   protected abstract readonly make: () => Promise<void>;
 
@@ -87,8 +92,21 @@ export abstract class ByToken extends Component {
     }
   };
 
+  /** Whether the passkey is what comes next, once the token was brought. */
+  protected isPasskeyNext(): boolean {
+    return true;
+  }
+
+  /** What comes next when that is not the passkey. */
+  protected otherStep(): TemplateResult {
+    return html``;
+  }
+
   protected override render(): TemplateResult {
-    return this.isOpen ? this.passkey() : this.token();
+    if (!this.isOpen) {
+      return this.token();
+    }
+    return this.isPasskeyNext() ? this.passkey() : this.otherStep();
   }
 
   private readonly makeIt = async (): Promise<void> => {
@@ -110,6 +128,7 @@ export abstract class ByToken extends Component {
 
   private token(): TemplateResult {
     return html`
+      ${this.beforeToken()}
       <p><strong>${text("recovery.code_never_here")}</strong></p>
       <ol>
         <li>${text("setup.step.command")} <code>${text(this.words.commandKey)}</code></li>

@@ -288,6 +288,12 @@ pub(crate) enum Authentication {
     DeviceAdded,
     /// A browser was paired with them from the host, or their passphrase for it was refused there (Story 9.7).
     DeviceAddedAtHost,
+    /// They typed their passphrase at the host, to come back without their passkeys (Story 9.12), or whoever is there did.
+    AuthorizedReenrollment,
+    /// A browser brought the token that was made for it.
+    ReenrollmentOpened,
+    /// They have another passkey in the place of those they lost, or what that browser tried was refused.
+    Reenrolled,
     /// A device of theirs was removed.
     DeviceRemoved,
 }
@@ -321,6 +327,9 @@ impl Authentication {
         Self::Admitted,
         Self::DeviceAdded,
         Self::DeviceAddedAtHost,
+        Self::AuthorizedReenrollment,
+        Self::ReenrollmentOpened,
+        Self::Reenrolled,
         Self::DeviceRemoved,
     ];
 
@@ -352,6 +361,9 @@ impl Authentication {
             Self::Admitted => "member.admitted",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceAddedAtHost => "member.add_device_from_host",
+            Self::AuthorizedReenrollment => "member.authorize_reenrollment",
+            Self::ReenrollmentOpened => "member.open_reenrollment",
+            Self::Reenrolled => "member.reenroll",
             Self::DeviceRemoved => "member.remove_device",
         })
     }
@@ -365,6 +377,9 @@ impl Authentication {
             | Self::AuthorizedAddition
             | Self::AuthorizedRefusal
             | Self::PairingOpened
+            | Self::AuthorizedReenrollment
+            | Self::ReenrollmentOpened
+            | Self::Reenrolled
             | Self::DeviceAddedAtHost => AuditedFor::AtHost,
             Self::WindowEnded | Self::Admitted => AuditedFor::Itself,
             Self::Unlock
@@ -427,7 +442,10 @@ impl Authentication {
             | Self::Request
             | Self::PairingOpened
             | Self::DeviceAdded
-            | Self::DeviceAddedAtHost => Standing::Ordinary,
+            | Self::DeviceAddedAtHost
+            | Self::AuthorizedReenrollment
+            | Self::ReenrollmentOpened
+            | Self::Reenrolled => Standing::Ordinary,
         }
     }
 }

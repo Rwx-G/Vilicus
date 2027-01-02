@@ -225,7 +225,7 @@ fn os_number() -> Result<u64, ApiError> {
 /// Whether a browser may be paired for `member`, asked before their passphrase is looked at and again in the transaction
 /// that stores the device, which is not that of [`Access::register_device`]. Whoever is shut out by a state in `core.db` is
 /// refused at both by this alone.
-fn may_be_paired(
+pub(super) fn may_be_paired(
     tables: &CoreTables<'_>,
     member: Id,
 ) -> vilicus_storage::Result<Result<(), NotUnlocked>> {
@@ -251,7 +251,10 @@ fn unchecked_of(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<
 }
 
 /// How many ways in `member` has, as the file says.
-fn ways_in(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<PairedCounts> {
+pub(super) fn ways_in(
+    tables: &CoreTables<'_>,
+    member: Id,
+) -> vilicus_storage::Result<PairedCounts> {
     let count = |of: usize| u32::try_from(of).unwrap_or(u32::MAX);
     let passkeys = tables.passkeys()?;
     let devices = tables.devices()?;
@@ -275,12 +278,10 @@ impl Access {
             .core_db()?
             .passkeys(move |tables| may_be_paired(tables, member));
         may.await.map_err(|_| ApiError::StorageUnavailable)??;
-        let opened = self.opens_key_of(member, passphrase).await;
-        opened.map_err(|(of, failed)| {
-            let failed = Failed {
-                member: Some(member),
-                ..failed
-            };
+        let factor = FirstFactor::at_host(member);
+        let opened = self.opens_key_of(member, factor, passphrase).await;
+        opened.map_err(|refused| {
+            let (of, failed) = self.not_opened_for(member, refused);
             self.failed_among(of, Authentication::DeviceAddedAtHost, failed)
         })?;
         let code = draw_code(os_number)?;
@@ -294,24 +295,6 @@ impl Access {
             code,
             seconds_left: PAIRING_CODE_LIFETIME.as_secs(),
         })
-    }
-
-    /// Whether `passphrase` is that of `member`: it opens their key, and that the confirmed one of the household if they were admitted to it, so that
-    /// a `wrappers.db` that was put back answers for no passphrase of before. Neither key is kept. A
-    /// failure comes with those it is counted with, which are those of an unlock at the host.
-    async fn opens_key_of(
-        &self,
-        member: Id,
-        passphrase: SecretText,
-    ) -> Result<(), (Counted, Failed)> {
-        let factor = FirstFactor::at_host(member);
-        let opened = self.open_dek(member, factor, passphrase).await;
-        let (wrappers, opened, _in_flight) =
-            opened.map_err(|refused| self.not_opened_at_host(member, refused))?;
-        let received = self.receive_household_key(wrappers, opened).await;
-        received
-            .map(drop)
-            .map_err(|failed| (Counted::AtHost(member), failed))
     }
 
     /// Takes the key of the browser that brings a pairing code. It is a device of nobody until root typed its number.

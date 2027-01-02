@@ -24,13 +24,15 @@ use vilicus_proto::client::{
     Account, AlertList, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext,
     DeviceList, DeviceNonce, InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList,
     NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm,
-    PendingAdditions, PendingDevice, Profile, RecoveryStep, RemovedDevice, SessionId, SessionState,
-    SetupEnd, SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult, UnseenAlerts,
+    PendingAdditions, PendingDevice, Profile, RecoveryStep, ReenrollmentPasskey, ReenrollmentStep,
+    RemovedDevice, SessionId, SessionState, SetupEnd, SetupMark, SetupState, SinkStatus,
+    SinkTaking, StepUpResult, UnseenAlerts, sample,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
     CertificateReport, GatewayMessage, GatewayReply, GatewayRequest, ListenerState, Naming,
-    NewHostEnrollment, NewSession, NewSetupSession, SessionRequest, TemporaryCertificate,
+    NewHostEnrollment, NewReenrollment, NewSession, NewSetupSession, SessionRequest,
+    TemporaryCertificate,
 };
 use vilicus_proto::message::{FIRST_VERSION, Hello, HelloReply, Message, Response};
 use vilicus_proto::session::{SESSION_SECRET_LEN, SessionSecret};
@@ -494,6 +496,26 @@ impl FakeCore {
                     GatewayReply::EnrollmentBegun(new_passkey())
                 }
                 GatewayRequest::EnrollFromHost { .. } => GatewayReply::LoggedIn(new_session()),
+                GatewayRequest::OpenReenrollment(_) => {
+                    GatewayReply::ReenrollmentOpened(NewReenrollment {
+                        secret: secret(),
+                        state: sample::reenrollment(ReenrollmentStep::Passphrase),
+                    })
+                }
+                GatewayRequest::BeginReenrollmentPasskey(_) => {
+                    GatewayReply::ReenrollmentPasskey(ReenrollmentPasskey {
+                        asked: sample::another_passkey(),
+                        device: new_passkey().device,
+                    })
+                }
+                GatewayRequest::Reenrollment(_)
+                | GatewayRequest::ProveReenrollment { .. }
+                | GatewayRequest::TakeReenrollmentPasskey { .. }
+                | GatewayRequest::TestReenrollmentDestination { .. }
+                | GatewayRequest::ConfirmReenrollmentDestination { .. }
+                | GatewayRequest::CompleteReenrollment { .. } => {
+                    GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Done))
+                }
                 GatewayRequest::OpenSetup(_) => GatewayReply::SetupOpened(NewSetupSession {
                     secret: secret(),
                     state: SetupState::NameNeeded,

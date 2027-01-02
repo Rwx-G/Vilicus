@@ -632,6 +632,8 @@ impl Access {
             if let Err(refused) = access.may_change_account(tables, intent.member, by)? {
                 return Ok(Err(refused));
             }
+            // It was begun with the passphrase there was.
+            access.state().reenrolling.end_of(intent.member);
             tables.insert_passphrase_intent(&intent).map(Ok)
         });
         let is_alone = stored.await.map_err(|_| ApiError::StorageUnavailable)??;

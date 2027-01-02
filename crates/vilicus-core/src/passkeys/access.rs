@@ -103,6 +103,7 @@ use from_host::{FromHost, Word};
 use pairing::Pairing;
 use passphrase::{Changing, Settling};
 use recovery::{RECOVER_ADMINISTRATOR, WrongInARow};
+use reenrolling::Reenrolling;
 use unchecked::{SignedOut, Unchecked};
 
 mod account;
@@ -117,6 +118,7 @@ pub(crate) mod kill_switch;
 pub(crate) mod pairing;
 mod passphrase;
 pub(crate) mod recovery;
+pub(crate) mod reenrolling;
 mod requests;
 mod streams;
 pub(crate) mod suspending;
@@ -280,10 +282,14 @@ enum Counted {
     Enrollments,
     /// The pairing codes that a browser brings, for the same reason.
     Pairings,
+    /// The tokens of a re-enrollment, for the same reason.
+    Reenrollments,
     /// The logins, whoever makes them and whomever their passkey is of: anybody may send the id of one.
     Logins,
     /// The checks of the administrator's passkey, for the same reason. They take no room from the logins.
     Checks,
+    /// What a browser with such a token tries as the member. Whoever has a session of theirs takes no room from it.
+    Reenrolling(Id),
     /// The requests in the sessions of a member that were not signed as they must be.
     Requests(Id),
     /// The passphrases for a member at the host that were not looked at, which whoever is there can have many of. They
@@ -380,6 +386,7 @@ struct State {
     /// Of whoever root has yet to see.
     signed_out: SignedOut,
     adding: Adding,
+    reenrolling: Reenrolling,
     entries: HashMap<Counted, Entries>,
     /// When the adults were last told that a counter of this member did not go up.
     counters_told: HashMap<Id, Duration>,
@@ -417,6 +424,7 @@ impl State {
             Word::AtHost(session) => from_host.is_held_by(session, now),
         };
         self.enrolling.keep_of(lasts, now);
+        self.reenrolling.forget_ended(now);
     }
 
     /// Whoever has a token that the admin recovery code gave, or brought one, does nothing with it any more.
@@ -449,6 +457,8 @@ struct Shared {
     has_ended_windows: AtomicBool,
     /// Held while a step of an enrollment is done: there is one enrollment, and its steps come one after the other.
     step: tokio::sync::Mutex<()>,
+    /// The same for a re-enrollment ([`reenrolling`]), which keeps no enrollment waiting.
+    coming_back: tokio::sync::Mutex<()>,
 }
 
 /// The logins, the sessions and the step-ups of the Core. Each clone is the same one.
@@ -636,6 +646,7 @@ impl Access {
             clocks,
             pool,
             step: tokio::sync::Mutex::default(),
+            coming_back: tokio::sync::Mutex::default(),
             known: tokio::sync::Mutex::default(),
             first: tokio::sync::Mutex::default(),
             redeeming: tokio::sync::Mutex::default(),
@@ -661,6 +672,7 @@ impl Access {
                 pairing: Pairing::default(),
                 signed_out: SignedOut::default(),
                 adding: Adding::default(),
+                reenrolling: Reenrolling::default(),
                 entries: HashMap::new(),
                 counters_told: HashMap::new(),
             }),
@@ -1021,6 +1033,8 @@ impl Access {
             (Authentication::AdminRecovery, _) => Counted::Recoveries,
             (Authentication::EnrollmentOpened, _) => Counted::Enrollments,
             (Authentication::PairingOpened, _) => Counted::Pairings,
+            (Authentication::ReenrollmentOpened, _) => Counted::Reenrollments,
+            (Authentication::Reenrolled, Some(member)) => Counted::Reenrolling(member),
             (Authentication::Request, Some(member)) => Counted::Requests(member),
             (_, Some(member)) => Counted::Of(member),
             (_, None) => Counted::OfNobody,
@@ -1102,6 +1116,10 @@ impl Access {
         state.registering.retain(|begun| begun.member != member);
         state.pairing.end_of(member);
         state.signed_out.forget(Unchecked::Member(member));
+        if kept.is_none() {
+            // What a member does in a session of theirs ends no re-enrollment: somebody else may have that session.
+            state.reenrolling.end_of(member);
+        }
         let ended = state
             .sessions
             .end_all(|session| session.member == member && Some(session.handle) != kept);
@@ -1289,6 +1307,29 @@ impl Access {
         first: Option<OfSetup>,
     ) -> Result<RegistrationPrompt, ApiError> {
         let endings = self.state().endings;
+        let (begun, prompt) = self.new_registration(member, first).await?;
+        let mut state = self.state();
+        if state.endings != endings {
+            return Err(ApiError::RegistrationExpired);
+        }
+        // One of a member, and one of the setup: whoever begins again and again takes no place of anybody else.
+        let is_setup = first.is_some();
+        state.registering.retain(|begun| {
+            begun.first.is_some() != is_setup || (!is_setup && begun.member != member)
+        });
+        if state.registering.len() >= REGISTRATIONS_AT_ONCE {
+            state.registering.pop_front();
+        }
+        state.registering.push_back(begun);
+        Ok(prompt)
+    }
+
+    /// A registration for `member`, which whoever asks keeps, and what the browser is given for it.
+    async fn new_registration(
+        &self,
+        member: Id,
+        first: Option<OfSetup>,
+    ) -> Result<(Begun, RegistrationPrompt), ApiError> {
         let party = self.relying_party().await?;
         let core_db = self.core_db()?;
         let rows = core_db
@@ -1311,28 +1352,15 @@ impl Access {
         {
             user_handle = row.user_handle;
         }
-        let begun = self.now();
-        let mut state = self.state();
-        if state.endings != endings {
-            return Err(ApiError::RegistrationExpired);
-        }
-        // One of a member, and one of the setup: whoever begins again and again takes no place of anybody else.
-        let is_setup = first.is_some();
-        state.registering.retain(|begun| {
-            begun.first.is_some() != is_setup || (!is_setup && begun.member != member)
-        });
-        if state.registering.len() >= REGISTRATIONS_AT_ONCE {
-            state.registering.pop_front();
-        }
-        state.registering.push_back(Begun {
+        let begun = Begun {
             id,
             member,
             user_handle,
             challenge,
-            begun,
+            begun: self.now(),
             first,
-        });
-        Ok(RegistrationPrompt {
+        };
+        let prompt = RegistrationPrompt {
             id,
             challenge,
             algorithms: Algorithm::ALL
@@ -1342,7 +1370,8 @@ impl Access {
             rp_id: party.id().to_owned(),
             user_handle,
             held: of_member.into_iter().map(|row| row.credential_id).collect(),
-        })
+        };
+        Ok((begun, prompt))
     }
 
     /// Ends the registration `id`, which is spent by it, and stores the passkey.

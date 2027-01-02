@@ -21,6 +21,22 @@ use vilicus_storage::DeviceRow;
 use super::*;
 use crate::alert::account::{self, AccountChange};
 
+/// The device of `row`, as its member is told of it on the device `own`, if they are on one.
+pub(super) fn listed(
+    row: &DeviceRow,
+    sessions: &Sessions,
+    now: Duration,
+    own: Option<Id>,
+) -> ListedDevice {
+    ListedDevice {
+        id: row.id,
+        paired_at: row.registered_at,
+        signed_in_at: row.signed_in_at,
+        is_signed_in: sessions.has_one_on(row.id, now),
+        is_this: Some(row.id) == own,
+    }
+}
+
 impl Access {
     /// Pairs a device with `member`, and gives its id. `key` is its public key, and `proof` its signature over it and
     /// over `context`, what this pairing is known by: the enrollment token, or the message that binds a pairing. It
@@ -111,13 +127,7 @@ impl Access {
         let now = self.now();
         let state = self.state();
         let devices = rows.into_iter().filter(|row| row.member == by.member);
-        let devices = devices.map(|row| ListedDevice {
-            id: row.id,
-            paired_at: row.registered_at,
-            signed_in_at: row.signed_in_at,
-            is_signed_in: state.sessions.has_one_on(row.id, now),
-            is_this: row.id == own,
-        });
+        let devices = devices.map(|row| listed(&row, &state.sessions, now, Some(own)));
         Ok(DeviceList {
             devices: devices.collect(),
         })

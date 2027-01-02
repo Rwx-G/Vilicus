@@ -242,10 +242,10 @@ pub use alert::{
     AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
     AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
     AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
-    AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
-    AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject, AlertToAdministrator,
-    AlertToAdults, SeenAlert, SeenAlerts, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
-    ShownPartition, UnseenAlerts,
+    AboutReenrollment, AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer,
+    AboutSocket, AboutSpace, AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject,
+    AlertToAdministrator, AlertToAdults, SeenAlert, SeenAlerts, ShownAccountChange, ShownActor,
+    ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
 };
 
 client_type! {
@@ -442,6 +442,95 @@ client_type! {
         /// They have it, and nothing of what they had before is good any more.
         Recovered => "recovered",
     ]
+}
+
+client_type! {
+    /// How far a member is who lost every passkey and kept their passphrase, for the browser that brought the token from
+    /// the host. Nothing of what they had changes before the last step.
+    Reenrollment {
+        /// The name the others know them by.
+        name: String,
+        /// The language they chose.
+        language: Language,
+        /// How many seconds are left. What is not finished within them is over, and changed nothing.
+        seconds_left: u16,
+        /// What comes next.
+        step: ReenrollmentStep,
+    }
+}
+
+client_type! {
+    /// What a re-enrollment waits for. The order is fixed, and none is left out.
+    ReenrollmentStep [
+        /// The passphrase of the member.
+        Passphrase => "passphrase",
+        /// Another passkey, and the key of this browser.
+        Passkey => "passkey",
+        /// A test of where they are alerted when no page is open.
+        Destination(ReenrollmentDestination) => "destination",
+        /// What of theirs is to stay. The rest goes as they answer.
+        Keep(ReenrollmentChoice) => "keep",
+        /// They have their passkey and this browser. They sign in on it once the command at the host says so.
+        Done => "done",
+    ]
+}
+
+client_type! {
+    /// What a member who is re-enrolled is shown as their notifications are tested.
+    ReenrollmentDestination {
+        /// Where they are alerted. Absent when it is nowhere.
+        stored: Option<OwnDestination>,
+        /// The push server that the administrator uses.
+        server: Option<PushServer>,
+    }
+}
+
+client_type! {
+    /// Which destination a member who is re-enrolled has tested.
+    ReenrollmentTest [
+        /// The one they have.
+        Stored => "stored",
+        /// Another one, which takes its place as the re-enrollment ends.
+        Another(PushDestination) => "another",
+    ]
+}
+
+client_type! {
+    /// The ways in that a member had before they were re-enrolled.
+    ReenrollmentChoice {
+        /// Their passkeys.
+        passkeys: Vec<OwnPasskey>,
+        /// Their devices, but for one that nobody checked yet: that one goes.
+        devices: Vec<ListedDevice>,
+    }
+}
+
+client_type! {
+    /// The ways in that stay, by the word of their member. Each other one goes, and every session with them.
+    KeptWaysIn {
+        /// The credential ids of passkeys.
+        passkeys: Vec<ByteString>,
+        /// The ids of devices.
+        devices: Vec<Id>,
+    }
+}
+
+client_type! {
+    /// The passphrase of a member, typed to show that they are the one a token is for. It unlocks nothing.
+    TypedPassphrase {
+        /// It.
+        passphrase: String,
+    }
+}
+
+client_type! {
+    /// What a browser gives an authenticator, to make the passkey of a member who is re-enrolled.
+    ReenrollmentPasskey {
+        /// It. An authenticator that has a passkey the instance still knows makes no other.
+        asked: AnotherPasskey,
+        /// The id this browser has as a device of theirs, once all is done.
+        device: Id,
+    }
 }
 
 client_type! {

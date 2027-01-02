@@ -152,6 +152,20 @@ impl Host {
             .await
     }
 
+    /// Has the Core look at `passphrase`, which `member` types at `vilicus member reenroll`.
+    ///
+    /// # Panics
+    ///
+    /// Without room in the key memory.
+    pub async fn begin_reenrollment(
+        &self,
+        member: Id,
+        passphrase: &str,
+    ) -> Result<AdminReply, ErrorCode> {
+        self.ask_with(AdminRequest::BeginReenrollment { member }, passphrase)
+            .await
+    }
+
     /// Has the member who was enrolled first suspend themselves with `passphrase`, which root types at `vilicus member suspend`.
     ///
     /// # Panics

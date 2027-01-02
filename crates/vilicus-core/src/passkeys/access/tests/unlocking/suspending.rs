@@ -86,7 +86,7 @@ impl Home {
 
     /// Queues `first` and `second` at the writer of `core.db` in this order, and has both end beside each other: each may
     /// hold what the other waits for.
-    fn in_this_order<A, B>(&self, first: A, second: B) -> (A::Output, B::Output)
+    pub(super) fn in_this_order<A, B>(&self, first: A, second: B) -> (A::Output, B::Output)
     where
         A: Future<Output: Send> + Send + 'static,
         B: Future<Output: Send> + Send + 'static,

@@ -598,6 +598,23 @@ what="over the whole file" status=0 text="every place that the sink was sent" co
 what="over one that lost a record" status=5 text="NEEDS AN EXPLANATION" compares sudo sed -i 1d "$work/copy.txt"
 is "the path of the sink is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$secret_path" || true)" 0
 
+# --- Story 9.12: a token to come back with, for their own passphrase alone. What the browser does with it is a test in
+# real browsers: it takes a push server
+browser=("${of_ella[@]}")
+reenroll="-- /usr/bin/vilicus member reenroll"
+root_runs "without a terminal nobody comes back" 1 member reenroll
+shows "no terminal"
+named=(expect "The name of the member" expect ": " send 'Ella\n' expect "to stop: " echo off)
+at_a_terminal "a wrong passphrase gives no token" 1 "${named[@]}" send 'quartz umbrella ninety candle\n' \
+  expect "That is not the passphrase of Ella" expect "again: " send '\n' expect "Nothing of the member was changed" $reenroll
+sleep 1
+before=$(main_pid $gateway)
+at_a_terminal "theirs gives one, and the command ends it" 1 "${named[@]}" answer "cat $work/typed" \
+  expect "https://$name/reenroll" expect "or type stop to end it: " send '\n' expect "no browser brought it" send 'stop\n' \
+  expect "it was stopped. Nothing of the member was changed" $reenroll
+test "$(main_pid $gateway)" != "$before" || failed "the Gateway was not started again"
+gets "the member has what they had" 200 '"name":"Ella"' sign-in
+
 # --- Story 9.10: the only adult suspends themselves at the terminal, and comes in nowhere
 browser=("${of_ella[@]}")
 gets "the member signs in" 200 '"name":"Ella"' sign-in
@@ -638,6 +655,7 @@ case $came in "200 "*) failed "the session goes on" ;; *) echo "ok: the session 
 gets "and they cannot sign in" 403 device.not_paired sign-in
 at_a_terminal "nor unlock at the host" 1 expect "Enter alone" send '2\n' $hidden echo off \
   answer "cat $work/typed" expect "the member is suspended" $at_host
+at_a_terminal "nor come back with their passphrase" 1 "${named[@]}" answer "cat $work/typed" expect "suspended" $reenroll
 status=0
 sudo /usr/bin/vilicus status </dev/null >/dev/null 2>&1 || status=$?
 status_at_a_terminal "vilicus status says who" $status

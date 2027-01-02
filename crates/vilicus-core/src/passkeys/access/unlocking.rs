@@ -117,6 +117,14 @@ impl From<ApiError> for NotUnlocked {
 /// ticket lives.
 type OpenedKey = (Wrappers, OpenedDek, UnlockTicket);
 
+/// Why a passphrase that was typed for something else than an unlock is not taken.
+pub(super) enum NotOpened {
+    /// It did not open the key of the member, or was not looked at.
+    Passphrase(UnlockRefused),
+    /// It did, and that key not the one of the household.
+    Household(Failed),
+}
+
 /// How the try that `refused` ended counts.
 const fn tried(refused: &UnlockRefused) -> Tried {
     match refused {
@@ -271,6 +279,32 @@ impl Access {
             self.settle_additions_in_the_background(member, since, household_key);
         }
         Ok(())
+    }
+
+    /// Whether `passphrase` is that of `member`: it opens their key, and that the confirmed one of the household if they
+    /// were admitted to it, so that a `wrappers.db` that was put back answers for no passphrase of before. Neither key is
+    /// kept. The passphrase does not change while what it gives is there.
+    pub(super) async fn opens_key_of(
+        &self,
+        member: Id,
+        factor: FirstFactor,
+        passphrase: SecretText,
+    ) -> Result<UnlockTicket, NotOpened> {
+        let opened = self.open_dek(member, factor, passphrase).await;
+        let (wrappers, opened, in_flight) = opened.map_err(NotOpened::Passphrase)?;
+        let received = self.receive_household_key(wrappers, opened).await;
+        received.map(|_| in_flight).map_err(NotOpened::Household)
+    }
+
+    /// The failure of a passphrase that was typed at the host for `member`, with those it is counted with, which are those
+    /// of an unlock there.
+    pub(super) fn not_opened_for(&self, member: Id, refused: NotOpened) -> (Counted, Failed) {
+        let (of, failed) = match refused {
+            NotOpened::Passphrase(refused) => self.not_opened_at_host(member, refused),
+            NotOpened::Household(failed) => (Counted::AtHost(member), failed),
+        };
+        let member = Some(member);
+        (of, Failed { member, ..failed })
     }
 
     /// Steps 1 to 3, up to the key of the member. Whatever asks for the passphrase spends one of the same tries.

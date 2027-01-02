@@ -122,6 +122,15 @@ pub(super) fn samples() -> Vec<Alert> {
             from_host: true,
         }
         .into(),
+        AdultsAlert::MemberReenrolled {
+            member: ella(),
+            revoked_passkeys: 2,
+            revoked_devices: 1,
+            passkeys: 1,
+            devices: 3,
+            at: noon(),
+        }
+        .into(),
         AdultsAlert::DevicePaired {
             member: ella(),
             passkeys: 1,

@@ -41,6 +41,7 @@ use crate::passkeys::access::from_host::{CannotEnroll, NotDue};
 use crate::passkeys::access::kill_switch::{Triggered, TriggeredBy};
 use crate::passkeys::access::pairing::CannotPair;
 use crate::passkeys::access::recovery::{CannotRecover, Redeemed};
+use crate::passkeys::access::reenrolling::CannotReenroll;
 use crate::passkeys::access::suspending::CannotSuspend;
 use crate::passkeys::access::unlocking::{Named, NotUnlocked};
 
@@ -151,6 +152,8 @@ pub(crate) enum AdminRefused {
     NameTaken,
     /// Whoever adds an adult was locked before the token was made.
     AdultLocked,
+    /// The instance admin gets back in with the recovery code of the administration (FR-5).
+    AdministratorsOwnWay,
     /// The member is suspended, or the one whose passphrase was typed is.
     MemberSuspended,
     /// No adult would be left who could lift it, and the operator was not told so.
@@ -252,6 +255,18 @@ impl From<NotUnlocked> for AdminRefused {
         match why {
             NotUnlocked::Suspended => Self::MemberSuspended,
             NotUnlocked::Other(error) => error.into(),
+        }
+    }
+}
+
+impl From<CannotReenroll> for AdminRefused {
+    fn from(why: CannotReenroll) -> Self {
+        match why {
+            CannotReenroll::NotUnlocked(why) => why.into(),
+            CannotReenroll::Administrator => Self::AdministratorsOwnWay,
+            CannotReenroll::FirstUnchecked => Self::FirstUnchecked,
+            CannotReenroll::AddedUnchecked => Self::AddedUnchecked,
+            CannotReenroll::NoToken => Self::NoToken,
         }
     }
 }
@@ -389,6 +404,7 @@ impl ClientFacingError for AdminRefused {
             Self::NotAdmitted => "admin.not_admitted",
             Self::NameTaken => "admin.name_taken",
             Self::AdultLocked => "admin.adult_locked",
+            Self::AdministratorsOwnWay => "admin.administrators_own_way",
             Self::MemberSuspended => "admin.member_suspended",
             Self::LastAdult => "admin.last_adult",
             Self::KillSwitchNotKept => "admin.kill_switch_not_kept",
@@ -460,6 +476,7 @@ impl ClientFacingError for AdminRefused {
             Self::NotAdmitted => "error.admin.not_admitted",
             Self::NameTaken => "error.admin.name_taken",
             Self::AdultLocked => "error.admin.adult_locked",
+            Self::AdministratorsOwnWay => "error.admin.administrators_own_way",
             Self::MemberSuspended => "error.admin.member_suspended",
             Self::LastAdult => "error.admin.last_adult",
             Self::KillSwitchNotKept => "error.admin.kill_switch_not_kept",
@@ -543,6 +560,7 @@ impl ClientFacingError for AdminRefused {
             | Self::NotAMember
             | Self::NotAdmitted
             | Self::NameTaken
+            | Self::AdministratorsOwnWay
             | Self::MemberSuspended
             | Self::LastAdult
             | Self::DoneUnrecorded
@@ -722,7 +740,9 @@ impl AdminService {
             AdminRequest::Unlock { member, .. } => Some(*member),
             AdminRequest::AddAdult { by, .. } | AdminRequest::RefuseAdult { by, .. } => Some(*by),
             AdminRequest::CancelAddition => access.adder_under_way(),
+            AdminRequest::EndReenrollment => access.reenrollment_under_way(),
             AdminRequest::BeginPairing { member }
+            | AdminRequest::BeginReenrollment { member }
             | AdminRequest::PairedSignOut { member }
             | AdminRequest::PairedSignedIn { member }
             | AdminRequest::RemovePaired { member } => Some(*member),
@@ -1044,6 +1064,29 @@ impl AdminService {
                 self.names.access.end_pairing();
                 Ok((AdminReply::PairingEnded, None))
             }
+            AdminRequest::BeginReenrollment { member } => {
+                let typed = secret.ok_or(AdminRefused::NoSecret)?;
+                // What is under way may be the one before, whose browser came back and was not checked.
+                if self.names.access.device_to_check().await?.is_some() {
+                    return Err(AdminRefused::DeviceUnchecked);
+                }
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let begun = access.begin_reenrollment(member, typed, owed.clone());
+                Ok((AdminReply::ReenrollmentBegun(begun.await?), Some(owed)))
+            }
+            AdminRequest::Reenrollment => {
+                let stands = self.names.access.reenrollment_stands();
+                Ok((AdminReply::Reenrollment(stands), None))
+            }
+            AdminRequest::EndReenrollment => {
+                self.names.access.end_reenrollment();
+                Ok((AdminReply::ReenrollmentEnded, None))
+            }
             AdminRequest::DeviceToCheck => {
                 let member = self.names.access.device_to_check().await?;
                 let member = match member {
@@ -1348,6 +1391,11 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
             ("device.confirm_pairing", Tier::HumanOnly, Ordinary)
         }
         AdminRequest::EndPairing => ("device.end_pairing", Tier::HumanOnly, Ordinary),
+        AdminRequest::BeginReenrollment { .. } => {
+            ("member.begin_reenrollment", Tier::HumanOnly, Ordinary)
+        }
+        AdminRequest::Reenrollment => ("member.reenrollment", Tier::Read, Ordinary),
+        AdminRequest::EndReenrollment => ("member.end_reenrollment", Tier::HumanOnly, Ordinary),
         AdminRequest::DeviceToCheck => ("device.to_check", Tier::Read, Ordinary),
         AdminRequest::PairedSignOut { .. } => ("device.sign_paired_out", Tier::HumanOnly, Ordinary),
         AdminRequest::PairedSignedIn { .. } => {
@@ -1457,7 +1505,7 @@ impl Service for AdminService {
 
 /// Every refusal, for the test that the CLI has words for each.
 #[cfg(test)]
-pub(super) const ALL_REFUSED: [AdminRefused; 66] = [
+pub(super) const ALL_REFUSED: [AdminRefused; 67] = [
     AdminRefused::KillSwitchNotKept,
     AdminRefused::NoMember,
     AdminRefused::AddedUnchecked,
@@ -1519,6 +1567,7 @@ pub(super) const ALL_REFUSED: [AdminRefused; 66] = [
     AdminRefused::OtherHousehold,
     AdminRefused::NameRefused,
     AdminRefused::NoFirstMember,
+    AdminRefused::AdministratorsOwnWay,
     AdminRefused::MemberSuspended,
     AdminRefused::LastAdult,
     AdminRefused::NotRecorded,

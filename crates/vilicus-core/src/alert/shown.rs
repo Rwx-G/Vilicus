@@ -13,10 +13,10 @@ use vilicus_proto::client::{
     AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
     AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
     AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
-    AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
-    AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject, AlertToAdministrator,
-    AlertToAdults, ApiError, SeenAlerts, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
-    ShownPartition, UnseenAlerts,
+    AboutReenrollment, AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer,
+    AboutSocket, AboutSpace, AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject,
+    AlertToAdministrator, AlertToAdults, ApiError, SeenAlerts, ShownAccountChange, ShownActor,
+    ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
 };
 use vilicus_storage::{Acknowledger, CoreTables, Partition, Result};
 use vilicus_types::{Id, ModuleName, UtcMillis};
@@ -351,6 +351,21 @@ impl Names {
                 in_name_of: self.member(*by),
                 kept_passkeys: (*passkeys).into(),
                 unpaired_devices: (*devices).into(),
+                at: *at,
+            }),
+            AdultsAlert::MemberReenrolled {
+                member,
+                revoked_passkeys,
+                revoked_devices,
+                passkeys,
+                devices,
+                at,
+            } => AlertToAdults::MemberReenrolled(AboutReenrollment {
+                member: self.member(*member),
+                revoked_passkeys: (*revoked_passkeys).into(),
+                revoked_devices: (*revoked_devices).into(),
+                passkeys_then: (*passkeys).into(),
+                devices_then: (*devices).into(),
                 at: *at,
             }),
             AdultsAlert::DevicePaired {

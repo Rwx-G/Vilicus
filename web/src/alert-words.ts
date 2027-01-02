@@ -81,6 +81,8 @@ type Way = MemberWay | ActorWay | DoerWay | AtHostWay | PartitionWay | FlagWay |
 type CountKey =
   | "alert.field.passkeys"
   | "alert.field.devices"
+  | "alert.field.revoked_passkeys"
+  | "alert.field.revoked_devices"
   | "alert.field.passkeys_then"
   | "alert.field.devices_then"
   | "alert.field.paired_then"
@@ -208,6 +210,14 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   "adults.exposure_unknown": { at: AT },
   "adults.device_paired": {
     member: MEMBER,
+    passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+    devices_then: { shownAs: "count", says: "alert.field.devices_then" },
+    at: AT,
+  },
+  "adults.member_reenrolled": {
+    member: MEMBER,
+    revoked_passkeys: { shownAs: "count", says: "alert.field.revoked_passkeys" },
+    revoked_devices: { shownAs: "count", says: "alert.field.revoked_devices" },
     passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
     devices_then: { shownAs: "count", says: "alert.field.devices_then" },
     at: AT,

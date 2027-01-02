@@ -133,6 +133,16 @@ impl FirstFactor {
         }
     }
 
+    /// That of a browser that brought the token `attempt`, which root was given for the passphrase of `member`. It waits
+    /// for nobody who unlocks in a session, and after a wrong passphrase of its own alone (D221).
+    pub(crate) const fn by_token(member: Id, attempt: Id) -> Self {
+        Self {
+            member,
+            kind: FirstFactorKind::HostCli,
+            device: Some(attempt),
+        }
+    }
+
     /// A first factor of `member` for the tests of the derivations, which have no session.
     #[cfg(any(test, feature = "testing"))]
     pub fn for_tests(member: Id, kind: FirstFactorKind) -> Self {

@@ -21,6 +21,7 @@ use crate::keys::Wrappers;
 use crate::unlock::PASSPHRASE_TRIES;
 
 mod pairing;
+pub(super) mod reenrolling;
 mod stopped;
 mod suspending;
 

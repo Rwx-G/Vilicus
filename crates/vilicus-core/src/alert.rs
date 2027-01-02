@@ -310,6 +310,22 @@ pub enum AdultsAlert {
         /// When. Each time is a cause of its own.
         at: UtcMillis,
     },
+    /// A member who lost their passkeys was enrolled again, by a command at the host and with their own passphrase (Story
+    /// 9.12, FR-108).
+    MemberReenrolled {
+        /// The member.
+        member: Id,
+        /// How many passkeys of theirs are good no more.
+        revoked_passkeys: u32,
+        /// How many devices are none of theirs any more.
+        revoked_devices: u32,
+        /// How many passkeys they had then, the new one included.
+        passkeys: u32,
+        /// How many devices they were paired with then, the new one included.
+        devices: u32,
+        /// When. Each time is a cause of its own.
+        at: UtcMillis,
+    },
     /// The kill switch was triggered (Story 10.9), which did not hold before.
     KillSwitchTriggered {
         /// Whose session it was. `None` for that of the instance admin, and for root.
@@ -569,6 +585,20 @@ impl fmt::Display for AdultsAlert {
                      soon as an adult unlocks. Whoever is still to be a member is added again at the host"
                 )
             }
+            Self::MemberReenrolled {
+                member,
+                revoked_passkeys,
+                revoked_devices,
+                passkeys,
+                devices,
+                at,
+            } => write!(
+                formatter,
+                "member {member} was enrolled again at {at}, by a command at the host with their own passphrase. \
+                 Passkeys revoked: {revoked_passkeys}; devices revoked: {revoked_devices}. All their sessions ended, \
+                 and their data was locked. They have {passkeys} passkeys and {devices} devices, the new ones \
+                 included. If they did not do it, suspend them at the host"
+            ),
             Self::MemberSuspended {
                 member,
                 by,

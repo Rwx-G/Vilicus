@@ -40,6 +40,9 @@ import type {
   Profile,
   PushServer,
   RecoveryStep,
+  Reenrollment,
+  ReenrollmentPasskey,
+  ReenrollmentStep,
   SinkStatus,
   SinkTaking,
   SessionId,
@@ -584,6 +587,44 @@ export function isAnotherPasskey(value: unknown): value is AnotherPasskey {
   return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one: unknown) => typeof one === "string");
 }
 
+export function isReenrollmentPasskey(value: unknown): value is ReenrollmentPasskey {
+  return hasFields(value) && isAnotherPasskey(value["asked"]) && typeof value["device"] === "string";
+}
+
+/** Each kind of a `ReenrollmentStep`, or this does not compile. */
+const REENROLLMENT_KINDS = {
+  passphrase: null,
+  passkey: null,
+  destination: null,
+  keep: null,
+  done: null,
+} satisfies Record<ReenrollmentStep["kind"], null>;
+
+function isReenrollmentStep(value: unknown): value is ReenrollmentStep {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(REENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  const { kind, value: of } = value;
+  switch (kind) {
+    case "destination":
+      return hasFields(of) && (of["stored"] === undefined || isOwnDestination(of["stored"])) && isOptionalServer(of["server"]);
+    case "keep":
+      return hasFields(of) && Array.isArray(of["passkeys"]) && of["passkeys"].every(isOwnPasskey) && isDeviceList(of);
+    default:
+      return true;
+  }
+}
+
+export function isReenrollment(value: unknown): value is Reenrollment {
+  return (
+    hasFields(value) &&
+    typeof value["name"] === "string" &&
+    typeof value["language"] === "string" &&
+    typeof value["seconds_left"] === "number" &&
+    isReenrollmentStep(value["step"])
+  );
+}
+
 /** What every passkey that is to be made has. */
 function isToMake(value: unknown): value is Record<string, unknown> {
   return (
@@ -663,26 +704,28 @@ export function isPassphraseNext(value: unknown): value is PassphraseNext {
   );
 }
 
+const isOwnPasskey = (one: unknown): boolean =>
+  hasFields(one) &&
+  typeof one["credential"] === "string" &&
+  typeof one["registered_at"] === "string" &&
+  ["string", "undefined"].includes(typeof one["signed_in_at"]) &&
+  typeof one["is_synced"] === "boolean";
+
+const isOwnDestination = (one: unknown): boolean =>
+  hasFields(one) &&
+  typeof one["host"] === "string" &&
+  typeof one["port"] === "number" &&
+  typeof one["language"] === "string" &&
+  typeof one["confirmed_at"] === "string" &&
+  typeof one["is_failing"] === "boolean";
+
 export function isProfile(value: unknown): value is Profile {
-  const isPasskey = (one: unknown): boolean =>
-    hasFields(one) &&
-    typeof one["credential"] === "string" &&
-    typeof one["registered_at"] === "string" &&
-    ["string", "undefined"].includes(typeof one["signed_in_at"]) &&
-    typeof one["is_synced"] === "boolean";
-  const isDestination = (one: unknown): boolean =>
-    hasFields(one) &&
-    typeof one["host"] === "string" &&
-    typeof one["port"] === "number" &&
-    typeof one["language"] === "string" &&
-    typeof one["confirmed_at"] === "string" &&
-    typeof one["is_failing"] === "boolean";
   return (
     hasFields(value) &&
     Array.isArray(value["passkeys"]) &&
-    value["passkeys"].every(isPasskey) &&
+    value["passkeys"].every(isOwnPasskey) &&
     typeof value["devices"] === "number" &&
-    (value["destination"] === undefined || isDestination(value["destination"]))
+    (value["destination"] === undefined || isOwnDestination(value["destination"]))
   );
 }
 

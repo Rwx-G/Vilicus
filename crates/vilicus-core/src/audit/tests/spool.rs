@@ -701,6 +701,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::PairingOpened
             | Authentication::DeviceAdded
             | Authentication::DeviceAddedAtHost
+            | Authentication::AuthorizedReenrollment
+            | Authentication::ReenrollmentOpened
+            | Authentication::Reenrolled
             | Authentication::Enrolled
             | Authentication::EnrolledFromHost
             | Authentication::PassphraseChanged
@@ -759,6 +762,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::PairingOpened
                     | Authentication::DeviceAdded
                     | Authentication::DeviceAddedAtHost
+                    | Authentication::AuthorizedReenrollment
+                    | Authentication::ReenrollmentOpened
+                    | Authentication::Reenrolled
                     | Authentication::Enrolled
                     | Authentication::EnrolledFromHost
                     | Authentication::PassphraseChanged

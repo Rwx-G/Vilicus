@@ -98,7 +98,7 @@ Tests of the Core are in `crates/vilicus-core/src/passkeys/access/tests/unlockin
 |---|---|
 | AC1 | `only_their_own_passphrase_gives_a_token`, `a_token_is_good_once_and_for_its_time`, `the_next_token_ends_the_one_before`, `a_wrong_token_is_recorded`; of the command `a_member_comes_back_with_their_passphrase`, `without_their_passphrase_there_is_no_token` and `a_command_that_ends_early_leaves_no_token`; the gate in the VM |
 | AC2 | `a_member_comes_back_and_what_they_had_is_over`, `no_step_is_passed_over`, `wrong_passphrases_end_the_token`, `a_passkey_that_was_not_asked_for_is_refused`; of the command `a_browser_of_somebody_else_is_taken_away` and `a_check_that_was_cut_off_comes_first`; the browser test |
-| AC3 | `a_member_comes_back_and_what_they_had_is_over`, `no_step_is_passed_over`, `another_destination_is_taken_once_its_test_arrived`; the browser test |
+| AC3 | `a_member_comes_back_and_what_they_had_is_over`, `no_step_is_passed_over`, `another_destination_is_taken_once_its_test_arrived`, `a_destination_that_nothing_goes_to_any_more_is_not_stored`; the browser test |
 | AC4 | `a_member_comes_back_and_what_they_had_is_over`, `what_the_member_keeps_stays_and_nothing_else_does`, `it_is_completed_once`, `an_unlock_under_way_opens_nothing`; the browser test |
 | AC5 | `a_member_comes_back_and_what_they_had_is_over`, `what_the_member_keeps_stays_and_nothing_else_does` |
 | AC6 | `only_their_own_passphrase_gives_a_token` |

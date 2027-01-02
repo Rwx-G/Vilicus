@@ -521,7 +521,7 @@ household_adds() {
     expect "They are not enrolled yet" expect ": " answer "cat $work/go" \
     expect "restarted and signed them out" expect "yes or no: " answer "cat $work/go" \
     expect "nobody signed in as the member who was added since" expect "yes or no: " answer "touch $work/asked && cat $work/go" \
-    expect "Noe is a member of the household" >"$work/shown" 2>&1 &
+    expect "Noe is a member: they signed in" >"$work/shown" 2>&1 &
   command_of_root=$!
   wait_for "the token is brought" test -e "$work/begun"
   token=$(sudo grep -aoE '\b([0-9A-Z]{4}-){6}[0-9A-Z]{4}\b' "$work/screen" | tail -1)
@@ -545,6 +545,8 @@ sudo systemctl kill --signal=KILL $core
 wait_for "the Core is back" is_pending "last used to sign in"
 gets "they sign in after a crash" 200 '"name":"Noe"' sign-in
 gets "and unlock what is theirs alone" 200 '"has_household":false' signed POST /api/v1/unlock "{\"passphrase\":\"$passphrase\",\"minutes\":60}"
+at_a_terminal "nobody is refused without a yes" 1 expect "Noe was added" send 'no\n' -- /usr/bin/vilicus member veto
+gets "who waits is still there" 200 '"name":"Noe"' signed GET /api/v1/session
 for one in "${secrets[@]}" "$passphrase" "$recovery" "$token"; do
   is "a secret of the member is not in the journal" "$(sudo journalctl --no-pager --since "$since" | grep -cF -- "$one" || true)" 0
   is "nor in a file of the instance" "$(sudo grep -rlaF -- "$one" $data | wc -l)" 0

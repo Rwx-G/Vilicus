@@ -454,8 +454,8 @@ fn without_the_core(error: &AskError, observed: &Observed, report: &mut Report) 
     report.section("Audit log", &log_of_its_writer(observed));
     report.section(
         "Not known, since the Core gave no answer",
-        "  Whether the Gateway serves and with which certificate, the setup, the members, the alerts, wrappers.db, the \
-         module files, the events that a module did not take, and what the last check of the audit log found.\n  \
+        "  Whether the kill switch holds, whether the Gateway serves and with which certificate, the setup, the members, \
+         the alerts, wrappers.db, the module files, the events that a module did not take, and what the last check of the audit log found.\n  \
          `sudo vilicus audit verify` checks that log without the Core.\n",
     );
 }
@@ -483,6 +483,7 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
              changed it. `journalctl -u vilicus-core` says what failed. Copy /var/lib/vilicus away before anything else.",
         ),
     }
+    kill_switch(host, health, report);
     wrappers(health, report);
     gateway(host, health, observed, report);
     if let Some(kept) = &health.kept {
@@ -505,6 +506,34 @@ fn core(host: &mut dyn Host, health: &InstanceHealth, observed: &Observed, repor
         setup_problem(setup, report);
         let text = bootstrap::setup(host, setup);
         report.section("Setup", &text);
+    }
+}
+
+/// Whether the kill switch holds (D218). Root cannot lift it, so they are told who can. Who triggered it is not told: the
+/// adults have it in their alert.
+fn kill_switch(host: &mut dyn Host, health: &InstanceHealth, report: &mut Report) {
+    const WHAT: &str =
+        "no assistant and no plugin may do anything, while members sign in and unlock as before";
+    const RESUME: &str = "An adult has them act again: they sign in to Vilicus in a browser, and resume there with their \
+         passkey. Root cannot.";
+    let since = health.kept.as_ref().map(|kept| kept.kill_switch_since);
+    match since {
+        Some(Some(since)) => report.needs(format!(
+            "The kill switch holds since {}: {WHAT}. {RESUME}",
+            host.local_time(since)
+        )),
+        Some(None) if health.is_stopped => report.needs(format!(
+            "THE KILL SWITCH HOLDS, AND IS NOT STORED: {WHAT}, and it ends with the Core, so a restart lets them act again. \
+             If it was triggered just now, run this command again. Else see what keeps the Core from its data directory, a \
+             full disk for instance, and run `sudo vilicus killswitch` once more before any restart. {RESUME}"
+        )),
+        None if health.is_stopped => report.needs(format!(
+            "THE KILL SWITCH HOLDS: {WHAT}. Since when, and whether it is stored, is not known, as core.db does not say it: \
+             it may end with the Core. Once core.db answers, run `sudo vilicus killswitch` once more before any restart. \
+             {RESUME}"
+        )),
+        // Where core.db does not answer, that was said.
+        Some(None) | None => {}
     }
 }
 

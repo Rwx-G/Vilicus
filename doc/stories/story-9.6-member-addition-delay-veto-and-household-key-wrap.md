@@ -2,7 +2,7 @@
 title: 'Member addition delay, veto and household key wrap'
 epic: 9
 story: 6
-status: review
+status: done
 author: Rwx-G
 created: 2026-10-16
 implements: [FR-8, D34, D88, AD-30, AD-36, FR-56, UJ-2, D119, D121]

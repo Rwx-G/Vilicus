@@ -131,7 +131,7 @@ development_status:
   9-3-unlock-and-unlock-window-in-the-web-client: done
   9-4-unlock-from-the-host: done
   9-5-add-an-adult-from-the-cli: done
-  9-6-member-addition-delay-veto-and-household-key-wrap: ready-for-dev
+  9-6-member-addition-delay-veto-and-household-key-wrap: done
   9-7-pair-further-browsers: done
   9-8-list-and-remove-devices: ready-for-dev
   9-9-manage-passkeys-passphrase-and-own-destination: done

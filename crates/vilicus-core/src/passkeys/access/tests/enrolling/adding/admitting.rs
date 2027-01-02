@@ -95,6 +95,18 @@ impl Waiting {
         core.wait(async { drop(core.access.0.step.lock().await) });
     }
 
+    /// Whether Noah has the household in `session`: in what their page says, which goes by the addition, and in what the
+    /// Core does for them, which goes by the key.
+    fn gives_household(&self, session: &SessionSecret) -> bool {
+        let says = has_household(&self.core().session(session).expect("lasts"));
+        let household = self.core().access.household();
+        assert_eq!(
+            household.serves(self.noah.member, Partition::Household),
+            says
+        );
+        says
+    }
+
     fn is_admitted(&self) -> bool {
         let access = self.home.access_of(self.noah.member);
         matches!(access, Some(HouseholdAccess::Active { .. }))
@@ -280,10 +292,15 @@ fn an_unlock_after_the_day_admits_them() {
     // An unlock of the one who waits admits nobody, themselves the least.
     let session = waiting.unlocked(noah, THEIRS);
     waiting.waits(Some(Standing::Due));
-    assert!(!has_household(
-        &waiting.core().session(&session).expect("lasts")
-    ));
+    assert!(!waiting.gives_household(&session));
     home.lock(&session);
+    // Nor does one of somebody who is no adult by the time it gets there.
+    let (access, key) = (&waiting.core().access, waiting.household_key());
+    let asked = access.household().asked(noah.member);
+    waiting
+        .core()
+        .wait(access.settle_additions(noah.member, asked, Arc::new(key)));
+    waiting.waits(Some(Standing::Due));
 
     waiting.ella_unlocks();
     waiting.admits();
@@ -533,6 +550,11 @@ fn who_added_them_takes_them_back() {
     assert!(waiting.pending(&ella.session).is_empty());
     let again = waiting.begin_refusal(&ella.session, noah.member);
     assert_eq!(again.map(drop), Err(ApiError::AdditionOver));
+    // Whoever else had asked by then refuses nobody a second time.
+    let access = &waiting.core().access;
+    let from = RefusedFrom::Page(waiting.handle(&ella.session));
+    let late = access.refuse(ella.member, noah.member, from);
+    assert_eq!(waiting.core().wait(late), Err(CannotRefuse::NotPending));
     assert!(waiting.home.access_of(noah.member).is_some());
     assert_eq!(waiting.told_to_root(), [AdditionStage::KeysLeft]);
 
@@ -637,6 +659,26 @@ fn an_addition_whose_adult_is_gone_waits_for_another() {
     assert_eq!(home.told(&told.into()), 1);
     let begun = waiting.standing();
     assert!(matches!(begun, Some(Standing::Delay { .. })));
+    // Each of the two alone has it wait: no delay that runs, as after a lift, and nobody who answers.
+    home.wizard.read(|tables| {
+        let row = tables.additions()?.remove(0);
+        let without_delay = AdditionRow {
+            waits_since: None,
+            ..row
+        };
+        let without_adult = AdditionRow {
+            added_by: new_id(),
+            ..row
+        };
+        for row in [without_delay, without_adult] {
+            assert_eq!(standing(tables, &row)?, Some(Standing::Orphaned));
+        }
+        Ok(())
+    });
+    // Whoever else had asked by then begins no other delay.
+    let handle = waiting.handle(&session);
+    let again = core.wait(core.access.take_over(noah.member, handle, zoe.member));
+    assert_eq!(again, Err(CannotRefuse::NotPending));
     // The one who was suspended could have refused, and cannot.
     waiting.pass(ADULT_VETO_CAP - MINUTE);
     waiting.unlocked(noah, THEIRS);
@@ -720,6 +762,12 @@ fn who_was_refused_is_not_unlocked_at_the_host() {
         1,
         "nor does the instance admin see them"
     );
+    let told = core.wait(access.may_add_adult()).expect("told");
+    assert_eq!(
+        told.unchecked,
+        [],
+        "nobody has to check them before the next one is added"
+    );
     let unlocked = core.wait(access.unlock_at_host(noah.member, secret_text(THEIRS), 60));
     assert!(unlocked.is_err());
     let paired = core.wait(access.begin_pairing(noah.member, secret_text(THEIRS)));
@@ -767,9 +815,7 @@ fn nobody_is_admitted_while_everything_is_stopped() {
         if is_wrapped {
             waiting.wraps_alone();
             let session = waiting.unlocked(&waiting.noah, THEIRS);
-            assert!(!has_household(
-                &waiting.core().session(&session).expect("lasts")
-            ));
+            assert!(!waiting.gives_household(&session));
         }
         let session = waiting.ella_unlocks();
         waiting.settles();
@@ -877,9 +923,7 @@ fn a_wrap_that_core_db_does_not_know_is_stored_at_the_next_unlock() {
         waiting.home.wizard.crash();
         if is_theirs {
             let session = waiting.unlocked(&waiting.noah, THEIRS);
-            assert!(has_household(
-                &waiting.core().session(&session).expect("lasts")
-            ));
+            assert!(waiting.gives_household(&session));
         } else {
             waiting.ella_unlocks();
         }
@@ -919,16 +963,26 @@ fn a_wrap_alone_admits_nobody_who_is_not_due() {
     waiting.check();
     waiting.wraps_alone();
     let session = waiting.unlocked(&waiting.noah, THEIRS);
-    assert!(!has_household(
-        &waiting.core().session(&session).expect("lasts")
-    ));
+    assert!(!waiting.gives_household(&session));
     waiting.ella_unlocks();
     waiting.settles();
     assert!(matches!(waiting.standing(), Some(Standing::Delay { .. })));
+    // Somebody else who waits beside them reads of themselves alone, and so do they.
+    let zoe = waiting.adds_zoe();
+    let told = waiting.pending(&zoe.session);
+    let told: Vec<_> = told.iter().map(|one| one.member).collect();
+    assert_eq!(told, [zoe.member]);
+    assert_eq!(waiting.told_to_noah().member, waiting.noah.member);
 
     let (ella, noah) = (waiting.home.ella.member, waiting.noah.member);
     let suspended = waiting.home.suspend(noah, ella, PASSPHRASE);
     suspended.expect("suspended");
+    // They could refuse nobody, so their suspension holds nobody else back.
+    waiting.pass(ADULT_VETO_DELAY + MINUTE);
+    let told = waiting.pending(&waiting.ella_unlocks());
+    let of_zoe = told.iter().find(|one| one.member == zoe.member);
+    let of_zoe = of_zoe.expect("they wait");
+    assert_eq!(of_zoe.state, AdditionState::Unchecked);
     waiting.pass(ADULT_VETO_CAP);
     waiting.ella_unlocks();
     waiting.settles();

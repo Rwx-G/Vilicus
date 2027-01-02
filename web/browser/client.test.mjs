@@ -771,6 +771,15 @@ for (const browser of CHOSEN) {
         await seeAgain();
         await page.getByText("Lou", { exact: true }).waitFor();
         assert.ok(await says("error.member_addition.admitted").isVisible());
+        // The next press takes it away, before that one has its own answer.
+        let give;
+        ofAdministrator[routes.refuseAddition.path] = new Promise((resolve) => {
+          give = resolve;
+        });
+        await press("additions.refuse");
+        await says("error.member_addition.admitted").waitFor({ state: "detached" });
+        give(refusal("member_addition.over", "not_retryable"));
+        await says("error.member_addition.over").waitFor();
         // What cannot be read is asked for again.
         delete ofAdministrator[routes.changes.path];
         delete ofAdministrator[readAgain];
@@ -824,10 +833,11 @@ for (const browser of CHOSEN) {
         assert.equal(await noticed("additions.notice").count(), 0);
         assert.equal(await notice.getByRole("link").count(), 0);
 
-        // The Core is asked again once the time that it told is over, though nothing says that something changed.
+        // The Core is asked again once the time that it told is over, though nothing says that something changed. A page
+        // without a stream also reads everything now and then, which would hide that it does not: no such time passes here.
         await context.addInitScript(() => {
           const later = globalThis.setTimeout;
-          globalThis.setTimeout = (what, time, ...given) => later(what, time === 60_000 ? 50 : time, ...given);
+          globalThis.setTimeout = (what, time, ...given) => (time === 60_000 ? later(what, 50, ...given) : later(what, 2 ** 31 - 1, ...given));
         });
         const over = { ends_at: new Date(Date.now() - 1000).toISOString() };
         waitingIs([{ ...noah, state: { ...delay, value: over } }]);

@@ -13,7 +13,8 @@
 //!
 //! A member who was added and is not admitted yet has no key of the household (Story 9.5): `core.db` says so, and they
 //! unlock their own data alone. Of anybody else it is a change behind the back of the Core. The unlock of an adult who has
-//! that key takes away what additions left that enroll nobody any more.
+//! that key takes away what additions left that enroll nobody any more, and is the one at which a member who was added is
+//! admitted ([`admitting`]).
 //!
 //! The same with a member who is unlocked sets another end, which is no later than the longest window from now.
 //!
@@ -46,6 +47,7 @@ use vilicus_proto::client::{LockScope, UnlockRequest, normalized};
 use vilicus_storage::WipedText;
 use vilicus_types::UtcMillis;
 
+use super::admitting::Admission;
 use super::enrolling::{minutes_of, secret};
 use super::*;
 use crate::audit::outcome;
@@ -228,6 +230,7 @@ impl Access {
     ) -> Result<(), Failed> {
         let member = opened.dek().member();
         let (dek, household_key) = self.receive_household_key(wrappers, opened).await?;
+        let household_key = household_key.map(Arc::new);
         if !lasts() {
             return Err(Failed::new(ApiError::SessionEnded));
         }
@@ -238,7 +241,7 @@ impl Access {
         );
         let unlocked = self
             .household()
-            .unlock(Arc::new(dek), household_key, length, since);
+            .unlock(Arc::new(dek), household_key.clone(), length, since);
         let unlocked = unlocked.await;
         // The window there was may have been over, and ended for this one.
         self.forget_change_of_ended(member);
@@ -262,6 +265,10 @@ impl Access {
             self.account_changed(member);
         } else {
             self.window_changed(member);
+        }
+        // Another end for a window is an unlock too: the passphrase was typed for it.
+        if let Some(household_key) = household_key {
+            self.settle_additions_in_the_background(member, since, household_key);
         }
         Ok(())
     }
@@ -310,7 +317,10 @@ impl Access {
     pub(crate) async fn members_named(&self, name: &str) -> Result<Vec<Named>, ApiError> {
         let name = normalized(name.trim());
         let known = self.known().await?;
-        let rows = known.members.iter().filter(|row| row.name == name);
+        let rows = known
+            .members
+            .iter()
+            .filter(|row| row.name == name && !known.is_refused(row.id));
         Ok(rows.map(|row| self.named(row)).collect())
     }
 
@@ -411,9 +421,15 @@ impl Access {
         let core_db = self.core_db().map_err(Failed::new)?;
         let read = core_db.passkeys(move |tables| {
             let is_theirs = |row: &AdditionRow| row.member == member && row.enrolled.is_some();
-            Ok(tables.additions()?.iter().any(is_theirs))
+            let row = tables.additions()?.into_iter().find(is_theirs);
+            Ok(row.map(|row| row.refused.is_some()))
         });
-        Ok(read.await?)
+        match read.await? {
+            None => Ok(false),
+            Some(false) => Ok(true),
+            // Their keys are still to go, and open nothing.
+            Some(true) => Err(Failed::new(ApiError::SessionEnded)),
+        }
     }
 
     /// Steps 3 and 4: the confirmed key of the household, once `core.db` has what it is to remember of it; none for a
@@ -453,6 +469,11 @@ impl Access {
                 Err(error) => return Err(error.into()),
             }
             let version = household_key.version();
+            match self.admit_as_wrapped(member).await? {
+                Admission::Stored => {}
+                Admission::Waits => return Ok((held.1.into_dek(), None)),
+                Admission::Refused => return Err(Failed::new(ApiError::SessionEnded)),
+            }
             core_db.raise_confirmed_version(member, version).await?;
             let left = self.left_in(&set);
             let (wrappers, opened) = held;

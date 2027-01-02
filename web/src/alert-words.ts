@@ -188,6 +188,14 @@ const FIELDS: { readonly [Each in Kind]: { readonly [Field in keyof AboutOf<Each
   "adults.wrong_passphrases_at_host": { member: MEMBER },
   "adults.adult_added": { member: MEMBER, in_name_of: AT_HOST, ...JOINED_WITH },
   "adults.addition_ended": { member: { shownAs: "member", titled: "alert.field.not_added" }, in_name_of: AT_HOST },
+  "adults.adult_admitted": { member: MEMBER, answered_by: { shownAs: "member", titled: "alert.field.answered_by" } },
+  "adults.addition_taken_over": { member: { shownAs: "member", titled: "alert.field.added" }, by: { shownAs: "doer" } },
+  "adults.adult_refused": {
+    member: { shownAs: "member", titled: "alert.field.refused" },
+    by: { shownAs: "doer" },
+    in_name_of: AT_HOST,
+    is_own: { shownAs: "flag", yes: "alert.field.answered" },
+  },
   "adults.member_suspended": {
     member: MEMBER,
     in_name_of: AT_HOST,

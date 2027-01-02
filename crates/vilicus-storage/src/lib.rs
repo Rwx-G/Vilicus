@@ -82,7 +82,7 @@ pub use core_db::{
     ClockRow, CoreStore, CoreTables, DeadlineId, DeadlineRow, DeviceRow, EnrollmentIntentRow,
     FormerDestinationId, FormerDestinationRow, KillSwitchRow, MemberRow, Moment, NewAlert,
     NewDeadline, PasskeyRow, PassphraseIntentRow, PrivateDestinationRow, PushDestinationRow,
-    PushId, PushTimeRow, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow, WipedText,
+    PushId, PushTimeRow, Refused, RowSeal, SetupChoiceRow, SuspensionId, SuspensionRow, WipedText,
     WrapperCounterRow, create_core, open_core,
 };
 pub use core_schema::{CORE_SCHEMA_VERSION, core_migrations};

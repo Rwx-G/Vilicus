@@ -625,6 +625,7 @@ fn what_was_typed_at_the_host_is_not_said_to_be_their_doing() {
         "member.unlock_from_host",
         "member.extend_unlock_from_host",
         "member.authorize_addition",
+        "member.authorize_refusal",
         "member.open_pairing",
         "member.add_device_from_host",
     ];
@@ -702,7 +703,7 @@ fn everybody_reads_that_everything_was_stopped() {
 #[test]
 fn what_the_core_locked_is_told_as_its_own_doing() {
     let log = Log::new("audit-view-itself");
-    for action in ["member.unlock_ended", "member.lock"] {
+    for action in ["member.unlock_ended", "member.admitted", "member.lock"] {
         log.plant(action, Some(ella()));
     }
     let view = log.read(None).expect("read");
@@ -711,6 +712,7 @@ fn what_the_core_locked_is_told_as_its_own_doing() {
         &told.expect("there").whose
     };
     assert_eq!(whose("member.unlock_ended"), &AuditedFor::Itself);
+    assert_eq!(whose("member.admitted"), &AuditedFor::Itself);
     assert_eq!(whose("member.lock"), &AuditedFor::Own);
 }
 

@@ -877,6 +877,41 @@ pub fn cancel_enrollment(
     write(wrappers, &set, &set_key, member, &changes)
 }
 
+/// Whether the household key is wrapped to `member`, in a set that `household_key` seals.
+pub(crate) fn is_admitted(
+    wrappers: &Wrappers,
+    household_key: &HouseholdKey,
+    core_copy: Option<u64>,
+    member: Id,
+) -> Result<bool> {
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
+    let access = set.household_access(member);
+    Ok(matches!(access, Some(HouseholdAccess::Active { .. })))
+}
+
+/// Removes every row of `member`, whom an adult refused before they were given the household key: `core.db` says so, and
+/// nothing here does. The key may be wrapped to them, if the Core ended before `core.db` had that they are admitted, and
+/// they never had it then. So this is no removal of a member who did, which takes a rotation.
+pub(crate) fn remove_refused(
+    wrappers: &mut Wrappers,
+    household_key: &HouseholdKey,
+    core_copy: Option<u64>,
+    member: Id,
+) -> Result<WrapperWrite> {
+    let set_key = household_key.wrapper_set_key()?;
+    let set = verified(wrappers, &set_key, core_copy, member)?;
+    let Some(from) = set.household_access(member) else {
+        return Err(MemberKeyRefused::NotAwaited);
+    };
+    let mut changes = set.key_removals(member);
+    changes.push(WrapperChange::RemoveHouseholdAccess {
+        member,
+        from: from.clone(),
+    });
+    write(wrappers, &set, &set_key, member, &changes)
+}
+
 /// Removes the row of `member`, whose enrollment nobody can go on with, if it never was done: what a
 /// restart or a lock left. Someone who enrolled since has keys that nothing else has, and is refused
 /// here ([`MemberKeyRefused::NotAwaited`]), by the very set that the write replaces.

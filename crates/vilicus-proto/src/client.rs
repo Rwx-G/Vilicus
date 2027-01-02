@@ -238,13 +238,14 @@ mod alert;
 pub mod sample;
 
 pub use alert::{
-    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer,
-    AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
-    AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
-    AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient, AboutRemovedServer,
-    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, AlertList,
-    AlertSubject, AlertToAdministrator, AlertToAdults, SeenAlert, SeenAlerts, ShownAccountChange,
-    ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutAdmittedAdult, AboutClocks,
+    AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
+    AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
+    AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
+    AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
+    AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject, AlertToAdministrator,
+    AlertToAdults, SeenAlert, SeenAlerts, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
+    ShownPartition, UnseenAlerts,
 };
 
 client_type! {
@@ -1040,6 +1041,57 @@ client_type! {
 }
 
 client_type! {
+    /// Until when an addition waits.
+    AdditionDelay {
+        /// It, on the clock of the server. While that clock is not trusted it may last longer.
+        ends_at: UtcMillis,
+    }
+}
+
+client_type! {
+    /// How far the addition of an adult is.
+    AdditionState [
+        /// The delay in which an adult may refuse them lasts.
+        Delay(AdditionDelay) => "delay",
+        /// The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest.
+        Unreached(AdditionDelay) => "unreached",
+        /// The delay goes on since an adult is suspended: until they are not any more, and then at the latest.
+        AdultSuspended(AdditionDelay) => "adult_suspended",
+        /// They are suspended. The delay begins anew once that is lifted.
+        Suspended => "suspended",
+        /// No adult answers for them since a suspension. They wait until one takes the addition over.
+        Orphaned => "orphaned",
+        /// The delay is over, and nobody said at the server that they are the person who was named.
+        Unchecked => "unchecked",
+        /// They are admitted at the next unlock of an adult.
+        Due => "due",
+    ]
+}
+
+client_type! {
+    /// An adult who was added, and has nothing of the household yet.
+    PendingAddition {
+        /// Who.
+        member: Id,
+        /// Their name, as it was given at the server.
+        name: String,
+        /// The name of the adult who answers for them. Absent for whoever waits themselves, and when that adult is no
+        /// member any more.
+        added_by: Option<String>,
+        /// Whether the reader is that adult.
+        is_own: bool,
+        /// Whether the reader may refuse them.
+        may_refuse: bool,
+        /// When they enrolled.
+        enrolled_at: UtcMillis,
+        /// Whether somebody said at the server that they are the person who was named.
+        is_checked: bool,
+        /// How far it is.
+        state: AdditionState,
+    }
+}
+
+client_type! {
     /// A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
     /// (D5, D214).
     ListedMember {
@@ -1051,6 +1103,22 @@ client_type! {
         is_suspended: bool,
         /// Whether they were added and wait to be admitted: they have no key of what the household shares yet.
         is_waiting: bool,
+    }
+}
+
+client_type! {
+    /// Every adult who was added and waits. An adult who waits sees themselves alone.
+    PendingAdditions {
+        /// They are in the order they were added.
+        additions: Vec<PendingAddition>,
+    }
+}
+
+client_type! {
+    /// An adult who was added, of whom another one decides.
+    AdditionToSettle {
+        /// Who.
+        member: Id,
     }
 }
 

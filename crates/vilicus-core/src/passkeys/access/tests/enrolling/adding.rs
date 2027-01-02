@@ -20,6 +20,8 @@ use crate::passkeys::access::unchecked::{UNCHECKED_SESSION, Unchecked};
 use crate::sockets::admin::AdminRefused;
 use crate::unlock::FirstFactor;
 
+mod admitting;
+
 const WRONG: &str = "quartz umbrella ninety candle";
 
 /// The passphrase of the one who is added.
@@ -283,7 +285,9 @@ impl Home {
         };
         assert_eq!((addition.member, addition.added_by), (member, by));
         assert!(addition.enrolled.is_some() && !addition.is_checked);
-        assert_eq!(addition.waits_since, addition.enrolled);
+        let [waits, enrolled] =
+            [addition.waits_since, addition.enrolled].map(|at| at.map(|at| at.wall));
+        assert_eq!(waits, enrolled);
         let access = self.access_of(member);
         assert!(matches!(
             access,

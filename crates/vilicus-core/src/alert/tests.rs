@@ -141,6 +141,30 @@ pub(super) fn samples() -> Vec<Alert> {
             by: ella(),
         }
         .into(),
+        AdultsAlert::AdultAdmitted {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
+        AdultsAlert::AdditionTakenOver {
+            member: noe(),
+            by: ella(),
+        }
+        .into(),
+        AdultsAlert::AdultRefused {
+            member: noe(),
+            by: ella(),
+            is_own: false,
+            from_host: false,
+        }
+        .into(),
+        AdultsAlert::AdultRefused {
+            member: noe(),
+            by: ella(),
+            is_own: true,
+            from_host: true,
+        }
+        .into(),
         AdultsAlert::MemberSuspended {
             member: ella(),
             by: ella(),

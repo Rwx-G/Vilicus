@@ -144,6 +144,8 @@ export type ErrorCode =
   | "setup.other_household"
   | "private_destination.too_many"
   | "private_destination.unknown"
+  | "member_addition.over"
+  | "member_addition.admitted"
   | "audit_sink.url"
   | "audit_sink.unknown"
   | "audit_log.unread"
@@ -254,6 +256,8 @@ export type ErrorMessageKey =
   | "error.setup.other_household"
   | "error.private_destination.too_many"
   | "error.private_destination.unknown"
+  | "error.member_addition.over"
+  | "error.member_addition.admitted"
   | "error.audit_sink.url"
   | "error.audit_sink.unknown"
   | "error.audit_log.unread"
@@ -977,6 +981,64 @@ export interface DestinationToRemove {
   readonly port: Uint16;
 }
 
+/** Until when an addition waits. */
+export interface AdditionDelay {
+  /** It, on the clock of the server. While that clock is not trusted it may last longer. */
+  readonly ends_at: Timestamp;
+}
+
+/** How far the addition of an adult is. */
+export type AdditionState =
+  /** The delay in which an adult may refuse them lasts. */
+  | { readonly kind: "delay"; readonly value: AdditionDelay }
+  /** The delay goes on since the notifications of an adult do not arrive: until they do, and then at the latest. */
+  | { readonly kind: "unreached"; readonly value: AdditionDelay }
+  /** The delay goes on since an adult is suspended: until they are not any more, and then at the latest. */
+  | { readonly kind: "adult_suspended"; readonly value: AdditionDelay }
+  /** They are suspended. The delay begins anew once that is lifted. */
+  | { readonly kind: "suspended" }
+  /** No adult answers for them since a suspension. They wait until one takes the addition over. */
+  | { readonly kind: "orphaned" }
+  /** The delay is over, and nobody said at the server that they are the person who was named. */
+  | { readonly kind: "unchecked" }
+  /** They are admitted at the next unlock of an adult. */
+  | { readonly kind: "due" };
+
+/** An adult who was added, and has nothing of the household yet. */
+export interface PendingAddition {
+  /** Who. */
+  readonly member: Id;
+  /** Their name, as it was given at the server. */
+  readonly name: string;
+  /**
+   * The name of the adult who answers for them. Absent for whoever waits themselves, and when that adult is no
+   * member any more.
+   */
+  readonly added_by?: string;
+  /** Whether the reader is that adult. */
+  readonly is_own: boolean;
+  /** Whether the reader may refuse them. */
+  readonly may_refuse: boolean;
+  /** When they enrolled. */
+  readonly enrolled_at: Timestamp;
+  /** Whether somebody said at the server that they are the person who was named. */
+  readonly is_checked: boolean;
+  /** How far it is. */
+  readonly state: AdditionState;
+}
+
+/** Every adult who was added and waits. An adult who waits sees themselves alone. */
+export interface PendingAdditions {
+  /** They are in the order they were added. */
+  readonly additions: ReadonlyArray<PendingAddition>;
+}
+
+/** An adult who was added, of whom another one decides. */
+export interface AdditionToSettle {
+  /** Who. */
+  readonly member: Id;
+}
+
 /**
  * A member as the instance admin sees them: who they are and how their account stands, and nothing of what is theirs
  * (D5, D214).
@@ -1185,6 +1247,7 @@ export type SuspensionCause =
 
 export type DeadlineKind =
   | "adult_veto"
+  | "adult_veto_cap"
   | "recovery_wait"
   | "recovery_cap"
   | "request_expiry"
@@ -1350,6 +1413,34 @@ export interface AboutEndedAddition {
   readonly in_name_of: ShownMember;
 }
 
+/** An alert about an adult who was admitted to the household. */
+export interface AboutAdmittedAdult {
+  /** The new member. */
+  readonly member: ShownMember;
+  /** The adult who answered for them: who added them, or took that over. */
+  readonly answered_by: ShownMember;
+}
+
+/** An alert about an addition that another adult answers for. */
+export interface AboutTakenOverAddition {
+  /** Who was added. */
+  readonly member: ShownMember;
+  /** Who took it over, with a passkey. */
+  readonly by: ShownActor;
+}
+
+/** An alert about an adult who was added and refused: either by somebody, or in the name of an adult. */
+export interface AboutRefusedAdult {
+  /** Who was refused. */
+  readonly member: ShownMember;
+  /** Who did it, with a passkey. */
+  readonly by?: ShownActor;
+  /** The adult whose passphrase was typed at the host, which does not say who typed it. */
+  readonly in_name_of?: ShownMember;
+  /** Whether that adult was the one who answered for them. */
+  readonly is_own: boolean;
+}
+
 /** An alert about a member who was suspended at the host. */
 export interface AboutSuspension {
   /** The member. */
@@ -1483,6 +1574,12 @@ export type AlertToAdults =
   | { readonly kind: "adult_added"; readonly value: AboutAddedAdult }
   /** An adult was being added, and is not. */
   | { readonly kind: "addition_ended"; readonly value: AboutEndedAddition }
+  /** An adult who was added is admitted to the household. */
+  | { readonly kind: "adult_admitted"; readonly value: AboutAdmittedAdult }
+  /** An adult took over the addition of somebody. */
+  | { readonly kind: "addition_taken_over"; readonly value: AboutTakenOverAddition }
+  /** An adult refused somebody who was added. */
+  | { readonly kind: "adult_refused"; readonly value: AboutRefusedAdult }
   /** A member was suspended. */
   | { readonly kind: "member_suspended"; readonly value: AboutSuspension }
   /** Root is about to change where Vilicus listens. */
@@ -1965,6 +2062,12 @@ export const routes = {
   namePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/name", takesId: false, changesState: true, inSession: true },
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   removePrivateDestination: { method: "POST", path: "/api/v1/private-destinations/remove", takesId: false, changesState: true, inSession: true },
+  /** The adults who were added and wait, for the adults of the household and for who waits. */
+  pendingAdditions: { method: "GET", path: "/api/v1/additions", takesId: false, changesState: false, inSession: true },
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  refuseAddition: { method: "POST", path: "/api/v1/additions/refuse", takesId: false, changesState: true, inSession: true },
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  takeOverAddition: { method: "POST", path: "/api/v1/additions/take-over", takesId: false, changesState: true, inSession: true },
   /** The members, for the instance admin. */
   members: { method: "GET", path: "/api/v1/members", takesId: false, changesState: false, inSession: true },
   /** The browsers and other devices that are paired with the member who asks. */
@@ -2110,6 +2213,10 @@ export interface Calls {
   readonly namePrivateDestination: Call<DestinationToName>;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: Call<DestinationToRemove>;
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  readonly refuseAddition: Call<AdditionToSettle>;
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  readonly takeOverAddition: Call<AdditionToSettle>;
   /** Removes one of them, with its sessions. It is done at once: it takes access away alone. */
   readonly removeDevice: Call<DeviceToRemove>;
   /**
@@ -2297,6 +2404,12 @@ export interface Answers {
   readonly namePrivateDestination: StepUpPrompt;
   /** Asks to take a private destination back. Nothing is changed before the instance admin confirmed it. */
   readonly removePrivateDestination: StepUpPrompt;
+  /** The adults who were added and wait, for the adults of the household and for who waits. */
+  readonly pendingAdditions: PendingAdditions;
+  /** Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it. */
+  readonly refuseAddition: StepUpPrompt;
+  /** Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it. */
+  readonly takeOverAddition: StepUpPrompt;
   /** The members, for the instance admin. */
   readonly members: MemberList;
   /** The browsers and other devices that are paired with the member who asks. */

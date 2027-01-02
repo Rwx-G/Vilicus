@@ -49,7 +49,7 @@ So that a suspended member comes back only with the agreement of the household a
 - Story 9.10: the row of `suspended_members` is what a lift removes; only `queue::active_adults` may ask for it, approve or veto. The devices stay removed, so the member pairs again. `access.tokens().resume(member)` follows the commit, while `known` is held, or they get no capability token before the next start. Once it is there, `vilicus member suspend`, packaging/README.md and R248 no longer say that this version has no way back
 - Story 10.2: `access.tokens().resume(member)` once the lift is stored, or no component can act for the member before the Core starts again
 - Story 9.10 (suspension)
-- Story 9.5: a suspension clears `waits_since` in `additions`. As a lift takes effect, in its transaction, every enrolled addition whose member or adder is the one it lifts waits from that moment on, whatever is there, if neither of the two is suspended then (D204, point 10)
+- Story 9.5: a suspension clears `waits_since` in `additions`. As a lift takes effect, in its transaction, every enrolled addition whose member or adder is the one it lifts waits from that moment on, whatever is there, if neither of the two is suspended then (D204, point 10). That starts the delay anew, all of it, through `Delays::answer_for_addition` with the adult who added them (D212, point 11). An addition that waited for the suspended one because they could have refused goes on by itself (D212, point 13)
 - Story 9.6 (delay and veto machinery)
 
 **References:**

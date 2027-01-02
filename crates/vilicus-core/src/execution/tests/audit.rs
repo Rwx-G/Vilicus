@@ -110,9 +110,13 @@ kinds!(
     MayAddAdult,
     AddAdult,
     CancelAddition,
+    MayRefuseAdult,
+    RefuseAdult,
     AddedMemberSignOut,
     AddedMemberSignedIn,
     AuthorizedAddition,
+    AuthorizedRefusal,
+    Admitted,
     Members,
     SuspendMember,
     KillSwitch,
@@ -180,6 +184,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Some(AdminRequest::MayAddAdult) => Kind::MayAddAdult,
             Some(AdminRequest::AddAdult { .. }) => Kind::AddAdult,
             Some(AdminRequest::CancelAddition) => Kind::CancelAddition,
+            Some(AdminRequest::MayRefuseAdult) => Kind::MayRefuseAdult,
+            Some(AdminRequest::RefuseAdult { .. }) => Kind::RefuseAdult,
             Some(AdminRequest::AddedMemberSignOut { .. }) => Kind::AddedMemberSignOut,
             Some(AdminRequest::AddedMemberSignedIn { .. }) => Kind::AddedMemberSignedIn,
             Some(AdminRequest::Members) => Kind::Members,
@@ -222,6 +228,8 @@ fn kind(event: &Recorded<'_>, request: Option<&AdminRequest>) -> Kind {
             Authentication::EnrollmentOpened => Kind::EnrollmentOpened,
             Authentication::PassphraseChanged => Kind::PassphraseChanged,
             Authentication::AuthorizedAddition => Kind::AuthorizedAddition,
+            Authentication::AuthorizedRefusal => Kind::AuthorizedRefusal,
+            Authentication::Admitted => Kind::Admitted,
         },
         Recorded::InSession { .. } => Kind::KillSwitch,
         Recorded::Confirmed { .. } => Kind::Confirmed,
@@ -549,6 +557,20 @@ impl Core {
                 self.wait(asked).expect_err("no member");
                 "member.add_adult"
             }
+            Kind::MayRefuseAdult => {
+                let asked = self.admin.answer(AdminRequest::MayRefuseAdult);
+                self.wait(asked).expect_err("nobody waits");
+                "member.may_refuse_adult"
+            }
+            Kind::RefuseAdult => {
+                let refuse = AdminRequest::RefuseAdult {
+                    by: ella(),
+                    member: ella(),
+                };
+                let asked = self.admin.answer_to(refuse, Some(secret_text("x")));
+                self.wait(asked).expect_err("nobody waits");
+                "member.refuse_adult"
+            }
             Kind::CancelAddition => {
                 let asked = self.admin.answer(AdminRequest::CancelAddition);
                 self.wait(asked).expect_err("nobody is added");
@@ -572,6 +594,11 @@ impl Core {
                 Authentication::AuthorizedAddition,
                 "member.authorize_addition",
             ),
+            Kind::AuthorizedRefusal => self.authenticate(
+                Authentication::AuthorizedRefusal,
+                "member.authorize_refusal",
+            ),
+            Kind::Admitted => self.authenticate(Authentication::Admitted, "member.admitted"),
             Kind::Members => {
                 let asked = self.admin.answer(AdminRequest::Members);
                 self.wait(asked).expect("answered");
@@ -837,6 +864,10 @@ fn read_by(kind: Kind) -> (bool, bool) {
         // Of whose passphrase was typed.
         | Kind::AddAdult
         | Kind::AuthorizedAddition
+        | Kind::RefuseAdult
+        | Kind::AuthorizedRefusal
+        // Of whoever was admitted.
+        | Kind::Admitted
         | Kind::Action
         | Kind::Refusal
         | Kind::Unlock
@@ -872,6 +903,7 @@ fn read_by(kind: Kind) -> (bool, bool) {
         // Every member, listed for root at the host.
         Kind::Members
         | Kind::MayAddAdult
+        | Kind::MayRefuseAdult
         // The command is about somebody who is not there, or not yet.
         | Kind::FindMember
         | Kind::MayEnrollFirst
@@ -940,6 +972,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::PassphraseChanged
             | Kind::KillSwitch
             | Kind::AuthorizedAddition
+            | Kind::AuthorizedRefusal
+            | Kind::Admitted
             | Kind::Confirmed => Principal::Member,
             Kind::Reaction | Kind::NotificationHeld | Kind::ChainCheck => Principal::Event,
             Kind::EgressRefusal | Kind::TokenRefusal => Principal::Plugin,
@@ -975,6 +1009,8 @@ fn each_kind_of_event_has_one_entry() {
             | Kind::MayAddAdult
             | Kind::AddAdult
             | Kind::CancelAddition
+            | Kind::MayRefuseAdult
+            | Kind::RefuseAdult
             | Kind::AddedMemberSignOut
             | Kind::AddedMemberSignedIn
             | Kind::Members

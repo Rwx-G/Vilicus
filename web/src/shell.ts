@@ -28,6 +28,7 @@ import "./enroll-passphrase.ts";
 import { proveSession, signIn } from "./passkey.ts";
 import { newMember, otherDestination, proofView, replaceCode, sessionView, signedOut, signInView, triesUsed, unproven } from "./session.ts";
 import { administratorBack, administratorMade, firstSignInView, named, otherName, setupView } from "./setup.ts";
+import "./additions.ts";
 import "./admin-recovery.ts";
 import "./alerts.ts";
 import "./audit-log.ts";
@@ -595,15 +596,16 @@ class Shell extends Component {
   };
 
   private async focusTitle(): Promise<void> {
-    const pages = "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-alerts, vilicus-profile, vilicus-devices";
+    const pages =
+      "vilicus-member-list, vilicus-private-destinations, vilicus-audit-sink, vilicus-audit-log, vilicus-additions, vilicus-alerts, vilicus-profile, vilicus-devices";
     const page = this.renderRoot.querySelector<Component>(pages);
     await page?.updateComplete;
     (page ?? this).renderRoot.querySelector("h1")?.focus();
   }
 
   /**
-   * What the page of the address is for who is there: that of the instance admin once the setup is done, none for
-   * another member, that of a member for them alone, and for anybody else what the home page says, until it says who they are.
+   * What the page of the address is for who is there: that of the instance admin once the setup is done, and that of a
+   * member. It is none for the other of the two, and for anybody else what the home page says, until it says who they are.
    */
   private get shown(): Page {
     if (this.page === "devices") {
@@ -615,13 +617,13 @@ class Shell extends Component {
     if (this.page === "alerts") {
       return this.isAdmin || this.isOfMember ? "alerts" : "home";
     }
-    if (this.isAdmin || !(this.page === "audit_log" || Object.hasOwn(ADMIN_PAGES, this.page))) {
-      return this.page;
+    const isOfAdmin = Object.hasOwn(ADMIN_PAGES, this.page);
+    // The audit log is there for both.
+    const isOfMember = this.page === "additions" || (this.page === "audit_log" && !this.isAdmin);
+    if ((isOfAdmin && this.isOfMember) || (isOfMember && this.isAdmin)) {
+      return "not_found";
     }
-    if (this.page === "audit_log") {
-      return this.isOfMember ? this.page : "home";
-    }
-    return this.isOfMember ? "not_found" : "home";
+    return (isOfAdmin && !this.isAdmin) || (isOfMember && !this.isOfMember) ? "home" : this.page;
   }
 
   /** Whether it is the instance admin who is there, with the setup done. */
@@ -680,6 +682,8 @@ class Shell extends Component {
         return "profile.title";
       case "not_found":
         return "page.not_found";
+      case "additions":
+        return "additions.title";
       case "alerts":
         return "alerts.list.title";
       case "audit_log":
@@ -751,6 +755,9 @@ class Shell extends Component {
                 .whenTold=${this.hearStopped}
               ></vilicus-kill-switch-notice>
               <vilicus-clock-notice .isAdmin=${this.isAdmin}></vilicus-clock-notice>`
+          : nothing}
+        ${this.isOfMember && (this.isOfInstance || this.page === "not_found") && this.shown !== "additions"
+          ? html`<vilicus-additions-notice .member=${this.instance.own} @click=${this.follow}></vilicus-additions-notice>`
           : nothing}
         ${this.isSignedIn && this.shown !== "profile"
           ? html`<vilicus-account-notice
@@ -847,6 +854,11 @@ class Shell extends Component {
       case "audit_sink":
         return html`
           <vilicus-audit-sink></vilicus-audit-sink>
+          <p>${this.linkTo("/", "not_found.home")}</p>
+        `;
+      case "additions":
+        return html`
+          <vilicus-additions .member=${this.instance.own}></vilicus-additions>
           <p>${this.linkTo("/", "not_found.home")}</p>
         `;
       case "audit_log":
@@ -1047,6 +1059,7 @@ class Shell extends Component {
 
   private leavingSession(): TemplateResult {
     return html`
+      <p>${this.linkTo("/additions", "additions.title")}</p>
       <button type="button" class="other" @click=${this.signOut}>${text("action.sign_out")}</button>
     `;
   }

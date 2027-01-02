@@ -63,12 +63,14 @@ impl Admitted {
 /// alone, so whoever sits there may ask for it, as for the end of the session. The kill switch does too.
 const fn terms(request: &SessionRequest) -> (Need, bool) {
     match request {
-        // The page looks at the clock, at the kill switch and at how many alerts there are by itself, on every page.
+        // The page looks at the clock, at the kill switch, at how many alerts there are and at who waits by itself, on every
+        // page.
         SessionRequest::State
         | SessionRequest::Changes
         | SessionRequest::Clock
         | SessionRequest::KillSwitch
-        | SessionRequest::UnseenAlerts => (Need::Proof, false),
+        | SessionRequest::UnseenAlerts
+        | SessionRequest::PendingAdditions => (Need::Proof, false),
         SessionRequest::SessionId
         | SessionRequest::ProofChallenge
         | SessionRequest::Prove(_)
@@ -105,6 +107,8 @@ const fn terms(request: &SessionRequest) -> (Need, bool) {
         | SessionRequest::RemoveDevice(_)
         | SessionRequest::NameDestination(_)
         | SessionRequest::RemoveDestination(_)
+        | SessionRequest::RefuseAddition(_)
+        | SessionRequest::TakeOverAddition(_)
         | SessionRequest::AuditSink
         | SessionRequest::SetAuditSink(_)
         | SessionRequest::RemoveAuditSink(_)
@@ -175,6 +179,9 @@ impl Of {
             | SessionRequest::RemoveDevice(_)
             | SessionRequest::NameDestination(_)
             | SessionRequest::RemoveDestination(_)
+            | SessionRequest::PendingAdditions
+            | SessionRequest::RefuseAddition(_)
+            | SessionRequest::TakeOverAddition(_)
             | SessionRequest::AuditSink
             | SessionRequest::SetAuditSink(_)
             | SessionRequest::RemoveAuditSink(_)

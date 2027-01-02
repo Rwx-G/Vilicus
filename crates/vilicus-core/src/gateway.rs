@@ -546,6 +546,9 @@ impl GatewayService {
             | SessionRequest::ChangePassphrase(_)
             | SessionRequest::ConfirmNewRecoverySecret(_)
             | SessionRequest::PrivateDestinations
+            | SessionRequest::PendingAdditions
+            | SessionRequest::RefuseAddition(_)
+            | SessionRequest::TakeOverAddition(_)
             | SessionRequest::Members
             | SessionRequest::Devices
             | SessionRequest::RemoveDevice(_)
@@ -637,6 +640,21 @@ impl GatewayService {
                     .map(GatewayReply::ToConfirm)
                     .map_err(|refused| refused.to_client_error())
             }
+            SessionRequest::PendingAdditions => access
+                .pending_additions(&by)
+                .await
+                .map(GatewayReply::PendingAdditions)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::RefuseAddition(asked) => access
+                .begin_refusal(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
+            SessionRequest::TakeOverAddition(asked) => access
+                .begin_taking_over(&by, asked)
+                .await
+                .map(GatewayReply::ToConfirm)
+                .map_err(|refused| refused.to_client_error()),
             SessionRequest::Members => member_list::list(&access, &by)
                 .await
                 .map(GatewayReply::Members)

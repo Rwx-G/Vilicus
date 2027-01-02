@@ -252,6 +252,9 @@ stored! {
         DevicePaired = "device_paired" { member, passkeys, devices, at },
         AdultAdded = "adult_added" { member, by, passkeys, devices },
         AdditionEnded = "addition_ended" { member, by },
+        AdultAdmitted = "adult_admitted" { member, by },
+        AdditionTakenOver = "addition_taken_over" { member, by },
+        AdultRefused = "adult_refused" { member, by, is_own, from_host },
         MemberSuspended = "member_suspended" { member, by, passkeys, devices, at },
         KillSwitchTriggered = "kill_switch_triggered" { member, from_host, at },
         KillSwitchLifted = "kill_switch_lifted" { by, at },
@@ -356,8 +359,8 @@ impl Alert {
         }
     }
 
-    /// Whether it is about `member`. Whoever waits to be admitted to the household is shown these alone, so a kind that is
-    /// not named here is withheld from them.
+    /// Whether it is about `member`. Whoever waits to be admitted to the household is shown these alone, so every kind is
+    /// named here.
     pub(crate) fn is_about(&self, member: Id) -> bool {
         let Self::EveryAdult(alert) = self else {
             return false;
@@ -369,6 +372,8 @@ impl Alert {
             | AdultsAlert::WrongPassphrasesAtHost { member: about }
             | AdultsAlert::AdultAdded { member: about, .. }
             | AdultsAlert::AdditionEnded { member: about, .. }
+            | AdultsAlert::AdultAdmitted { member: about, .. }
+            | AdultsAlert::AdultRefused { member: about, .. }
             | AdultsAlert::DevicePaired { member: about, .. }
             | AdultsAlert::AccountChanged {
                 member: Some(about),
@@ -379,7 +384,31 @@ impl Alert {
                 ..
             }
             | AdultsAlert::MemberSuspended { member: about, .. } => *about == member,
-            _ => false,
+            // Whoever waits would learn that an adult was suspended, and could make use of it (D212).
+            AdultsAlert::AdditionTakenOver { .. } => false,
+            AdultsAlert::WrappersRefused
+            | AdultsAlert::SecurityDelaysSuspended { .. }
+            | AdultsAlert::SuspensionAcknowledged { .. }
+            | AdultsAlert::WrappersMissing
+            | AdultsAlert::WrappersUnchecked
+            | AdultsAlert::WrapperWriteMissing
+            | AdultsAlert::CoreDbBehind
+            | AdultsAlert::CertificateExpiring { .. }
+            | AdultsAlert::AuditChainBroken
+            | AdultsAlert::PrivateDestinationNamed { .. }
+            | AdultsAlert::PrivateDestinationRemoved { .. }
+            | AdultsAlert::AuditSinkSet { .. }
+            | AdultsAlert::AuditSinkRemoved { .. }
+            | AdultsAlert::AuditSinkUnreached { .. }
+            | AdultsAlert::AdministratorRecovered { .. }
+            | AdultsAlert::AdminCodeReplacing { .. }
+            | AdultsAlert::AdministratorUnchecked { .. }
+            | AdultsAlert::AccountChanged { member: None, .. }
+            | AdultsAlert::KillSwitchTriggered { member: None, .. }
+            | AdultsAlert::KillSwitchLifted { .. }
+            | AdultsAlert::ExposureChanged { .. }
+            | AdultsAlert::ExposureChanging { .. }
+            | AdultsAlert::ExposureUnknown { .. } => false,
         }
     }
 

@@ -410,7 +410,7 @@ export const fr = {
   "profile.passphrase": "Elle déverrouille tes données. Si quelqu’un peut la connaître, change-la maintenant.",
   "profile.passphrase.locked": "Pour la changer, déverrouille d’abord tes données, sur la page d’accueil.",
   "profile.passphrase.not_admitted":
-    "Tu ne peux pas encore la changer. Ce sera possible quand un autre adulte t’aura ouvert ce que le foyer partage.",
+    "Tu ne peux pas encore la changer. Ce sera possible quand tu auras ce que le foyer partage\u202f: «\u202fAdultes ajoutés\u202f» dit où ça en est.",
   "profile.passphrase.not_admitted.meanwhile":
     "Si tu crains que quelqu’un la connaisse, demande à un autre adulte de suspendre ton compte sur le serveur. Plus personne ne pourra alors se connecter à ta place, et toi non plus. Tes données restent. Cette version de Vilicus ne sait pas encore mettre fin à une suspension.",
   "profile.destination": "Tes alertes",
@@ -464,7 +464,7 @@ export const fr = {
     "Ta clé reste la même. Si quelqu’un a quand même une copie du serveur et la phrase secrète que tu as maintenant, il peut ouvrir tes données avec, même ce que tu ajouteras plus tard.",
   "member.unlocked": "Cette version de Vilicus n’a encore rien d’autre à montrer.",
   "member.unlocked.until": "Tes données sont déverrouillées jusqu’au {until:instant}. Si le serveur redémarre, elles se verrouillent plus tôt.",
-  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: cette version de Vilicus ne sait pas encore le faire.",
+  "member.no_household": "Tu as tes propres données. Ce que le foyer partage ne t’est pas encore ouvert\u202f: les adultes ont d’abord au moins un jour pour te refuser. «\u202fAdultes ajoutés\u202f» dit où ça en est.",
   "member.locked": "Tes données sont verrouillées",
   "member.locked.explanation": "Ta phrase secrète les déverrouille, pour la durée que tu choisis. D’ici là, personne ne peut les lire ni les modifier, et ce que Vilicus fait pour toi avec elles attend. Les alertes te parviennent quand même.",
   "unlock.how_long": "Déverrouillées pendant",
@@ -857,6 +857,61 @@ export const fr = {
     "Les délais reprennent alors. Aucun ne raccourcit\u202f: chacun prend toujours tout son temps. Si l’horloge est corrigée plus tard, la question te sera posée à nouveau.",
   "clock.confirm.own": "L’un de ces délais concerne une chose que tu as demandée. Chaque adulte en est prévenu.",
   "clock.confirm.told": "Chaque adulte est prévenu que c’est toi. Le journal d’audit le garde.",
+  "additions.title": "Adultes ajoutés",
+  "additions.explanation":
+    "Un adulte ajouté reçoit ce que le foyer partage au bout d’un jour au moins, quand un autre adulte déverrouille. D’ici là, chaque adulte peut refuser cette personne.",
+  "additions.none": "Personne n’attend.",
+  "additions.notice": "Une personne a été ajoutée comme adulte et attend",
+  "additions.notice.look": "Voir cet ajout, et refuser cette personne si besoin",
+  "additions.yours": "Ton ajout à ce foyer est en attente\u202f: tu n’as pas encore ce qu’il partage",
+  "additions.by": "Répond de cette personne",
+  "additions.by_you":
+    "Tu réponds de cette personne\u202f: l’ajout a été fait sur le serveur avec ta phrase secrète, ou tu l’as repris à ton compte. Si ce n’était pas toi, annule-le maintenant et change ta phrase secrète.",
+  "additions.since": "Inscription le {when:instant}.",
+  "additions.delay": "Un refus est possible au moins jusqu’au {until:instant}.",
+  "additions.unreached":
+    "Les notifications d’un adulte n’arrivent pas, donc il reste plus de temps pour refuser\u202f: jusqu’à ce qu’elles arrivent, et en principe au plus tard jusqu’au {until:instant}.",
+  "additions.adult_suspended":
+    "Un adulte est suspendu et ne peut pas refuser, donc il reste plus de temps\u202f: en principe jusqu’au {until:instant}, ou jusqu’à la fin de cette suspension.",
+  "additions.delay.yours":
+    "Un adulte peut te refuser pendant un certain temps, en principe au plus tard jusqu’au {until:instant}. Ensuite, tu reçois ce partage quand un autre adulte déverrouille.",
+  "additions.suspended":
+    "Cette personne est suspendue et ne reçoit rien. Si elle ne doit pas revenir, refuse-la\u202f: c’est définitif.",
+  "additions.orphaned":
+    "Depuis une suspension, aucun adulte ne répond de cette personne. Elle ne reçoit rien tant qu’un adulte ne reprend pas cet ajout à son compte.",
+  "additions.orphaned.yours":
+    "Aucun adulte ne répond de toi pour le moment. Demande à un adulte de reprendre ton ajout à son compte dans Vilicus.",
+  "additions.unchecked":
+    "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien la personne nommée. Elle ne reçoit rien avant.",
+  "additions.unchecked.yours":
+    "Le délai est passé, mais personne n’a confirmé sur le serveur que c’est bien toi. Demande à la personne qui a fait ton ajout.",
+  "additions.not_checked": "Personne n’a encore confirmé sur le serveur que c’est bien la personne nommée.",
+  "additions.due":
+    "Le délai est passé\u202f: cette personne reçoit ce que le foyer partage dès qu’un adulte déverrouille, mais pas tant que tout est arrêté. D’ici là, un refus reste possible.",
+  "additions.due.yours":
+    "Le délai est passé\u202f: tu reçois ce que le foyer partage quand un autre adulte déverrouille, mais pas tant que tout est arrêté. Si tes données sont alors déverrouillées, verrouille-les puis déverrouille-les.",
+  "additions.refuse": "Refuser cette personne",
+  "additions.take_back": "Annuler cet ajout",
+  "additions.confirm": "Tu refuses cette personne, qui a été ajoutée au foyer\u202f:",
+  "additions.confirm.own": "Tu annules l’ajout de cette personne\u202f:",
+  "additions.take_over": "Reprendre cet ajout à mon compte",
+  "additions.confirm.over": "Tu réponds désormais de cette personne\u202f:",
+  "additions.confirm.over.next":
+    "Chaque adulte a de nouveau 24\u00a0heures au moins pour la refuser. Ensuite, elle reçoit ce que le foyer partage, une fois son identité confirmée sur le serveur et quand un adulte déverrouille. Ne confirme que si tu sais qui c’est.",
+  "additions.confirm.lost":
+    "Sa session se ferme tout de suite et elle ne peut plus se connecter. Ce qu’elle a enregistré depuis son inscription est perdu pour de bon. Elle n’a jamais rien eu du foyer.",
+  "additions.confirm.keys": "Ses clés sont effacées du serveur la prochaine fois qu’un adulte déverrouille.",
+  "additions.confirm.told": "Chaque adulte apprend que c’est toi. Le journal d’audit le garde.",
+  "additions.refused.done": "Sa session est fermée et elle ne peut plus se connecter. Elle ne reçoit rien du foyer.",
+  "additions.refused.not_done":
+    "Cette personne n’a pas été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si personne d’autre ne l’a refusée, elle a maintenant ce que le foyer partage\u202f: fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "additions.refused.in_doubt":
+    "On ne sait pas encore si cette personne a été refusée. Reviens à la liste pour voir si elle attend encore. Sinon, et si aucune alerte ne dit qu’elle a été refusée, elle a maintenant ce que le foyer partage\u202f: fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "additions.taken_over.done": "Tu réponds maintenant de cette personne, et le délai pour la refuser a recommencé.",
+  "additions.taken_over.not_done":
+    "Tu n’as pas repris cet ajout à ton compte. Reviens à la liste pour voir où il en est.",
+  "additions.taken_over.in_doubt":
+    "On ne sait pas encore si c’est fait. Reviens à la liste pour voir si cette personne attend encore, et où en est l’ajout.",
   "audit.title": "Ce que le journal d’audit dit de toi",
   "audit.explanation": "Vilicus note ce qui est fait avec lui, que ce soit fait ou refusé. Tu vois ici ce que tu as fait, ce qui a été fait pour toi ou en ton nom, et ce qui concerne toute l’instance. Ce qui concerne un autre membre n’est pas montré, ni ce que les autres ont fait dans les données du foyer, ni ce que Vilicus ne peut rattacher à personne.",
   "audit.locked": "Cela fait partie de tes données, qui sont verrouillées. Déverrouille-les sur la page d’accueil, puis reviens.",
@@ -912,6 +967,12 @@ export const fr = {
   "audit.did.member.add_adult": "Commencer l’ajout d’un adulte",
   "audit.did.member.authorize_addition": "Autoriser l’ajout d’un adulte",
   "audit.did.member.cancel_addition": "Arrêter l’ajout d’un adulte",
+  "audit.did.member.refuse_addition": "Refuser un adulte ajouté",
+  "audit.did.member.take_over_addition": "Reprendre l’ajout d’un adulte à son compte",
+  "audit.did.member.admitted": "Recevoir ce que le foyer partage",
+  "audit.did.member.may_refuse_adult": "Demander qui peut être refusé",
+  "audit.did.member.refuse_adult": "Commencer à refuser un adulte",
+  "audit.did.member.authorize_refusal": "Autoriser le refus d’un adulte",
   "audit.did.member.sign_added_out": "Déconnecter l’adulte ajouté",
   "audit.did.member.added_signed_in": "Vérifier que l’adulte ajouté s’est connecté",
   "audit.did.member.lock": "Verrouiller les données d’un membre",
@@ -1129,6 +1190,10 @@ export const fr = {
   "alert.field.not_public": "Sans adresse qu’on puisse joindre depuis internet.",
   "alert.field.overlay": "Aussi par un réseau superposé, comme Tailscale.",
   "alert.field.not_added": "Qui devait être ajouté",
+  "alert.field.added": "Qui a été ajouté",
+  "alert.field.refused": "Qui a été refusé",
+  "alert.field.answered_by": "Qui répondait de cette personne",
+  "alert.field.answered": "C’est l’adulte qui répondait de cette personne.",
   "alert.field.stuck_consumer": "Ce qui ne se termine pas",
   "alert.field.recipient": "Les notifications de",
   "alert.field.server": "Serveur, sous le nom tapé par l’administration",
@@ -1233,13 +1298,22 @@ export const fr = {
     "Si ce n’était pas ce membre, quelqu’un qui contrôle le serveur essaie de deviner ce qui déverrouille ses données. Cherche qui c’est.",
   "alert.adults.adult_added": "Un autre adulte a été ajouté au foyer",
   "alert.adults.adult_added.do":
-    "Cette personne n’a encore aucune donnée du foyer. Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait. Si ce n’est pas lui, quelqu’un peut agir à sa place sur le serveur\u202f: coupe le serveur du réseau et cherche qui. «\u202fsudo vilicus member suspend\u202f» sur le serveur empêche la nouvelle personne d’entrer.",
+    "Cette personne n’a encore aucune donnée du foyer. Chaque adulte peut la refuser, pendant un jour au moins\u202f: sous «\u202fAdultes ajoutés\u202f», ou sur le serveur avec «\u202fsudo vilicus member veto\u202f». Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait. Si ce n’est pas lui, quelqu’un peut agir à sa place sur le serveur\u202f: refuse la nouvelle personne, coupe le serveur du réseau et cherche qui.",
   "alert.adults.addition_ended": "Finalement, quelqu’un n’a pas été ajouté au foyer",
   "alert.adults.addition_ended.do":
     "Le délai était passé, les données du membre qui faisait l’ajout ont été verrouillées, ou Vilicus s’est arrêté. Pour faire cet ajout quand même, il faut recommencer sur le serveur.",
+  "alert.adults.adult_admitted": "Un adulte ajouté est admis dans le foyer",
+  "alert.adults.adult_admitted.do":
+    "Personne ne l’a refusé à temps. Cet adulte a ce que le foyer partage dès qu’il déverrouille à nouveau. S’il ne doit pas l’avoir, fais-le suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
+  "alert.adults.addition_taken_over": "Un adulte a repris un ajout à son compte",
+  "alert.adults.addition_taken_over.do":
+    "Depuis une suspension, aucun adulte ne répondait de cette personne. Le délai pour la refuser a recommencé\u202f: «\u202fAdultes ajoutés\u202f» dit jusqu’à quand.",
+  "alert.adults.adult_refused": "Une personne ajoutée au foyer a été refusée",
+  "alert.adults.adult_refused.do":
+    "Elle ne peut plus se connecter et n’a rien reçu de ce que le foyer partage. Ce qu’elle a enregistré est perdu. Pour l’ajouter quand même, il faut recommencer sur le serveur. Si personne ne t’en a parlé, demande à l’adulte nommé ici si c’était bien lui.",
   "alert.adults.member_suspended": "Un membre est suspendu",
   "alert.adults.member_suspended.do":
-    "Ses sessions sont terminées partout, et ce membre ne peut plus entrer avant la fin de la suspension, que cette version ne sait pas encore lever. Aucune de ses données n’est perdue. Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait\u202f: quelqu’un d’autre l’a peut-être fait sur le serveur.",
+    "Ses sessions sont terminées partout, et ce membre ne peut plus entrer avant la fin de la suspension, que cette version ne sait pas encore lever. Aucune de ses données n’est perdue. Une personne que ce membre a ajoutée attend qu’un autre adulte reprenne l’ajout à son compte, sous «\u202fAdultes ajoutés\u202f». Si personne ne t’en a parlé, demande au membre au nom de qui c’est fait\u202f: quelqu’un d’autre l’a peut-être fait sur le serveur.",
   "alert.adults.exposure_changing": "L’endroit d’où on peut joindre Vilicus va changer",
   "alert.adults.exposure_changing.do":
     "Une autre alerte dit ensuite d’où on peut le joindre. Si elle ne vient pas, ou si personne ne t’a parlé de ce changement, demande qui a accès au serveur.",
@@ -1528,6 +1602,10 @@ export const fr = {
   "error.unlock.window": "Tes données peuvent rester déverrouillées un jour au plus. Choisis une durée plus courte.",
   "error.unlock.keys_refused": "Les clés sur le serveur ne sont pas celles que Vilicus a écrites. Tes données restent verrouillées, quelle que soit la phrase secrète, et chaque adulte en est averti. Demande à la personne qui administre Vilicus.",
   "error.setup.other_household": "Les fichiers du serveur ont un foyer que Vilicus ne connaît pas. Personne ne peut être ajouté avant que tous les fichiers d’une même sauvegarde soient remis en place.",
+  "error.member_addition.over":
+    "Cette personne n’attend plus\u202f: quelqu’un l’a refusée, ou a repris son ajout à son compte.",
+  "error.member_addition.admitted":
+    "Cette personne a été admise entre-temps et a ce que le foyer partage. Si elle ne doit pas l’avoir, fais-la suspendre sur le serveur avec «\u202fsudo vilicus member suspend\u202f».",
   "error.kill_switch.not_kept": "Tout est arrêté, mais le serveur n’a pas pu l’enregistrer\u202f: cela tient jusqu’au prochain redémarrage de Vilicus, et personne n’a été prévenu. Essaie encore une fois.",
   "error.kill_switch.changed": "Cela a changé entre-temps. Regarde à nouveau.",
   "error.kill_switch.not_theirs": "Seul un adulte peut laisser les assistants agir à nouveau. Demande à l’un d’eux.",
@@ -1544,7 +1622,7 @@ export const fr = {
   "error.passkey.confirms_itself":
     "Tu as confirmé avec la clé d’accès que tu veux retirer. Recommence, et confirme avec une autre\u202f: c’est elle qui reste, elle doit donc fonctionner.",
   "error.passphrase.not_admitted":
-    "Tu ne peux changer ta phrase secrète que quand un autre adulte t’a ouvert ce que le foyer partage. Rien n’a changé.",
+    "Tu ne peux changer ta phrase secrète que quand tu as ce que le foyer partage. «\u202fAdultes ajoutés\u202f» dit où ça en est. Rien n’a changé.",
   "error.passphrase.no_room":
     "Le serveur n’a pas assez de place sur son disque pour changer tes clés. Rien n’a changé. Préviens la personne qui s’en occupe.",
   "error.account.being_checked": "Ta clé d’accès, ou ce navigateur, doit encore être vérifiée sur le serveur. Termine d’abord cela là-bas, puis reviens.",

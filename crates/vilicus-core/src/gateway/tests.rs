@@ -443,8 +443,10 @@ fn no_get_of_the_client_api_changes_anything() {
         else {
             panic!("no response to {}", route.path);
         };
-        // There is no record with external content yet, and no name was chosen.
-        let is_not_there = (route.takes_id && route.needs_session) || route.at_chosen_name;
+        // There is no record with external content yet, no name was chosen, and nobody is a member.
+        let is_not_there = (route.takes_id && route.needs_session)
+            || route.at_chosen_name
+            || route.path.ends_with("/additions");
         match result {
             Err(refused) if is_not_there => {
                 // Nor was a page of the audit log given.

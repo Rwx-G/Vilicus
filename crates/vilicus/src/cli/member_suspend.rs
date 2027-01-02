@@ -11,6 +11,7 @@ use vilicus_core::host_cli::{
 use super::HostCommand;
 use super::finish::is_refused;
 use super::host::{Failure, Host};
+use super::member_veto::VETO;
 
 pub(crate) const SUSPEND: HostCommand = HostCommand {
     noun: "member",
@@ -89,8 +90,16 @@ fn suspend(host: &mut dyn Host) -> Result<(), Failure> {
         }
         Err(failure) => return Err(in_words(failure)),
     };
+    let for_good = if member.is_adult {
+        String::new()
+    } else {
+        format!(
+            "They were not admitted to the household yet, and are not while this lasts. To end their addition for good, \
+             with what they stored: `sudo vilicus {VETO}`.\n"
+        )
+    };
     host.say(&format!(
-        "{who} is suspended: signed out everywhere, their data locked. Every adult is told, {who} as well.\n{late}"
+        "{who} is suspended: signed out everywhere, their data locked. Every adult is told, {who} as well.\n{for_good}{late}"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the member is suspended", error),

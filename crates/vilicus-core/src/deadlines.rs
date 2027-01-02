@@ -82,8 +82,9 @@ use vilicus_storage::{
     Result, SuspensionId,
 };
 use vilicus_types::{
-    ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD, DeadlineKind, Id,
-    RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause, UNLOCK_WINDOW_MAX, UtcMillis,
+    ADULT_VETO_CAP, ADULT_VETO_DELAY, CLOCK_JUMP_THRESHOLD, DELAY_DISAGREEMENT_THRESHOLD,
+    DeadlineKind, Id, RECOVERY_CAP, RECOVERY_WAIT, REQUEST_LIFETIME, SuspensionCause,
+    UNLOCK_WINDOW_MAX, UtcMillis,
 };
 
 use crate::alert::{AdultsAlert, Alert, InstanceAdminAlert, queue};
@@ -535,6 +536,27 @@ impl Timekeeper {
         self.insert(tables, now, parts)
     }
 
+    /// Stores both deadlines of the addition of `member`, whom the adult `by` added, from `now`: the delay in which an
+    /// adult may refuse them, and the longest it goes on. False when one of them is kept, and the caller then commits
+    /// neither.
+    pub(crate) fn start_addition(
+        &self,
+        tables: &CoreTables<'_>,
+        now: ClockReading,
+        member: Id,
+        by: Id,
+    ) -> Result<bool> {
+        let delay = StartDeadline::AdultVeto { change: member, by };
+        let cap = Parts {
+            kind: DeadlineKind::AdultVetoCap,
+            subject: member,
+            duration: ADULT_VETO_CAP,
+            gained_by: Some(by),
+        };
+        let delay = self.insert(tables, now, delay.parts())?;
+        Ok(delay.is_some() && self.insert(tables, now, cap)?.is_some())
+    }
+
     /// Stores both deadlines of the recovery of `member`, from `now`; `None` when one of them is kept, and
     /// the caller then commits neither.
     pub(crate) fn start_recovery(
@@ -614,6 +636,68 @@ impl Timekeeper {
         self.trusted = now;
         self.saved = now.monotonic;
     }
+}
+
+/// What starts the delay of an addition in a transaction that stores more.
+pub(crate) struct Delays<'a> {
+    pub(crate) time: &'a Timekeeper,
+    pub(crate) now: ClockReading,
+}
+
+impl Delays<'_> {
+    /// Stores that `member`, whom the adult `by` added, enrolled at `enrolled`, and starts their delay. It does not start
+    /// where `by` was suspended meanwhile: another adult has to answer for them first.
+    pub(crate) fn enroll_addition(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        by: Id,
+        enrolled: Moment,
+    ) -> Result<()> {
+        let now = tables.moment(self.now.wall)?;
+        tables.set_addition_enrolled(member, enrolled, now)?;
+        if tables.is_suspended(by)? {
+            return Ok(());
+        }
+        self.start_addition(tables, member, by)
+    }
+
+    /// Both deadlines of `member`, neither of which is there.
+    fn start_addition(&self, tables: &CoreTables<'_>, member: Id, by: Id) -> Result<()> {
+        let is_started = self.time.start_addition(tables, self.now, member, by)?;
+        let is_there = || std::io::Error::other("the delay of an addition is there already");
+        is_started
+            .then_some(())
+            .ok_or_else(|| vilicus_storage::Error::Io(is_there()))
+    }
+
+    /// Has the adult `by` answer for the addition of `member` from now on, whose delay begins anew, as at their enrollment:
+    /// whoever is told of it has all of it to refuse them.
+    pub(crate) fn answer_for_addition(
+        &self,
+        tables: &CoreTables<'_>,
+        member: Id,
+        by: Id,
+    ) -> Result<()> {
+        end_addition(tables, member)?;
+        tables.set_addition_adder(member, by, tables.moment(self.now.wall)?)?;
+        self.start_addition(tables, member, by)
+    }
+}
+
+/// Forgets the delay of the addition of `member`, if it is there: a suspension may have ended it.
+pub(crate) fn end_addition(tables: &CoreTables<'_>, member: Id) -> Result<()> {
+    for row in tables.deadlines()? {
+        let DeadlineRow { deadline, .. } = &row;
+        let is_of_it = matches!(
+            deadline.kind,
+            DeadlineKind::AdultVeto | DeadlineKind::AdultVetoCap
+        );
+        if is_of_it && deadline.subject == member {
+            tables.remove_deadline(row.id)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

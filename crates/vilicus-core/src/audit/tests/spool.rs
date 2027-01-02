@@ -705,7 +705,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
             | Authentication::EnrolledFromHost
             | Authentication::PassphraseChanged
             | Authentication::EnrollmentOpened
-            | Authentication::AuthorizedAddition => false,
+            | Authentication::AuthorizedAddition
+            | Authentication::AuthorizedRefusal
+            | Authentication::Admitted => false,
         };
         let expected = if is_emergency {
             Standing::Emergency
@@ -761,7 +763,9 @@ fn the_emergency_set_goes_on_with_a_full_spool() {
                     | Authentication::EnrolledFromHost
                     | Authentication::PassphraseChanged
                     | Authentication::EnrollmentOpened
-                    | Authentication::AuthorizedAddition => core
+                    | Authentication::AuthorizedAddition
+                    | Authentication::AuthorizedRefusal
+                    | Authentication::Admitted => core
                         .trail
                         .ready(Tier::HumanOnly, how.standing())
                         .await

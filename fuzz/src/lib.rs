@@ -22,10 +22,10 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment,
-    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PairedCounts, PasskeyStatus,
-    PendingDelay, PendingPairing, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension,
-    TokenStatus, WrongCodes,
+    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, FoundMember,
+    HostEnrollment, HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PairedCounts,
+    PasskeyStatus, PendingDelay, PendingPairing, PendingSetup, SetupPage, SetupStatus,
+    SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 use vilicus_proto::audit::{
     AuditAdminReply, AuditAdminRequest, AuditCheckStep, AuditCompared, AuditDestination,
@@ -38,12 +38,13 @@ use vilicus_proto::capability_token::CapabilityToken;
 use vilicus_proto::changes::{HeldStream, OpenedStream, StreamId, StreamNews};
 use vilicus_proto::client::sample::{self, Choice, Nested, Sample};
 use vilicus_proto::client::{
-    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer,
-    AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
-    AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
-    AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient, AboutRemovedServer,
-    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, Account,
-    AccountNotice, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, AnotherPasskey,
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutAdmittedAdult, AboutClocks,
+    AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
+    AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
+    AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
+    AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
+    AboutSuspension, AboutTakenOverAddition, Account, AccountNotice, AdditionDelay, AdditionState,
+    AdditionToSettle, AlertList, AlertSubject, AlertToAdministrator, AlertToAdults, AnotherPasskey,
     AuditView, AuditedAction, AuditedFor, AuditedOutcome, AuditedServer, Call, CertificateFinding,
     Changed, ChangedRecord, CheckNumber, ChosenLanguage, ChosenName, ClientType, ClockStatus,
     ClockToAcknowledge, DelaysSuspended, DestinationNext, DestinationStep, DestinationToName,
@@ -53,13 +54,13 @@ use vilicus_proto::client::{
     MadePasskey, MemberAccount, MemberList, Method, NamedDestination, NamedDestinations,
     NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, OwnDestination, OwnPasskey,
     PairedDevice, PairingState, PasskeyAlgorithm, PasskeyAssertion, PasskeyCheck, PasskeyToAdd,
-    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingDevice, Profile, PushDestination,
-    PushServer, ROUTES, ReachedName, ReadyCertificate, RecoveryStep, RetypedGroups, SeenAlert,
-    SeenAlerts, ServerStep, SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark,
-    SetupName, SetupState, SetupStep, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
-    ShownPartition, ShownSecret, SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet,
-    StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, from_json,
-    read_signed, to_json,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAddition, PendingAdditions,
+    PendingDevice, Profile, PushDestination, PushServer, ROUTES, ReachedName, ReadyCertificate,
+    RecoveryStep, RetypedGroups, SeenAlert, SeenAlerts, ServerStep, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupName, SetupState, SetupStep,
+    ShownAccountChange, ShownActor, ShownAlert, ShownMember, ShownPartition, ShownSecret,
+    SinkInForce, SinkStatus, SinkTaking, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
+    StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, from_json, read_signed, to_json,
 };
 use vilicus_proto::egress::{
     Destination, EgressCaller, EgressRefusal, EgressRefusalReason, EgressReply, EgressRequest,
@@ -73,10 +74,10 @@ use vilicus_proto::gateway::{
     SessionRequest, TemporaryCertificate, TicketedContent,
 };
 use vilicus_proto::health::{
-    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
-    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
-    SuspendedDelays, Unreached, WrappersState,
+    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
+    CounterFinding, CounterFound, DeadLetterHealth, DeadLetters, EgressHealth, EntryState,
+    FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth,
+    PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 use vilicus_proto::mcp::{self, Arguments, McpAnswer, McpRequest};
 use vilicus_proto::message::{
@@ -1125,6 +1126,7 @@ fn json_inputs() -> Vec<Vec<u8>> {
             to_json(&call_of(sample::sink_to_set())),
             to_json(&call_of(sample::sink_to_remove())),
             to_json(&call_of(sample::clock_to_acknowledge())),
+            to_json(&call_of(sample::addition_to_settle())),
             to_json(&call_of(sample::seen_alerts())),
             to_json(&call_of(sample::session_proof())),
             to_json(&call_of(sample::retyped_groups())),
@@ -1187,6 +1189,7 @@ fn client_json(data: &[u8]) {
     json_as::<Call<SinkToSet>>(data);
     json_as::<Call<SinkToRemove>>(data);
     json_as::<Call<ClockToAcknowledge>>(data);
+    json_as::<Call<AdditionToSettle>>(data);
     json_as::<Call<SeenAlerts>>(data);
     json_as::<Call<KillSwitchToLift>>(data);
     json_as::<Call<KillSwitchScope>>(data);
@@ -1413,6 +1416,7 @@ closed_types!(
     AdminTokenStatus,
     HostEnrollment,
     AdultsWhoAdd,
+    AdultsWhoWait,
     Adult,
     FoundMember,
     PendingPairing,
@@ -1442,6 +1446,8 @@ closed_types!(
     InstanceHealth,
     KeptHealth,
     SinkHealth,
+    AdditionHealth,
+    AdditionStage,
     MemberHealth,
     PartitionKind,
     SuspendedDelays,
@@ -1580,6 +1586,11 @@ closed_types!(
     SinkToRemove,
     SinkInForce,
     SinkStatus,
+    AdditionDelay,
+    AdditionState,
+    AdditionToSettle,
+    PendingAddition,
+    PendingAdditions,
     AuditedFor,
     AuditedOutcome,
     AuditedServer,
@@ -1605,6 +1616,9 @@ closed_types!(
     AboutReplacedLog,
     AboutAcknowledgement,
     AboutAddedAdult,
+    AboutAdmittedAdult,
+    AboutTakenOverAddition,
+    AboutRefusedAdult,
     AboutClocks,
     AboutConsumer,
     AboutCutLog,
@@ -1779,6 +1793,7 @@ mod tests {
             read::<Call<SinkToSet>>(&seeds),
             read::<Call<SinkToRemove>>(&seeds),
             read::<Call<ClockToAcknowledge>>(&seeds),
+            read::<Call<AdditionToSettle>>(&seeds),
             read::<Call<SeenAlerts>>(&seeds),
             read::<Call<KillSwitchToLift>>(&seeds),
             read::<Call<KillSwitchScope>>(&seeds),

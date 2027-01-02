@@ -126,6 +126,15 @@ pub enum AdminRequest {
     },
     /// End the addition that is under way. Its token enrolls nobody then.
     CancelAddition,
+    /// Who was added and waits, and who may refuse them, asked before anything is asked of the operator (Story 9.6).
+    MayRefuseAdult,
+    /// Refuse an adult who was added, on the word of one of the household, whose passphrase comes with this as its secret.
+    RefuseAdult {
+        /// Whose passphrase it is.
+        by: Id,
+        /// Who is refused.
+        member: Id,
+    },
     /// As [`Self::FirstMemberSignOut`], for one of [`AdultsWhoAdd::unchecked`].
     AddedMemberSignOut {
         /// Who that is. There may be two, and each is checked by themselves.
@@ -231,6 +240,7 @@ impl RequestBody for AdminRequest {
             Self::Status
             | Self::MayEnrollFirst
             | Self::MayAddAdult
+            | Self::MayRefuseAdult
             | Self::Members
             | Self::Health { .. }
             | Self::FindMember { .. }
@@ -262,6 +272,7 @@ impl RequestBody for AdminRequest {
             | Self::RemovePaired { .. }
             | Self::AddAdult { .. }
             | Self::CancelAddition
+            | Self::RefuseAdult { .. }
             | Self::AddedMemberSignOut { .. }
             | Self::AddedMemberSignedIn { .. }
             | Self::ClockAcknowledge { .. }
@@ -285,6 +296,7 @@ impl RequestBody for AdminRequest {
                 | Self::AddAdult { .. }
                 | Self::Unlock { .. }
                 | Self::SuspendMember(_)
+                | Self::RefuseAdult { .. }
                 | Self::BeginPairing { .. }
         )
     }
@@ -350,6 +362,11 @@ impl Wire for AdminRequest {
                 wire::record([("by", by.to_cbor()), ("new", new.to_cbor())]),
             ),
             Self::CancelAddition => Cbor::from("cancel_addition"),
+            Self::MayRefuseAdult => Cbor::from("may_refuse_adult"),
+            Self::RefuseAdult { by, member } => wire::tagged(
+                "refuse_adult",
+                wire::record([("by", by.to_cbor()), ("member", member.to_cbor())]),
+            ),
             Self::AddedMemberSignOut { member } => wire::tagged(
                 "added_member_sign_out",
                 wire::record([("member", member.to_cbor())]),
@@ -517,6 +534,16 @@ impl Wire for AdminRequest {
                 Ok(request)
             }
             "cancel_addition" => read.no_payload(TYPE).map(|()| Self::CancelAddition),
+            "may_refuse_adult" => read.no_payload(TYPE).map(|()| Self::MayRefuseAdult),
+            "refuse_adult" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let request = Self::RefuseAdult {
+                    by: fields.required("by")?,
+                    member: fields.required("member")?,
+                };
+                fields.finish()?;
+                Ok(request)
+            }
             "added_member_sign_out" => {
                 let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
                 let member = fields.required("member")?;
@@ -687,6 +714,13 @@ pub enum AdminReply {
     AdditionCancelled,
     /// To [`AdminRequest::AddedMemberSignOut`]: they have no session.
     AddedMemberSignedOut,
+    /// To [`AdminRequest::MayRefuseAdult`].
+    AdultsWhoWait(AdultsWhoWait),
+    /// To [`AdminRequest::RefuseAdult`]: they are refused.
+    AdultRefused {
+        /// Whether their keys are gone. Otherwise they go at the next unlock of an adult.
+        are_keys_gone: bool,
+    },
     /// To [`AdminRequest::Members`], in the order they were enrolled.
     Members(Vec<HostMember>),
     /// To [`AdminRequest::SuspendMember`]: they are, and nothing of theirs is unlocked.
@@ -768,6 +802,34 @@ impl Wire for AdultsWhoAdd {
             adults: fields.required("adults")?,
             stands: fields.required("stands")?,
             unchecked: fields.required("unchecked")?,
+        };
+        fields.finish()?;
+        Ok(read)
+    }
+}
+
+/// The adults who were added and wait.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdultsWhoWait {
+    /// Each of them, in the order they were added.
+    pub waiting: Vec<Adult>,
+    /// The adults of the household, each of whom may refuse one.
+    pub adults: Vec<Adult>,
+}
+
+impl Wire for AdultsWhoWait {
+    fn to_cbor(&self) -> Cbor {
+        wire::record([
+            ("waiting", self.waiting.to_cbor()),
+            ("adults", self.adults.to_cbor()),
+        ])
+    }
+
+    fn from_cbor(value: &Cbor) -> Result<Self, DecodeError> {
+        let mut fields = Fields::open(value, "AdultsWhoWait")?;
+        let read = Self {
+            waiting: fields.required("waiting")?,
+            adults: fields.required("adults")?,
         };
         fields.finish()?;
         Ok(read)
@@ -898,6 +960,10 @@ impl Wire for AdminReply {
             ),
             Self::AdditionCancelled => Cbor::from("addition_cancelled"),
             Self::AddedMemberSignedOut => Cbor::from("added_member_signed_out"),
+            Self::AdultsWhoWait(adults) => wire::tagged("adults_who_wait", adults.to_cbor()),
+            Self::AdultRefused { are_keys_gone } => {
+                wire::tagged("adult_refused", are_keys_gone.to_cbor())
+            }
             Self::Members(members) => wire::tagged("members", members.to_cbor()),
             Self::MemberSuspended => Cbor::from("member_suspended"),
             Self::KillSwitchTriggered => Cbor::from("kill_switch_triggered"),
@@ -1006,6 +1072,11 @@ impl Wire for AdminReply {
             }
             "addition_cancelled" => read.no_payload(TYPE).map(|()| Self::AdditionCancelled),
             "added_member_signed_out" => read.no_payload(TYPE).map(|()| Self::AddedMemberSignedOut),
+            "adults_who_wait" => {
+                AdultsWhoWait::from_cbor(read.payload(TYPE)?).map(Self::AdultsWhoWait)
+            }
+            "adult_refused" => bool::from_cbor(read.payload(TYPE)?)
+                .map(|are_keys_gone| Self::AdultRefused { are_keys_gone }),
             "members" => Vec::from_cbor(read.payload(TYPE)?).map(Self::Members),
             "member_suspended" => read.no_payload(TYPE).map(|()| Self::MemberSuspended),
             "kill_switch_triggered" => read.no_payload(TYPE).map(|()| Self::KillSwitchTriggered),
@@ -2058,6 +2129,14 @@ mod tests {
                 true,
             ),
             (AdminRequest::CancelAddition, true),
+            (AdminRequest::MayRefuseAdult, false),
+            (
+                AdminRequest::RefuseAdult {
+                    by: sample::member(),
+                    member: sample::member(),
+                },
+                true,
+            ),
             (
                 AdminRequest::AddedMemberSignOut {
                     member: sample::member(),
@@ -2168,6 +2247,7 @@ mod tests {
                     | AdminRequest::EnrollFirst(_)
                     | AdminRequest::BeginPairing { .. }
                     | AdminRequest::AddAdult { .. }
+                    | AdminRequest::RefuseAdult { .. }
                     | AdminRequest::Unlock { .. }
                     | AdminRequest::SuspendMember(_)
             );
@@ -2436,6 +2516,19 @@ mod tests {
                     },
                 },
                 AdminReply::AdditionCancelled,
+                AdminReply::AdultsWhoWait(AdultsWhoWait {
+                    waiting: vec![Adult {
+                        id: sample::member(),
+                        name: "No\u{e9}".to_owned(),
+                    }],
+                    adults: Vec::new(),
+                }),
+                AdminReply::AdultRefused {
+                    are_keys_gone: true,
+                },
+                AdminReply::AdultRefused {
+                    are_keys_gone: false,
+                },
                 AdminReply::AddedMemberSignedOut,
                 AdminReply::Members(vec![HostMember {
                     id: difference().log,

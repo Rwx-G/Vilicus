@@ -38,12 +38,15 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    /// Somebody who was added acknowledges nothing before they are admitted: the household is what they gain by a delay
+    /// (D212).
     pub(crate) fn of(tables: &CoreTables<'_>, member: Id) -> vilicus_storage::Result<Self> {
         let deadlines = tables.deadlines()?;
         let is_recovered = deadlines.iter().any(|row| {
             let is_recovery = match row.deadline.kind {
                 DeadlineKind::RecoveryWait | DeadlineKind::RecoveryCap => true,
                 DeadlineKind::AdultVeto
+                | DeadlineKind::AdultVetoCap
                 | DeadlineKind::RequestExpiry
                 | DeadlineKind::UnlockWindow => false,
             };

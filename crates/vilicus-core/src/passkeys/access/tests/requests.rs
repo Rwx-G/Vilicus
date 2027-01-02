@@ -196,6 +196,9 @@ impl Page {
             (Method::Post, "lock") => self.post(path, &LockScope::OwnData),
             (Method::Post, "triggerKillSwitch") => self.post(path, &KillSwitchScope::Everything),
             (Method::Post, "resume") => self.post(path, &sample::kill_switch_to_lift()),
+            (Method::Post, "refuseAddition" | "takeOverAddition") => {
+                self.post(path, &sample::addition_to_settle())
+            }
             (Method::Post, name) => panic!("a request of this test for {name}"),
         }
     }

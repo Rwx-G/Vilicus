@@ -709,6 +709,130 @@ for (const browser of CHOSEN) {
       /** The next answer to a request of `route`. */
       const answerOf = (route) => page.waitForResponse((response) => new URL(response.url()).pathname === route.path);
 
+      test("Story 9.6: each addition is shown as far as it is, and is refused by nobody who waits", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = ofElla();
+        const at = "2026-12-25T13:00:00.000Z";
+        const noah = { member: "n", name: "Noah", added_by: "Zoe", is_own: false, may_refuse: true, enrolled_at: at, is_checked: true };
+        const delay = { kind: "delay", value: { ends_at: at } };
+        const until = { until: new Date(at) };
+        for (const [one, shown, hidden] of [
+          [{ state: delay }, [["additions.delay", until], ["additions.by"], ["additions.refuse"]], ["additions.not_checked", "additions.by_you"]],
+          [{ state: { ...delay, kind: "unreached" }, is_checked: false }, [["additions.unreached", until], ["additions.not_checked"]], []],
+          [{ state: { ...delay, kind: "adult_suspended" } }, [["additions.adult_suspended", until], ["additions.refuse"]], ["additions.delay", "additions.unreached"]],
+          [{ state: { kind: "suspended" } }, [["additions.suspended"], ["additions.refuse"]], ["additions.take_over", "additions.due"]],
+          [{ state: { kind: "orphaned" } }, [["additions.orphaned"], ["additions.take_over"], ["additions.refuse"]], ["additions.due", "additions.by"]],
+          [{ state: { kind: "orphaned" }, may_refuse: false }, [["additions.orphaned.yours"]], ["additions.orphaned", "additions.take_over", "additions.by"]],
+          [{ state: { kind: "unchecked" }, is_checked: false }, [["additions.unchecked"]], ["additions.not_checked"]],
+          [{ state: { kind: "due" }, is_own: true }, [["additions.due"], ["additions.by_you"], ["additions.take_back"]], ["additions.by", "additions.refuse"]],
+          [{ state: { kind: "due" }, may_refuse: false }, [["additions.due.yours"]], ["additions.refuse", "additions.take_back", "additions.due"]],
+        ]) {
+          ofAdministrator[routes.pendingAdditions.path] = json(200, { additions: [{ ...noah, ...one }] });
+          await page.goto(`${ANSWERED}/additions`);
+          await title("additions.title").waitFor();
+          await page.getByText("Noah", { exact: true }).waitFor();
+          for (const given of shown) {
+            await says(...given).waitFor();
+          }
+          for (const key of hidden) {
+            assert.equal(await says(key).count(), 0, key);
+          }
+        }
+        // Somebody else was quicker: it is said, and the list is as it is now.
+        ofAdministrator[routes.pendingAdditions.path] = json(200, { additions: [{ ...noah, state: delay }] });
+        ofAdministrator[routes.refuseAddition.path] = refusal("member_addition.over", "not_retryable");
+        ofAdministrator[`${routes.pendingAdditions.path}?${byItself}`] = json(200, { additions: [] });
+        await page.goto(`${ANSWERED}/additions`);
+        await press("additions.refuse");
+        await says("error.member_addition.over").waitFor();
+        await says("additions.none").waitFor();
+        // They were admitted before: that is said, with what can be done.
+        ofAdministrator[routes.refuseAddition.path] = refusal("member_addition.admitted", "not_retryable");
+        await page.goto(`${ANSWERED}/additions`);
+        await press("additions.refuse");
+        await says("error.member_addition.admitted").waitFor();
+        // It stays while the list is read again, which the admission itself has each page do.
+        const readAgain = `${routes.pendingAdditions.path}?${byItself}`;
+        ofAdministrator[readAgain] = json(200, { additions: [{ ...noah, name: "Lou", state: delay }] });
+        await lookAgain();
+        await page.getByText("Lou", { exact: true }).waitFor();
+        assert.ok(await says("error.member_addition.admitted").isVisible());
+        // What cannot be read is asked for again.
+        ofAdministrator[routes.pendingAdditions.path] = refusal("core.busy", "retryable");
+        await page.goto(`${ANSWERED}/additions`);
+        await says("error.core.busy").waitFor();
+        ofAdministrator[routes.pendingAdditions.path] = json(200, { additions: [{ ...noah, state: delay }] });
+        await press("action.again");
+        await says("additions.delay", until).waitFor();
+        assert.equal(await says("error.core.busy").count(), 0);
+        // It is no page of the instance admin.
+        session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] });
+        await page.goto(`${ANSWERED}/additions`);
+        await title("page.not_found").waitFor();
+        await assertClean();
+      });
+
+      test("Story 9.6: each page of an adult says that somebody waits, for as long as they do", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        session = ofElla();
+        const at = new Date(Date.now() + 3_600_000).toISOString();
+        const noah = { member: "n", name: "<b>Noah</b>", added_by: "Zoe", is_own: false, may_refuse: true, enrolled_at: at, is_checked: true };
+        const delay = { kind: "delay", value: { ends_at: at } };
+        const until = { until: new Date(at) };
+        const notice = page.locator("vilicus-additions-notice");
+        const noticed = (key, ...given) => notice.getByText(text(key, ...given), { exact: true });
+        const waitingIs = (additions) => {
+          ofAdministrator[routes.pendingAdditions.path] = json(200, { additions });
+          ofAdministrator[`${routes.pendingAdditions.path}?${byItself}`] = json(200, { additions });
+        };
+        waitingIs([{ ...noah, state: delay }, { ...noah, member: "l", name: "Lou", is_own: true, state: { kind: "due" } }]);
+        for (const path of ["/", "/nothing"]) {
+          await page.goto(`${ANSWERED}${path}`);
+          // A name is a text, whatever is in it.
+          for (const name of ["<b>Noah</b>", "Lou", "Zoe"]) {
+            await notice.getByText(name, { exact: true }).waitFor();
+          }
+          await noticed("additions.delay", until).waitFor();
+          await noticed("additions.due").waitFor();
+          assert.equal(await notice.getByRole("button").count(), 0, "nothing puts it away");
+        }
+        await notice.getByRole("link", { name: text("additions.notice.look"), exact: true }).first().click();
+        await title("additions.title").waitFor();
+        assert.equal(await notice.count(), 0, "the page has each of them");
+
+        // Whoever waits reads of themselves alone.
+        waitingIs([{ ...noah, may_refuse: false, state: delay }]);
+        await page.goto(`${ANSWERED}/`);
+        await noticed("additions.yours").waitFor();
+        await noticed("additions.delay.yours", until).waitFor();
+        assert.equal(await noticed("additions.notice").count(), 0);
+        assert.equal(await notice.getByRole("link").count(), 0);
+
+        // The Core is asked again once the time that it told is over, though nothing says that something changed.
+        await context.addInitScript(() => {
+          const later = globalThis.setTimeout;
+          globalThis.setTimeout = (what, time, ...given) => later(what, time === 60_000 ? 50 : time, ...given);
+        });
+        const over = { ends_at: new Date(Date.now() - 1000).toISOString() };
+        waitingIs([{ ...noah, state: { ...delay, value: over } }]);
+        await page.goto(`${ANSWERED}/`);
+        await noticed("additions.notice").waitFor();
+        waitingIs([{ ...noah, state: { kind: "due" } }]);
+        await noticed("additions.due").waitFor();
+
+        // It goes with the addition, and is on no page of the instance admin.
+        waitingIs([]);
+        await page.goto(`${ANSWERED}/`);
+        await title("member.locked").waitFor();
+        assert.equal(await notice.getByRole("heading").count(), 0);
+        session = json(200, { member: "a", account: { kind: "administrator" }, proof_minutes: 240, notices: [] });
+        waitingIs([{ ...noah, state: delay }]);
+        await page.goto(`${ANSWERED}/`);
+        await title("session.signed_in").waitFor();
+        assert.equal(await notice.count(), 0);
+        await assertClean();
+      });
+
       test("Story 9.3: a page whose session waits for a passkey says no more of the data than it knows", async () => {
         answer = json(200, { bootstrap_complete: true });
         await context.addInitScript(() => {
@@ -1515,13 +1639,47 @@ for (const browser of CHOSEN) {
         return [...(isWider ? ["the page"] : []), ...parts.map((element) => element.textContent.trim())];
       };
 
+      test("Story 9.6: of all there is to say above a page what is stopped comes first and one's own account last, and a small phone has room for it", async () => {
+        answer = json(200, { bootstrap_complete: true });
+        const at = "2026-12-25T13:00:00.000Z";
+        const notices = ["kill-switch", "clock", "additions", "account"].map((which) => `vilicus-${which}-notice`);
+        for (const language of languages) {
+          await open({ locale: language, viewport: { width: 320, height: 568 } });
+          session = json(200, {
+            member: "b", account: { kind: "member", value: { name: "Ella", language, window_minutes: 240, has_household: true } }, proof_minutes: 240, notices: [{ kind: "one_passkey" }],
+          });
+          const standing = [
+            [routes.killSwitch, { in_force: { switch: "s", since: at, is_kept: true, may_lift: true } }],
+            [routes.clock, { now: at, suspended: { suspension: "1", last_doubt: "1", cause: "clock_jump", since: at, after: at, is_measured: false, delays: [], is_own: false, may_acknowledge: true } }],
+            [routes.pendingAdditions, {
+              additions: [{
+                member: "n", name: "Noah", added_by: "Zoe", is_own: false, may_refuse: true, enrolled_at: at, is_checked: false,
+                state: { kind: "adult_suspended", value: { ends_at: at } },
+              }],
+            }],
+          ];
+          for (const [route, body] of standing) {
+            ofAdministrator[`${route.path}?${byItself}`] = json(200, body);
+            ofAdministrator[route.path] = json(200, body);
+          }
+          await page.goto(`${ANSWERED}/`);
+          for (const notice of notices) {
+            await page.locator(notice).getByRole("heading").first().waitFor();
+          }
+          const order = await page.locator(notices.join()).evaluateAll((all) => all.map(({ localName }) => localName));
+          assert.deepEqual(order, notices);
+          await page.screenshot({ path: `${SHOTS}/${name}-${device}-${language}-notices.png`, fullPage: true });
+          assert.deepEqual(await page.evaluate(withLargeLetters), [], language);
+        }
+      });
+
       test("Story 9.16: every kind of alert, and one that the page is too old for, fits a small phone in each language", async () => {
         const TYPED = "<img src=x onerror=alert(1)>\u202E every word of it typed by somebody";
         const who = { kind: "member", value: { name: TYPED, is_you: false } };
         const when = "2026-12-25T13:00:00.000Z";
         // More than any one alert has: each kind shows the fields that are its own.
         const everything = {
-          member: who.value, by: who, whose: who, change: { kind: "passphrase_and_keys" }, recipient: { kind: "administrator" }, host: `${"long-name".repeat(6)}.example.org`, port: 443,
+          member: who.value, by: who, answered_by: who.value, whose: who, change: { kind: "passphrase_and_keys" }, recipient: { kind: "administrator" }, host: `${"long-name".repeat(6)}.example.org`, port: 443,
           range: "192.0.2.0/24", replaced: "2001:db8:ffff:ffff:ffff:ffff:ffff:0/112", has_sink: true, cause: "clock_jump", is_own: true,
           from_host: true, passkeys: "1", devices: "0", module: "familydocs", partition: who, consumer: "familydocs.on_note_added",
           dead_letter: "01a15e55-2200-7000-8000-000000000001", socket: "gateway", available: "1000000", required: "20000000", logs: "2",

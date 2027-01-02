@@ -280,6 +280,10 @@ pub(crate) enum Authentication {
     PairingOpened,
     /// They typed their passphrase at the host, to add another adult (Story 9.5), or whoever is there did.
     AuthorizedAddition,
+    /// They typed their passphrase at the host, to refuse an adult who was added (Story 9.6), or whoever is there did.
+    AuthorizedRefusal,
+    /// They were added, and have the key of the household since an adult unlocked (Story 9.6).
+    Admitted,
     /// A device was paired with them.
     DeviceAdded,
     /// A browser was paired with them from the host, or their passphrase for it was refused there (Story 9.7).
@@ -313,6 +317,8 @@ impl Authentication {
         Self::PassphraseChanged,
         Self::PairingOpened,
         Self::AuthorizedAddition,
+        Self::AuthorizedRefusal,
+        Self::Admitted,
         Self::DeviceAdded,
         Self::DeviceAddedAtHost,
         Self::DeviceRemoved,
@@ -342,6 +348,8 @@ impl Authentication {
             Self::PassphraseChanged => "member.change_passphrase",
             Self::PairingOpened => "member.open_pairing",
             Self::AuthorizedAddition => "member.authorize_addition",
+            Self::AuthorizedRefusal => "member.authorize_refusal",
+            Self::Admitted => "member.admitted",
             Self::DeviceAdded => "member.add_device",
             Self::DeviceAddedAtHost => "member.add_device_from_host",
             Self::DeviceRemoved => "member.remove_device",
@@ -349,15 +357,16 @@ impl Authentication {
     }
 
     /// Whose doing its member is told that it is. A passphrase typed at the host as theirs may have been typed by anybody
-    /// there, and so may what comes of one: a pairing code is given for it. What the Core locked is nobody's doing.
+    /// there, and so may what comes of one: a pairing code is given for it. What the Core locked or gave is nobody's doing.
     const fn told_as(self) -> AuditedFor {
         match self {
             Self::UnlockAtHost
             | Self::ExtendedAtHost
             | Self::AuthorizedAddition
+            | Self::AuthorizedRefusal
             | Self::PairingOpened
             | Self::DeviceAddedAtHost => AuditedFor::AtHost,
-            Self::WindowEnded => AuditedFor::Itself,
+            Self::WindowEnded | Self::Admitted => AuditedFor::Itself,
             Self::Unlock
             | Self::Extended
             | Self::Lock
@@ -410,6 +419,8 @@ impl Authentication {
             | Self::EnrollmentOpened
             | Self::PassphraseChanged
             | Self::AuthorizedAddition
+            | Self::AuthorizedRefusal
+            | Self::Admitted
             | Self::Setup
             | Self::AdminRecovery
             | Self::PasskeyCheck

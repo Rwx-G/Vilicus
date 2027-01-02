@@ -273,7 +273,9 @@ for (const browser of CHOSEN) {
 
     /** What a page reads by itself: who is signed in, whether the clock of the server is trusted, the kill switch, and the new alerts. */
     const AGAIN = `${routes.session.path}?${byItself}`;
-    const BY_ITSELF = [routes.session, routes.clock, routes.killSwitch, routes.unseenAlerts].map(({ path }) => `${path}?${byItself}`);
+    const BY_ITSELF = [routes.session, routes.clock, routes.pendingAdditions, routes.killSwitch, routes.unseenAlerts].map(
+      ({ path }) => `${path}?${byItself}`,
+    );
 
     /** Follows the requests of the context: what is sent besides the stream, and the pages that have one open. */
     function watchRequests() {
@@ -384,10 +386,13 @@ for (const browser of CHOSEN) {
       assert.equal(body.member, member);
       await page.getByText(textIn("en", "session.proof_every.hours", { hours: body.proof_minutes / 60 })).waitFor();
       // The pages of the instance admin are none for somebody else (Story 11.6).
-      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "profile", "alerts", "audit_log"].includes(pages[path]))) {
+      for (const path of Object.keys(pages).filter((path) => !["home", "admin_recovery", "enroll_from_host", "pair", "check", "profile", "additions", "alerts", "audit_log"].includes(pages[path]))) {
         await page.goto(`${ORIGIN}${path}`);
         await title("page.not_found").waitFor();
       }
+      // That of the additions is of each adult (Story 9.6).
+      await page.goto(`${ORIGIN}/additions`);
+      await title("additions.title").waitFor();
       // What they did is locked with their data (Story 11.10).
       await page.goto(`${ORIGIN}/audit-log`);
       await title("audit.title").waitFor();

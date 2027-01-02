@@ -7,16 +7,17 @@ use crate::changes::OpenedStream;
 #[cfg(test)]
 use crate::client::shape::{Shape, Shaped};
 use crate::client::{
-    AlertList, AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber, ChosenLanguage,
-    ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext, DestinationToName,
-    DestinationToRemove, DeviceNonce, DeviceToPair, ExternalLinks, InstanceState, KillSwitchScope,
-    KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login, LoginChallenge, LogoutScope,
-    MadePasskey, MemberList, NamedDestinations, NamedMember, NewMember, NewName, NewPasskey,
-    NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange,
-    PassphraseNext, PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep,
-    RetypedGroups, SeenAlerts, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, to_json,
+    AdditionToSettle, AlertList, AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber,
+    ChosenLanguage, ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext,
+    DestinationToName, DestinationToRemove, DeviceNonce, DeviceToPair, ExternalLinks,
+    InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope, LoggedIn, Login,
+    LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations, NamedMember,
+    NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck, PasskeyToAdd,
+    PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAdditions, PendingDevice, Profile,
+    PushDestination, ReachedName, RecoveryStep, RetypedGroups, SeenAlerts, SessionId, SessionProof,
+    SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus,
+    SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedReference, UnlockRequest,
+    UnseenAlerts, to_json,
 };
 use crate::gateway::{
     GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
@@ -1100,6 +1101,35 @@ client_routes! {
         scope: in_session,
         changes: DestinationToRemove => SessionRequest::RemoveDestination,
         sample: crate::client::sample::destination_to_remove(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// The adults who were added and wait, for the adults of the household and for who waits.
+    pendingAdditions {
+        method: Get,
+        path: "additions",
+        scope: in_session,
+        reads: SessionRequest::PendingAdditions,
+        answer: PendingAdditions(PendingAdditions),
+    }
+
+    /// Asks to refuse an adult who was added. Nothing is changed before the adult who asks confirmed it.
+    refuseAddition {
+        method: Post,
+        path: "additions/refuse",
+        scope: in_session,
+        changes: AdditionToSettle => SessionRequest::RefuseAddition,
+        sample: crate::client::sample::addition_to_settle(),
+        answer: ToConfirm(StepUpPrompt),
+    }
+
+    /// Asks to take over an addition whose adult is suspended. Nothing is changed before the adult who asks confirmed it.
+    takeOverAddition {
+        method: Post,
+        path: "additions/take-over",
+        scope: in_session,
+        changes: AdditionToSettle => SessionRequest::TakeOverAddition,
+        sample: crate::client::sample::addition_to_settle(),
         answer: ToConfirm(StepUpPrompt),
     }
 

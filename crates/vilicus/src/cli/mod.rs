@@ -29,6 +29,7 @@ mod killswitch;
 mod listen;
 mod member_add;
 mod member_suspend;
+mod member_veto;
 mod open_sockets;
 mod program;
 mod sealer;
@@ -160,6 +161,7 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
     enroll_first::ENROLL_FIRST,
     device_pair::PAIR,
     member_add::ADD,
+    member_veto::VETO,
     member_suspend::SUSPEND,
     clock::ACKNOWLEDGE,
     instance::CREATE,

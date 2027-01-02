@@ -53,7 +53,7 @@ use vilicus_storage::{
     EnrollmentIntentRow, KekKind, Moment, Partition, PushDestinationRow, WipedText, WrapperChange,
     WrapperCounterRow,
 };
-use vilicus_types::{Language, UtcMillis};
+use vilicus_types::Language;
 
 use super::adding::seconds;
 use super::finishing::{
@@ -65,7 +65,7 @@ use super::*;
 use crate::alert::{InstanceAdminAlert, queue};
 use crate::bootstrap::administrator;
 use crate::core_db::record_owed;
-use crate::deadlines::UnlockWindowLength;
+use crate::deadlines::{Delays, UnlockWindowLength};
 use crate::keys::{KeyError, Wrappers};
 use crate::member_keys::{FIRST_HOUSEHOLD_KEY_VERSION, MemberKeyRefused, found_household};
 use crate::passkeys::step_up::Done;
@@ -430,12 +430,12 @@ fn undo(tables: &CoreTables<'_>, intent: &EnrollmentIntentRow) -> vilicus_storag
 }
 
 /// Makes the account of `intent`, whose keys are written, with the entries `owed` and what the members and the
-/// administrator are told, `now`.
+/// administrator are told.
 fn make_account(
     tables: &CoreTables<'_>,
+    delays: &Delays<'_>,
     intent: &EnrollmentIntentRow,
     owed: &[OwedEntry],
-    now: UtcMillis,
 ) -> vilicus_storage::Result<()> {
     let (member, at) = (intent.member().id, intent.member().enrolled_at);
     let is_new = tables.insert_member(intent.member())?
@@ -462,9 +462,9 @@ fn make_account(
     let devices = count(devices.iter().filter(|row| row.member == member).count());
     let additions = tables.additions()?;
     if let Some(addition) = additions.iter().find(|row| row.member == member) {
-        // The delay before they are admitted counts from now on, as the adults are told now (Story 9.6).
+        // The delay before they are admitted counts from now on, as the adults are told now ([`admitting`]).
         let registered = intent.passkey().registered_at;
-        tables.set_addition_enrolled(member, registered, tables.moment(now)?)?;
+        delays.enroll_addition(tables, member, addition.added_by, registered)?;
         let added = AdultsAlert::AdultAdded {
             member,
             by: addition.added_by,
@@ -1055,7 +1055,7 @@ impl Access {
             Stage::Confirmed { .. } | Stage::Passkey { .. } => None,
         });
         let household_key = match stored {
-            StoredNow::Founded(household_key) => Some(Some(household_key)),
+            StoredNow::Founded(household_key) => Some(Some(Arc::new(household_key))),
             StoredNow::Added => Some(None),
             StoredNow::Before => None,
         };
@@ -1067,7 +1067,7 @@ impl Access {
         {
             self.open_in_the_background(member, openings);
         }
-        self.member_list_changed();
+        self.additions_changed();
         self.state_in(by.handle, member).await
     }
 
@@ -1246,17 +1246,17 @@ impl Access {
                 owed.push(made.map_err(|_| ApiError::NotRecorded)?);
             }
         }
-        let (kept, clocks) = (owed.clone(), Arc::clone(&self.0.clocks));
-        let settled = core_db.passkeys(move |tables| {
+        let kept = owed.clone();
+        let settled = core_db.with_delays(move |tables, delays| {
             if has_keys {
-                make_account(tables, &intent, &kept, clocks.read().wall)
+                make_account(tables, delays, &intent, &kept)
             } else {
                 undo(tables, &intent)
             }
         });
         settled.await.map_err(|_| ApiError::StorageUnavailable)?;
         if has_keys {
-            self.member_list_changed();
+            self.additions_changed();
         }
         for entry in &owed {
             record_owed(&self.0.trail, core_db, entry).await;

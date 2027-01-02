@@ -24,8 +24,8 @@ use vilicus_proto::client::{
     Account, AlertList, ApiError, AuditView, Changed, CheckNumber, ClockStatus, DestinationNext,
     DeviceNonce, InstanceState, KillSwitchStatus, LoggedIn, LoginChallenge, MemberList,
     NamedDestinations, NamedMember, NewMember, NewPasskey, PairingState, PasskeyAlgorithm,
-    PendingDevice, Profile, RecoveryStep, SessionId, SessionState, SetupEnd, SetupMark, SetupState,
-    SinkStatus, SinkTaking, StepUpResult, UnseenAlerts,
+    PendingAdditions, PendingDevice, Profile, RecoveryStep, SessionId, SessionState, SetupEnd,
+    SetupMark, SetupState, SinkStatus, SinkTaking, StepUpResult, UnseenAlerts,
 };
 use vilicus_proto::frame::{read_message, write_message};
 use vilicus_proto::gateway::{
@@ -560,6 +560,11 @@ impl FakeCore {
                             destinations: Vec::new(),
                         })
                     }
+                    SessionRequest::PendingAdditions => {
+                        GatewayReply::PendingAdditions(PendingAdditions {
+                            additions: Vec::new(),
+                        })
+                    }
                     SessionRequest::Members => GatewayReply::Members(MemberList {
                         members: Vec::new(),
                     }),
@@ -613,6 +618,8 @@ impl FakeCore {
                     | SessionRequest::RemoveDestination(_)
                     | SessionRequest::SetAuditSink(_)
                     | SessionRequest::RemoveAuditSink(_)
+                    | SessionRequest::RefuseAddition(_)
+                    | SessionRequest::TakeOverAddition(_)
                     | SessionRequest::AcknowledgeClock(_)
                     | SessionRequest::Resume(_) => {
                         return Some(Err(ApiError::NotFound.to_client_error()));

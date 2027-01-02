@@ -44,6 +44,8 @@ pub enum Undone {
     NotKnown,
     /// It changed nothing, since another passkey is to confirm it ([`StepUpAction::is_confirmed_by`]).
     OtherPasskey,
+    /// It changed nothing: whoever was to be refused was admitted to the household meanwhile.
+    Admitted,
 }
 
 pub use Undone::NotDone;
@@ -55,6 +57,7 @@ impl Undone {
             Self::NotDone => ApiError::StepUpFailed,
             Self::NotKnown => ApiError::StepUpInDoubt,
             Self::OtherPasskey => ApiError::PasskeyConfirmsItself,
+            Self::Admitted => ApiError::AdditionAdmitted,
         }
     }
 }

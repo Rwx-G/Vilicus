@@ -14,14 +14,14 @@ use std::sync::Arc;
 use vilicus_crypto::SecretText;
 use vilicus_proto::SocketKind;
 use vilicus_proto::admin::{
-    AdminReply, AdminRequest, AuditLoss, ClockState, FoundMember, OpenedSinkRecord, PendingDelay,
-    PendingSetup, SinkDifference, Suspension,
+    AdminReply, AdminRequest, Adult, AdultsWhoWait, AuditLoss, ClockState, FoundMember,
+    OpenedSinkRecord, PendingDelay, PendingSetup, SinkDifference, Suspension,
 };
 use vilicus_proto::audit::{AuditError, AuditOutcome};
 use vilicus_proto::client::ApiError;
 use vilicus_proto::exposure::{ListenEnd, Listening};
 use vilicus_proto::message::{ADMIN_PROTOCOL, FIRST_VERSION, ProtocolVersion, Request};
-use vilicus_storage::{Acknowledger, AuditDifferenceRow, SuspensionId};
+use vilicus_storage::{Acknowledger, AuditDifferenceRow, MemberRow, SuspensionId};
 use vilicus_types::{
     ActionName, ClientError, ClientFacingError, ErrorCode, Id, MessageKey, RetryClass, Tier,
 };
@@ -292,7 +292,7 @@ impl From<CannotAdd> for AdminRefused {
             CannotAdd::FirstUnchecked => Self::FirstUnchecked,
             CannotAdd::AddedUnchecked => Self::AddedUnchecked,
             CannotAdd::UnderWay => Self::AdditionUnderWay,
-            CannotAdd::NotUnderWay => Self::NoAddition,
+            CannotAdd::NotUnderWay | CannotAdd::NotWaiting => Self::NoAddition,
             CannotAdd::NotAMember => Self::NotAMember,
             CannotAdd::NotAdmitted => Self::NotAdmitted,
             CannotAdd::Suspended => Self::MemberSuspended,
@@ -714,12 +714,13 @@ impl AdminService {
     /// Whom `request` is about, whatever comes of it, and who added them if it is the check of somebody who was added. Of a
     /// search that is known once it found them, and so it is of the question whose browser waits for its check. A command about a member that is not here has an entry that nobody is shown.
     ///
-    /// An addition is about the adult whose passphrase is typed for it, as nobody else is a member yet.
+    /// An addition and a refusal are about the adult whose passphrase is typed for them: of the one nobody else is a member
+    /// yet, and of the other nobody else stays one.
     async fn subjects(&self, request: &AdminRequest) -> (Option<Id>, Option<Id>) {
         let access = &self.names.access;
         let about = match request {
             AdminRequest::Unlock { member, .. } => Some(*member),
-            AdminRequest::AddAdult { by, .. } => Some(*by),
+            AdminRequest::AddAdult { by, .. } | AdminRequest::RefuseAdult { by, .. } => Some(*by),
             AdminRequest::CancelAddition => access.adder_under_way(),
             AdminRequest::BeginPairing { member }
             | AdminRequest::PairedSignOut { member }
@@ -926,6 +927,33 @@ impl AdminService {
                 })?;
                 self.names.access.cancel_addition(owed.clone()).await?;
                 Ok((AdminReply::AdditionCancelled, Some(owed)))
+            }
+            AdminRequest::MayRefuseAdult => {
+                let (waiting, adults) = self.names.access.may_refuse_adult().await?;
+                let named = |rows: Vec<MemberRow>| {
+                    let named = rows.into_iter().map(|row| Adult {
+                        id: row.id,
+                        name: row.name,
+                    });
+                    named.collect()
+                };
+                let reply = AdminReply::AdultsWhoWait(AdultsWhoWait {
+                    waiting: named(waiting),
+                    adults: named(adults),
+                });
+                Ok((reply, None))
+            }
+            AdminRequest::RefuseAdult { by, member } => {
+                let passphrase = secret.ok_or(AdminRefused::NoSecret)?;
+                let owed = self.trail.made(Event::Command {
+                    audited,
+                    standing,
+                    outcome: AuditOutcome::Done,
+                })?;
+                let access = &self.names.access;
+                let refused = access.refuse_at_host(by, member, passphrase, owed.clone());
+                let are_keys_gone = refused.await?;
+                Ok((AdminReply::AdultRefused { are_keys_gone }, Some(owed)))
             }
             AdminRequest::AddedMemberSignOut { member } => {
                 self.names.access.sign_added_member_out(member).await?;
@@ -1330,6 +1358,8 @@ fn audited(request: &AdminRequest) -> Option<(Audited, Standing)> {
         AdminRequest::MayAddAdult => ("member.may_add_adult", Tier::Read, Ordinary),
         AdminRequest::AddAdult { .. } => ("member.add_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::CancelAddition => ("member.cancel_addition", Tier::HumanOnly, Ordinary),
+        AdminRequest::MayRefuseAdult => ("member.may_refuse_adult", Tier::Read, Ordinary),
+        AdminRequest::RefuseAdult { .. } => ("member.refuse_adult", Tier::HumanOnly, Ordinary),
         AdminRequest::AddedMemberSignOut { .. } => {
             ("member.sign_added_out", Tier::HumanOnly, Ordinary)
         }

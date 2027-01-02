@@ -271,6 +271,31 @@ pub enum AdultsAlert {
         /// Who added them, and is to do it again.
         by: Id,
     },
+    /// An adult who was added has the key of the household since an adult unlocked, nobody having refused them (Story 9.6).
+    AdultAdmitted {
+        /// The new member.
+        member: Id,
+        /// Who answered for them.
+        by: Id,
+    },
+    /// An adult answers for the addition of one whom a suspended adult added.
+    AdditionTakenOver {
+        /// Who was added.
+        member: Id,
+        /// Who answers for it now.
+        by: Id,
+    },
+    /// An adult refused one who was added. They have nothing of the household, and cannot sign in any more.
+    AdultRefused {
+        /// Who was refused.
+        member: Id,
+        /// By whom.
+        by: Id,
+        /// Whether it was who answered for them.
+        is_own: bool,
+        /// Whether it was a command at the host: then only the passphrase of `by` was typed, by nobody knows whom.
+        from_host: bool,
+    },
     /// A member is suspended (D208, FR-107), and is told of it as the others are: whoever has the passphrase of one of
     /// them can have done it.
     MemberSuspended {
@@ -500,9 +525,10 @@ impl fmt::Display for AdultsAlert {
             } => write!(
                 formatter,
                 "member {member} was added at the host with the passphrase of member {by}, and has {passkeys} \
-                 passkey(s) and {devices} paired device(s). They have no data of the household yet. If member {by} did \
-                 not add them, somebody has that passphrase and is root on the host: take the host off the network, and \
-                 see its log before it is used again"
+                 passkey(s) and {devices} paired device(s). They have no data of the household yet, and get it a day from \
+                 now at the earliest. Until then any adult may refuse them, on the page of who waits or with \
+                 `sudo vilicus member veto`. If member {by} did not add them, refuse them: somebody has that passphrase \
+                 and is root on the host. Take the host off the network then, and see its log before it is used again"
             ),
             Self::AdditionEnded { member, by } => write!(
                 formatter,
@@ -510,6 +536,39 @@ impl fmt::Display for AdultsAlert {
                  {by} was locked, or the Core ended. The token is good for nothing now. If they are still to be added, \
                  member {by} does it again at the host"
             ),
+            Self::AdultAdmitted { member, by } => write!(
+                formatter,
+                "member {member}, for whom member {by} answered, is admitted to the household: nobody refused them in time, and \
+                 they have its data from their next unlock on"
+            ),
+            Self::AdditionTakenOver { member, by } => write!(
+                formatter,
+                "member {by} took over the addition of member {member}, for whom no adult answered since a suspension. They are \
+                 admitted to the household after another day, unless an adult refuses them before"
+            ),
+            Self::AdultRefused {
+                member,
+                by,
+                is_own,
+                from_host,
+            } => {
+                let what = if *is_own {
+                    "the addition was taken back"
+                } else {
+                    "they were refused"
+                };
+                let how = if *from_host {
+                    "by a command at the host with the passphrase of"
+                } else {
+                    "by"
+                };
+                write!(
+                    formatter,
+                    "member {member} is not admitted to the household: {what} {how} member {by}. They cannot sign in any \
+                     more and had none of the data of the household. What they stored is lost: their keys are deleted as \
+                     soon as an adult unlocks. Whoever is still to be a member is added again at the host"
+                )
+            }
             Self::MemberSuspended {
                 member,
                 by,

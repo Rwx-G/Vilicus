@@ -9,13 +9,14 @@
 use std::collections::HashMap;
 
 use vilicus_proto::client::{
-    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutClocks, AboutConsumer,
-    AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment, AboutExposure,
-    AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment, AboutNamedServer,
-    AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient, AboutRemovedServer,
-    AboutReplacedLog, AboutServer, AboutSocket, AboutSpace, AboutSuspension, AlertList,
-    AlertSubject, AlertToAdministrator, AlertToAdults, ApiError, SeenAlerts, ShownAccountChange,
-    ShownActor, ShownAlert, ShownMember, ShownPartition, UnseenAlerts,
+    AboutAccountChange, AboutAcknowledgement, AboutAddedAdult, AboutAdmittedAdult, AboutClocks,
+    AboutConsumer, AboutCutLog, AboutDeadLetter, AboutEnd, AboutEndedAddition, AboutEnrollment,
+    AboutExposure, AboutExposureAsked, AboutFile, AboutKillSwitch, AboutMember, AboutMoment,
+    AboutNamedServer, AboutNewMember, AboutOwnAccountChange, AboutPairedDevice, AboutRecipient,
+    AboutRefusedAdult, AboutRemovedServer, AboutReplacedLog, AboutServer, AboutSocket, AboutSpace,
+    AboutSuspension, AboutTakenOverAddition, AlertList, AlertSubject, AlertToAdministrator,
+    AlertToAdults, ApiError, SeenAlerts, ShownAccountChange, ShownActor, ShownAlert, ShownMember,
+    ShownPartition, UnseenAlerts,
 };
 use vilicus_storage::{Acknowledger, CoreTables, Partition, Result};
 use vilicus_types::{Id, ModuleName, UtcMillis};
@@ -305,6 +306,37 @@ impl Names {
                 AlertToAdults::AdditionEnded(AboutEndedAddition {
                     member: self.member(*member),
                     in_name_of: self.member(*by),
+                })
+            }
+            AdultsAlert::AdultAdmitted { member, by } => {
+                AlertToAdults::AdultAdmitted(AboutAdmittedAdult {
+                    member: self.member(*member),
+                    answered_by: self.member(*by),
+                })
+            }
+            AdultsAlert::AdditionTakenOver { member, by } => {
+                AlertToAdults::AdditionTakenOver(AboutTakenOverAddition {
+                    member: self.member(*member),
+                    by: ShownActor::Member(self.member(*by)),
+                })
+            }
+            AdultsAlert::AdultRefused {
+                member,
+                by,
+                is_own,
+                from_host,
+            } => {
+                let adult = self.member(*by);
+                let (by, in_name_of) = if *from_host {
+                    (None, Some(adult))
+                } else {
+                    (Some(ShownActor::Member(adult)), None)
+                };
+                AlertToAdults::AdultRefused(AboutRefusedAdult {
+                    member: self.member(*member),
+                    by,
+                    in_name_of,
+                    is_own: *is_own,
                 })
             }
             AdultsAlert::MemberSuspended {

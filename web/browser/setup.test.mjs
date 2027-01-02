@@ -796,6 +796,36 @@ test(`Story 9.5: an adult is added with a token of the server, in ${browser?.nam
   assert.deepEqual(faults, []);
 });
 
+/** Story 9.6: whoever added them, who is signed in, takes the addition back on the page, which then has nobody any more. */
+async function refuseTheAdded() {
+  const spoken = language === "fr" ? "en" : "fr";
+  const pressed = (key) => page.getByRole("button", { name: textIn(spoken, key), exact: true });
+  const shown = (key) => page.getByRole("heading", { level: 1, name: textIn(spoken, key), exact: true });
+  const told = (words) => page.getByText(words, { exact: true }).waitFor();
+  await page.goto(`${ORIGIN}/`);
+  await told(textIn(spoken, "additions.notice"));
+  await shoot("additions-notice");
+  await page.getByRole("link", { name: textIn(spoken, "additions.notice.look"), exact: true }).click();
+  await shown("additions.title").waitFor();
+  await told("Bob");
+  await told(textIn(spoken, "additions.by_you"));
+  // Root said at the end of Story 9.5 that it is them.
+  assert.equal(await page.getByText(textIn(spoken, "additions.not_checked"), { exact: true }).count(), 0);
+  await shoot("additions");
+  await pressed("additions.take_back").click();
+  await shown("confirm.waiting").waitFor();
+  await told(textIn(spoken, "additions.confirm.own"));
+  await told(textIn(spoken, "additions.confirm.lost"));
+  await told("Bob");
+  await shoot("additions-confirm");
+  await pressed("action.confirm").click();
+  await shown("confirm.done").waitFor();
+  await told(textIn(spoken, "additions.refused.done"));
+  await pressed("private.back").click();
+  await told(textIn(spoken, "additions.none"));
+  assert.ok(String(await host({ audited: {} })).includes("member.refuse_addition Done"));
+}
+
 /** Story 9.7: Ella, of {@link enrollFirstMember}, in the page `where` of a browser that has nothing of the instance. */
 async function pairFurtherBrowser(where) {
   const pressed = (key) => where.getByRole("button", { name: text(key), exact: true });
@@ -1400,7 +1430,7 @@ async function readTheAuditLog() {
   const pressed = (key) => page.getByRole("button", { name: said(key), exact: true });
   const shown = (key) => page.getByRole("heading", { level: 1, name: said(key), exact: true });
   const entries = page.getByRole("listitem");
-  const { member } = JSON.parse(answers.findLast((answer) => answer.includes('"member":"')));
+  const { member } = JSON.parse(answers.findLast((answer) => answer.includes('"proof_minutes":')));
   let planted = 0;
   const plant = async (asked, by) => {
     planted += 1;
@@ -1554,7 +1584,9 @@ async function listMembers() {
   await pressed("action.sign_out").click();
   await title("session.signed_out").waitFor();
 
-  // AC1: what is unlocked stays so without a session, and the administrator reads that.
+  // AC1: what is unlocked stays so without a session, and the administrator reads that. A passkey counts its uses, so it
+  // is taken from the authenticator after each.
+  [ella.belongs] = await held.passkeys();
   await held.holds(administrates);
   await button("action.administer").click();
   await title("session.signed_in").waitFor();
@@ -1580,6 +1612,26 @@ async function listMembers() {
   assert.equal(reads[0], "", "the administrator opened the page");
   await shoot("members");
 
+  // Story 9.6: whoever was refused is not in the list any more.
+  await page.goto(`${ORIGIN}/`);
+  await button("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  const [administers] = await held.passkeys();
+  await held.holds(ella.belongs);
+  await button("action.sign_in").click();
+  await pressed("window.lock").waitFor();
+  await refuseTheAdded();
+  await page.goto(`${ORIGIN}/`);
+  await pressed("action.sign_out").click();
+  await title("session.signed_out").waitFor();
+  await held.holds(administers);
+  await button("action.administer").click();
+  await title("session.signed_in").waitFor();
+  await page.goto(`${ORIGIN}/members`);
+  await stands("Ella", "members.unlocked").waitFor();
+  assert.equal(await rows.count(), 1);
+  reads.length = 0;
+
   // AC3, with Story 10.9: the administrator stops everything from here, and the list says by itself who was locked with it.
   const notice = page.getByRole("heading", { level: 2, name: text("stop.title"), exact: true });
   await button("stop.open").click();
@@ -1595,8 +1647,7 @@ async function listMembers() {
   assert.equal(await host({ suspend_first_member: { passphrase: ella.passphrase } }), "done");
   await stands("Ella", "members.suspended").waitFor(BY_ITSELF);
   await stands("Ella", "members.locked").waitFor();
-  assert.equal(await stands("Bob", "members.active").count(), 1);
-  assert.ok(reads.slice(1).length > 0 && reads.slice(1).every((search) => search === "?by-itself"), String(reads));
+  assert.ok(reads.length > 0 && reads.every((search) => search === "?by-itself"), String(reads));
   await shoot("members-suspended");
 }
 

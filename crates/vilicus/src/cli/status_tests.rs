@@ -297,6 +297,7 @@ fn well() -> InstanceHealth {
             audit_sink: None,
             unreached: Vec::new(),
             members: Vec::new(),
+            additions: Vec::new(),
         }),
         egress: Some(EgressHealth {
             failed: 0,
@@ -1255,6 +1256,35 @@ fn every_status_is_in_the_usage_and_in_the_readme() {
         assert!(usage.contains(&format!("\n  {status}  ")), "{status}");
         assert!(readme.contains(&format!("\n| {status} | ")), "{status}");
     }
+}
+
+/// Story 9.6: whoever was added is listed for as long as they wait, or their keys are left. Root has something to do when
+/// nobody checked them, and only then.
+#[test]
+fn who_was_added_is_told_until_it_is_settled() {
+    for stage in AdditionStage::ALL {
+        for (is_checked, ends_at) in [(true, Some(at(9_000))), (false, None)] {
+            let (report, status) = kept_but(|kept| {
+                kept.additions = vec![AdditionHealth {
+                    name: is_checked.then(|| "Noe".to_owned()),
+                    stage: *stage,
+                    ends_at,
+                    is_checked,
+                }];
+            });
+            let who = if is_checked {
+                "  Noe: "
+            } else {
+                "  One member: "
+            };
+            assert!(report.contains(who), "{report}");
+            let is_to_check = !is_checked && *stage != AdditionStage::KeysLeft;
+            let asks = report.contains("Nobody checked who the adult is");
+            assert_eq!(asks, is_to_check, "{stage:?}: {report}");
+            assert_eq!(status != 0, is_to_check, "{stage:?}");
+        }
+    }
+    assert!(!shown(observed(well())).0.contains("Waiting to be admitted"));
 }
 
 /// Story 9.7: a browser that was paired and not checked is told before all else, with whose it is where names are shown.

@@ -388,7 +388,7 @@ export const en = {
   "profile.passphrase": "It unlocks your data. If somebody may know it, change it now.",
   "profile.passphrase.locked": "To change it, unlock your data first, on the home page.",
   "profile.passphrase.not_admitted":
-    "You cannot change it yet. It will be possible once another adult has let you into what the household shares.",
+    "You cannot change it yet. It will be possible once you have what the household shares: “Adults who were added” says how far that is.",
   "profile.passphrase.not_admitted.meanwhile":
     "If you fear that somebody knows it, have another adult suspend your account on the server. Then nobody can sign in as you, and neither can you. Your data stays. This version of Vilicus cannot end a suspension yet.",
   "profile.destination": "Your alerts",
@@ -441,7 +441,7 @@ export const en = {
     "Your key stays the same. So if somebody does have a copy of the server and the passphrase you have now, they can open your data with them, what you add later too.",
   "member.unlocked": "This version of Vilicus has nothing more to show yet.",
   "member.unlocked.until": "Your data is unlocked until {until:instant}. When the server restarts, it locks earlier.",
-  "member.no_household": "You have your own data. What the household shares is not open to you yet: this version of Vilicus cannot do that yet.",
+  "member.no_household": "You have your own data. What the household shares is not open to you yet: the adults have at least a day to refuse you first. “Adults who were added” says how far it is.",
   "member.locked": "Your data is locked",
   "member.locked.explanation": "Your passphrase unlocks it, for as long as you choose. Until then, nobody can read it or change it, and what Vilicus does for you with it waits. Alerts reach you all the same.",
   "unlock.how_long": "Unlocked for",
@@ -791,6 +791,55 @@ export const en = {
     "The delays then go on. None becomes shorter: each still takes all of its time. If the clock is put right later, you will be asked again.",
   "clock.confirm.own": "One of these delays is for something that you asked for. Every adult is told so.",
   "clock.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.title": "Adults who were added",
+  "additions.explanation":
+    "An adult who is added gets what the household shares after at least a day, once another adult unlocks. Until then, any adult can refuse them.",
+  "additions.none": "Nobody waits.",
+  "additions.notice": "Somebody was added as an adult and waits",
+  "additions.notice.look": "Look at it, and refuse this person if needed",
+  "additions.yours": "You were added to this household, and do not have what it shares yet",
+  "additions.by": "Answers for them",
+  "additions.by_you":
+    "You answer for them: they were added at the server with your passphrase, or you took them over. If that was not you, take it back now and change your passphrase.",
+  "additions.since": "Enrolled on {when:instant}.",
+  "additions.delay": "They can be refused at least until {until:instant}.",
+  "additions.unreached":
+    "The notifications of an adult do not arrive, so there is more time to refuse: until they do, and as a rule no longer than {until:instant}.",
+  "additions.adult_suspended":
+    "An adult is suspended and cannot refuse them, so there is more time: as a rule until {until:instant}, or until that suspension ends.",
+  "additions.delay.yours":
+    "An adult can refuse you for a while, as a rule until {until:instant} at the latest. After that you get it once another adult unlocks.",
+  "additions.suspended": "They are suspended, and get nothing. If they are not to come back, refuse them: that ends it for good.",
+  "additions.orphaned": "Since a suspension no adult answers for them. They get nothing until one takes this over.",
+  "additions.orphaned.yours": "No adult answers for you at the moment. Ask one to take your addition over in Vilicus.",
+  "additions.unchecked":
+    "The time is over, but nobody confirmed at the server that this is the person who was named. They get nothing before that.",
+  "additions.unchecked.yours":
+    "The time is over, but nobody confirmed at the server that it is you. Ask the person who added you.",
+  "additions.not_checked": "Nobody confirmed at the server yet that this is the person who was named.",
+  "additions.due": "The time is over: they get what the household shares as soon as an adult unlocks, but not while everything is stopped. Until then they can still be refused.",
+  "additions.due.yours":
+    "The time is over: you get what the household shares once another adult unlocks, but not while everything is stopped. If your data is unlocked then, lock it and unlock it again.",
+  "additions.refuse": "Refuse this person",
+  "additions.take_back": "Take back this addition",
+  "additions.confirm": "You refuse this person, who was added to the household:",
+  "additions.confirm.own": "You take back the addition of this person:",
+  "additions.take_over": "Take this over",
+  "additions.confirm.over": "You answer for this person from now on:",
+  "additions.confirm.over.next":
+    "Every adult has another 24 hours at least to refuse them. After that they get what the household shares, once somebody confirmed at the server who they are and an adult unlocks. Only confirm if you know who they are.",
+  "additions.confirm.lost":
+    "They are signed out at once and cannot sign in any more. What they stored since they enrolled is lost for good. They never had anything of the household.",
+  "additions.confirm.keys": "Their keys are deleted from the server the next time an adult unlocks.",
+  "additions.confirm.told": "Every adult is told that it was you. The audit log keeps it.",
+  "additions.refused.done": "They are signed out and cannot sign in any more. They get nothing of the household.",
+  "additions.refused.not_done":
+    "They were not refused. Go back and look whether they still wait. If they do not and nobody else refused them, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.refused.in_doubt":
+    "Nobody can say yet whether they were refused. Go back and look whether they still wait. If they do not, and no alert says that they were refused, they have what the household shares now: have them suspended at the server with “sudo vilicus member suspend”.",
+  "additions.taken_over.done": "You answer for them now, and the time to refuse them has begun again.",
+  "additions.taken_over.not_done": "You did not take them over. Go back and look how it stands now.",
+  "additions.taken_over.in_doubt": "Nobody can say yet whether it was done. Go back and look whether they still wait, and how.",
   "audit.title": "What the audit log says about you",
   "audit.explanation": "Vilicus writes down what is done with it, whether it was done or refused. Here you see what you did, what was done for you or in your name, and what concerns the whole instance. What concerns another member is not shown, nor what others did in the data of the household, nor what Vilicus cannot tie to anybody.",
   "audit.locked": "This is part of your data, which is locked. Unlock it on the home page, then come back.",
@@ -846,6 +895,12 @@ export const en = {
   "audit.did.member.add_adult": "Begin to add an adult",
   "audit.did.member.authorize_addition": "Allow an adult to be added",
   "audit.did.member.cancel_addition": "Stop adding an adult",
+  "audit.did.member.refuse_addition": "Refuse an adult who was added",
+  "audit.did.member.take_over_addition": "Take over the addition of an adult",
+  "audit.did.member.admitted": "Get what the household shares",
+  "audit.did.member.may_refuse_adult": "Ask who can be refused",
+  "audit.did.member.refuse_adult": "Begin to refuse an adult",
+  "audit.did.member.authorize_refusal": "Allow an adult to be refused",
   "audit.did.member.sign_added_out": "Sign out the adult who was added",
   "audit.did.member.added_signed_in": "Check that the adult who was added has signed in",
   "audit.did.member.lock": "Lock the data of a member",
@@ -1052,6 +1107,10 @@ export const en = {
   "alert.field.not_public": "Without an address that the internet can reach.",
   "alert.field.overlay": "Through an overlay network too, such as Tailscale.",
   "alert.field.not_added": "Who was to be added",
+  "alert.field.added": "Who was added",
+  "alert.field.refused": "Who was refused",
+  "alert.field.answered_by": "Who answered for them",
+  "alert.field.answered": "That is the adult who answered for them.",
   "alert.field.stuck_consumer": "What does not end",
   "alert.field.recipient": "Whose notifications",
   "alert.field.server": "Server, by the name that the administration typed",
@@ -1155,13 +1214,22 @@ export const en = {
     "If it was not that member, somebody who controls the server tries to guess what unlocks their data. Find out who it is.",
   "alert.adults.adult_added": "Another adult was added to the household",
   "alert.adults.adult_added.do":
-    "They have no data of the household yet. If nobody told you, ask the member in whose name it was done. If it was not them, somebody else can act in their name at the server: take it off the network, and find out who. “sudo vilicus member suspend” at the server keeps the new member out.",
+    "They have no data of the household yet. Any adult can refuse them, for a day at least: under “Adults who were added”, or at the server with “sudo vilicus member veto”. If nobody told you, ask the member in whose name it was done. If it was not them, somebody else can act in their name at the server: refuse the new member, take the server off the network, and find out who.",
   "alert.adults.addition_ended": "Somebody was not added to the household after all",
   "alert.adults.addition_ended.do":
     "The time was over, the data of the member who added them was locked, or Vilicus stopped. To add them still, it has to be begun again at the server.",
+  "alert.adults.adult_admitted": "An adult who was added is admitted to the household",
+  "alert.adults.adult_admitted.do":
+    "Nobody refused them in time. They have what the household shares from their next unlock on. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
+  "alert.adults.addition_taken_over": "An adult took over the addition of somebody",
+  "alert.adults.addition_taken_over.do":
+    "No adult answered for them since a suspension. The time to refuse them has begun again: “Adults who were added” says until when.",
+  "alert.adults.adult_refused": "Somebody who was added to the household was refused",
+  "alert.adults.adult_refused.do":
+    "They cannot sign in any more, and got nothing of what the household shares. What they stored is lost. To add them still, it has to be begun again at the server. If nobody told you, ask the adult named here whether it was them.",
   "alert.adults.member_suspended": "A member is suspended",
   "alert.adults.member_suspended.do":
-    "They are signed out everywhere and cannot come in until the suspension is lifted, which this version cannot do yet. None of their data is lost. If nobody told you, ask the member in whose name it was done: somebody else may have done it at the server.",
+    "They are signed out everywhere and cannot come in until the suspension is lifted, which this version cannot do yet. None of their data is lost. Somebody they added waits until another adult takes that over, under “Adults who were added”. If nobody told you, ask the member in whose name it was done: somebody else may have done it at the server.",
   "alert.adults.exposure_changing": "Where Vilicus can be reached is about to change",
   "alert.adults.exposure_changing.do":
     "Another alert says where it can be reached since. If none comes, or if nobody told you of the change, ask who has access to the server.",
@@ -1447,6 +1515,9 @@ export const en = {
   "error.unlock.window": "Your data can be unlocked for a day at most. Choose a shorter time.",
   "error.unlock.keys_refused": "The keys on the server are not those that Vilicus wrote. Your data stays locked, whatever passphrase you type, and every adult is told. Ask the person who administers Vilicus.",
   "error.setup.other_household": "The files on the server have a household that Vilicus does not know. Nobody can be added before all files of one backup are put back together.",
+  "error.member_addition.over": "This person does not wait any more: somebody refused them, or took them over.",
+  "error.member_addition.admitted":
+    "This person was admitted meanwhile and has what the household shares. If they are not to have it, have them suspended at the server with “sudo vilicus member suspend”.",
   "error.kill_switch.not_kept": "Everything is stopped, but the server could not store it: it lasts until Vilicus is started again, and nobody was told. Try once more.",
   "error.kill_switch.changed": "This changed in the meantime. Look at it once more.",
   "error.kill_switch.not_theirs": "Only an adult can have the assistants act again. Ask one of them.",
@@ -1463,7 +1534,7 @@ export const en = {
   "error.passkey.confirms_itself":
     "You confirmed with the passkey you want to remove. Start again, and confirm with another one: it stays, so it has to work.",
   "error.passphrase.not_admitted":
-    "You can only change your passphrase once another adult has let you into what the household shares. Nothing has changed.",
+    "You can only change your passphrase once you have what the household shares. “Adults who were added” says how far that is. Nothing has changed.",
   "error.passphrase.no_room":
     "The server does not have enough disk space to change your keys. Nothing has changed. Tell the person who looks after it.",
   "error.account.being_checked":

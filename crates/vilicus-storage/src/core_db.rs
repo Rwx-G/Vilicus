@@ -75,8 +75,8 @@ const META_SCHEMA_VERSION: &str = "core_db_schema_version";
 /// was made with (D193). An older former destination would have somebody told where they gave the place up, and an older
 /// intent of a passphrase would tell the adults of a change again (D207). An older addition of a member would have their
 /// delay counted from before they enrolled, or somebody taken for checked whom nobody checked (D204). Without the row that
-/// says so, a member who was suspended would come in again (D208), and what the kill
-/// switch stopped would go on (D218).
+/// says so, a member who was suspended would come in again (D208), and what the kill switch stopped would go on (D218).
+/// Without the one that says who refused them, a member would be admitted whom an adult refused (D212).
 const AUTHENTICATED: &[(&str, &str)] = &[
     ("clock", "SELECT * FROM clock"),
     ("deadlines", "SELECT * FROM deadlines"),
@@ -356,6 +356,10 @@ const SCHEMA: &str = "
         waits_at INTEGER,
         waits_uptime INTEGER CHECK (waits_uptime >= 0),
         is_checked INTEGER NOT NULL CHECK (is_checked IN (0, 1)),
+        refused_by BLOB CHECK (length(refused_by) = 16),
+        refused_at INTEGER,
+        CHECK ((refused_by IS NULL) = (refused_at IS NULL)),
+        CHECK (refused_at IS NULL OR enrolled_at IS NOT NULL),
         CHECK ((enrolled_at IS NULL) = (enrolled_uptime IS NULL)),
         CHECK ((waits_at IS NULL) = (waits_uptime IS NULL)),
         CHECK (waits_at IS NULL OR enrolled_at IS NOT NULL),
@@ -914,6 +918,17 @@ pub struct AdditionRow {
     pub waits_since: Option<Moment>,
     /// Whether root said that they are the person who was named, and they were not suspended since.
     pub is_checked: bool,
+    /// Who refused them, once an adult did (Story 9.6). The row stays until their keys are gone.
+    pub refused: Option<Refused>,
+}
+
+/// That an adult refused a member who was added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// The adult.
+    pub by: Id,
+    /// When, on the wall clock.
+    pub at: UtcMillis,
 }
 
 /// What the operator chose for the instance in its setup (Story 8.3).
@@ -1651,6 +1666,8 @@ fn enrollment_intent_of(row: &Row<'_>) -> Result<EnrollmentIntentRow> {
 
 fn addition_of(row: &Row<'_>) -> Result<AdditionRow> {
     let column = |column| malformed("additions", column);
+    let refused_by: Option<Vec<u8>> = row.get(8)?;
+    let refused_at: Option<i64> = row.get(9)?;
     let at = |wall: Option<i64>, uptime: Option<i64>, name| {
         let both = wall.zip(uptime);
         both.map(|(wall, uptime)| moment(wall, uptime, column(name)))
@@ -1663,6 +1680,15 @@ fn addition_of(row: &Row<'_>) -> Result<AdditionRow> {
         enrolled: at(row.get(3)?, row.get(4)?, "enrolled_at")?,
         waits_since: at(row.get(5)?, row.get(6)?, "waits_at")?,
         is_checked: row.get(7)?,
+        refused: refused_by
+            .zip(refused_at)
+            .map(|(by, at)| {
+                Ok::<_, Error>(Refused {
+                    by: id_of(by, || column("refused_by"))?,
+                    at: instant(at, column("refused_at"))?,
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -2330,7 +2356,8 @@ impl CoreTables<'_> {
     /// Every member who is being added, in the order it was begun.
     pub fn additions(&self) -> Result<Vec<AdditionRow>> {
         self.rows(
-            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, waits_at, waits_uptime, is_checked
+            "SELECT member, added_by, begun_at, enrolled_at, enrolled_uptime, waits_at, waits_uptime, is_checked, \
+             refused_by, refused_at \
              FROM additions ORDER BY seq",
             [],
             addition_of,
@@ -2378,6 +2405,91 @@ impl CoreTables<'_> {
             "UPDATE additions SET is_checked = 1 WHERE member = ?1 AND is_checked = 0",
             rusqlite::params![member.to_bytes()],
         )
+    }
+
+    /// Has `by` answer for the addition of `member`, who enrolled and whom nobody refused, and who waits since `at` now;
+    /// fails otherwise.
+    pub fn set_addition_adder(&self, member: Id, by: Id, at: Moment) -> Result<()> {
+        self.change_one(
+            "UPDATE additions SET added_by = ?2, waits_at = ?3, waits_uptime = ?4 \
+             WHERE member = ?1 AND enrolled_at IS NOT NULL AND refused_at IS NULL",
+            rusqlite::params![
+                member.to_bytes(),
+                by.to_bytes(),
+                at.wall.as_millis(),
+                signed(at.uptime, malformed("additions", "waits_uptime"))?,
+            ],
+        )
+    }
+
+    /// Stores that an adult refused `member`, who enrolled, and takes every way in from them: their passkeys, their
+    /// devices, and where their notifications go. Their name stays with the addition until it is forgotten. Fails when they
+    /// were refused already, or are not being added.
+    pub fn refuse_addition(&self, member: Id, refused: Refused) -> Result<()> {
+        self.change_one(
+            "UPDATE additions SET refused_by = ?2, refused_at = ?3 \
+             WHERE member = ?1 AND enrolled_at IS NOT NULL AND refused_at IS NULL",
+            rusqlite::params![
+                member.to_bytes(),
+                refused.by.to_bytes(),
+                refused.at.as_millis()
+            ],
+        )?;
+        self.remove_ways_in(member)
+    }
+
+    /// Takes every passkey, device and destination of `member` away, the one they gave up for it too, and what waits for
+    /// them: a delivery to somebody who has no destination is never done, and its alert would never make room.
+    fn remove_ways_in(&self, member: Id) -> Result<()> {
+        let passkeys = self.passkeys()?;
+        let passkeys = passkeys.iter().filter(|row| row.member == member).count();
+        self.change_all(
+            "DELETE FROM passkeys WHERE member = ?1",
+            [member.to_bytes()],
+            passkeys,
+        )?;
+        let devices = self.devices()?;
+        let devices = devices.iter().filter(|row| row.member == member).count();
+        self.change_all(
+            "DELETE FROM devices WHERE member = ?1",
+            [member.to_bytes()],
+            devices,
+        )?;
+        for is_second in [false, true] {
+            self.remove_push_destination(AlertRecipient::Member(member), is_second)?;
+        }
+        let of_them = recipient_bytes(AlertRecipient::Member(member));
+        for theirs in [
+            "DELETE FROM former_destinations WHERE recipient = ?1",
+            "DELETE FROM alerts_seen WHERE recipient = ?1",
+            "DELETE FROM alerts_withheld WHERE recipient = ?1",
+            "DELETE FROM passphrase_intents WHERE member = ?1",
+        ] {
+            self.change(theirs, [&of_them])?;
+        }
+        self.change(
+            "DELETE FROM alert_deliveries WHERE recipient = ?1 AND state <> ?2",
+            rusqlite::params![of_them, AlertDeliveryState::Delivered.as_str()],
+        )
+        .map(drop)
+    }
+
+    /// Forgets `member`, whom an adult refused, with their addition: their keys are gone. Fails when nobody refused them.
+    pub fn remove_refused_member(&self, member: Id) -> Result<()> {
+        self.change_one(
+            "DELETE FROM additions WHERE member = ?1 AND refused_at IS NOT NULL",
+            [member.to_bytes()],
+        )?;
+        // What was stored by a request that was under way as they were refused.
+        self.remove_ways_in(member)?;
+        self.remove_household_key_version(member)?;
+        let is_suspended = self.is_suspended(member)?;
+        self.change_all(
+            "DELETE FROM suspended_members WHERE member = ?1",
+            [member.to_bytes()],
+            usize::from(is_suspended),
+        )?;
+        self.change_one("DELETE FROM members WHERE id = ?1", [member.to_bytes()])
     }
 
     /// Forgets the addition of `member`; fails when there is none.

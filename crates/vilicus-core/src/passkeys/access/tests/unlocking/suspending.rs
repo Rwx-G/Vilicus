@@ -293,7 +293,9 @@ fn an_adult_suspends_another_with_their_passphrase_alone() {
     let read: Vec<_> = entries.iter().map(readers).collect();
     assert_eq!(read, [[false, true], [false, true], [true, false]]);
 
-    home.core().access.pass_delays_for_tests(LONG * 60);
+    home.core()
+        .access
+        .pass_delays_for_tests(LONG * 60 + vilicus_types::PASSPHRASE_BACKOFF_MAX);
     assert_eq!(home.suspend(by(noe(), member), PASSPHRASE), Ok(()));
     assert_eq!(home.suspended(), [noe()]);
     assert!(home.core().session(&noe_in).is_err());

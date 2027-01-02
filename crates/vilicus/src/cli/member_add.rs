@@ -22,6 +22,7 @@ use super::enroll_first::{STOP, ToCheck, WAIT, asked, language_name, member, sig
 use super::finish::{is_refused, without_administrator};
 use super::host::{Failure, Host};
 use super::member_suspend::SUSPEND;
+use super::member_veto::VETO;
 
 pub(crate) const ADD: HostCommand = HostCommand {
     noun: "member",
@@ -89,7 +90,7 @@ fn add(host: &mut dyn Host) -> Result<(), Failure> {
         end_the_one_before(host, adults.stands)?;
     }
     let new = member(host, INTRODUCTION, "passphrase")?;
-    let by = who(host, &adults.adults)?;
+    let by = who(host, &adults.adults, "Who adds them?")?;
     let passphrase = host.secret(&format!(
         "\n{} is to be added as an adult, with their pages in {}. Every adult gets a notification of it.\n\n\
          {} types their own passphrase now. It is not shown: ",
@@ -199,8 +200,12 @@ const fn how_far(stands: HostEnrollment) -> &'static str {
     }
 }
 
-/// Which of `adults` adds the new one.
-fn who<'a>(host: &mut dyn Host, adults: &'a [Adult]) -> Result<&'a Adult, Failure> {
+/// Which of `adults` it is, as `asks` has it.
+pub(super) fn who<'a>(
+    host: &mut dyn Host,
+    adults: &'a [Adult],
+    asks: &str,
+) -> Result<&'a Adult, Failure> {
     if let [only] = adults {
         return Ok(only);
     }
@@ -208,7 +213,7 @@ fn who<'a>(host: &mut dyn Host, adults: &'a [Adult]) -> Result<&'a Adult, Failur
     let list: String = lines
         .map(|(number, adult)| format!("  {number}  {}\n", adult.name))
         .collect();
-    let question = format!("\nWho adds them?\n{list}The number: ");
+    let question = format!("\n{asks}\n{list}The number: ");
     let again = format!("That is none of these numbers.\n{list}The number: ");
     asked(host, &question, &again, |typed| {
         let number: usize = typed.parse().ok()?;
@@ -325,16 +330,17 @@ fn check(host: &mut dyn Host, (id, who): (Id, &str), name: &InstanceName) -> Res
              the browser they made it with. Take it that a false page used the token for the passkey of somebody else. A \
              private window that was closed looks the same, and nobody can tell the two apart. That member has none of the \
              data of the household, and gets none while nobody checked them.\n\
-             Keep them out now: `sudo vilicus {SUSPEND}`, with the passphrase of an adult. Others can be added after that. \
-             This version of Vilicus cannot remove the member, and the name {who} stays taken: add the person under another \
-             name. Before that, take the host off the network, and find out what changed it: see \"Another adult\" in \
-             /usr/share/doc/vilicus/README.md."
+             Take the host off the network, and find out what changed it. Then `sudo vilicus {VETO}`, with the passphrase of \
+             an adult, refuses them: they are gone for good with what they stored, and {who} can be added again. \
+             `sudo vilicus {SUSPEND}` keeps them out at once and deletes nothing, until you know more. See \"Another \
+             adult\" in /usr/share/doc/vilicus/README.md."
         )));
     };
     host.say(&format!(
-        "{who} is a member of the household: they signed in with the passkey they made. They have their own data, and \
-         none of the household's yet. Every adult gets a notification that something happened, which does not say what: \
-         tell them yourself.\n{entry}"
+        "{who} is a member: they signed in with the passkey they made. They have their own data, and none of the \
+         household's yet: they get it once a day has passed since they enrolled and an adult unlocks after that. Until \
+         then any adult may refuse them, in the browser or with `sudo vilicus {VETO}`. Every adult gets a notification \
+         that something happened, which does not say what: tell them yourself.\n{entry}"
     ))
     .map_err(|failure| match failure {
         Failure::Output(error) => Failure::OutputAfter("the new adult is enrolled", error),

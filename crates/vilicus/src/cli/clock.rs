@@ -114,6 +114,9 @@ fn listed(delays: &[PendingDelay]) -> String {
     let line = |delay: &PendingDelay| {
         let what = match delay.kind {
             DeadlineKind::AdultVeto => "the time any adult has to veto a change of rights",
+            DeadlineKind::AdultVetoCap => {
+                "the longest that time goes on for an adult who cannot be reached"
+            }
             DeadlineKind::RecoveryWait => "the wait of a recovery",
             DeadlineKind::RecoveryCap => "the longest wait of a recovery",
             DeadlineKind::RequestExpiry => "the life of a request",

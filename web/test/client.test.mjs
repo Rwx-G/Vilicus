@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import { routes } from "../src/api/client-api.generated.ts";
 import {
+  ADDITION_ENDS,
   change,
   isAnotherPasskey,
   isDeviceNonce,
@@ -14,6 +15,7 @@ import {
   isMemberList,
   isNamedDestinations,
   isPassphraseNext,
+  isPendingAdditions,
   isProfile,
   isRecoveryStep,
   isSessionState,
@@ -156,6 +158,20 @@ test("a member list is taken for one only when each member is whole", () => {
   for (const field of Object.keys(whole)) {
     assert.ok(!isMemberList({ members: [whole, { ...whole, [field]: undefined }] }), field);
   }
+});
+
+test("the additions are taken for ones only when each is whole, in a state that is known", () => {
+  const whole = { member: "a", name: "a", is_own: false, may_refuse: true, enrolled_at: "a", is_checked: true, state: { kind: "due" } };
+  const areTaken = (one) => isPendingAdditions({ additions: [whole, { ...whole, ...one }] });
+  for (const field of Object.keys(whole)) {
+    assert.ok(!areTaken({ [field]: undefined }), field);
+  }
+  for (const [kind, hasEnd] of Object.entries(ADDITION_ENDS)) {
+    assert.ok(areTaken({ state: { kind, value: { ends_at: "a" } } }), kind);
+    assert.equal(areTaken({ state: { kind } }), !hasEnd, kind);
+    assert.equal(areTaken({ state: { kind, value: {} } }), !hasEnd, kind);
+  }
+  assert.ok(!areTaken({ state: { kind: "newer" } }));
 });
 
 test("a change is sent once, as a call in JSON, and its id is another each time", async (context) => {

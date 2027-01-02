@@ -57,7 +57,7 @@ use crate::audit::{Audited, Event, OwedEntry, ParameterHashes, Standing, Trail};
 use crate::audit_sink::seal::Seal;
 use crate::clock::{ClockReading, Clocks};
 use crate::deadlines::{
-    Deadline, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength, has_lasted,
+    Deadline, Delays, RecoveryDeadlines, StartDeadline, Timekeeper, UnlockWindowLength, has_lasted,
 };
 use crate::execution::Threads;
 use crate::keys::{KeyError, Verified, Wrappers};
@@ -1327,6 +1327,24 @@ impl CoreDb {
         work: impl FnOnce(&CoreTables<'_>) -> Result<T, vilicus_storage::Error> + Send + 'static,
     ) -> Result<T, CoreDbError> {
         self.read(work).await
+    }
+
+    /// The same, with what starts the delay of an addition in that transaction.
+    pub(crate) async fn with_delays<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&CoreTables<'_>, &Delays<'_>) -> Result<T, vilicus_storage::Error>
+        + Send
+        + 'static,
+    ) -> Result<T, CoreDbError> {
+        self.run(move |keeper| {
+            // A doubt from before it is not that of a new delay.
+            keeper.try_turn(false)?;
+            let now = keeper.clocks.read();
+            let Keeper { store, time, .. } = keeper;
+            let delays = Delays { time, now };
+            Ok(store.transaction(|tables| work(tables, &delays))?)
+        })
+        .await
     }
 
     /// Runs `work` on where the bootstrap of the instance stands, in one transaction.

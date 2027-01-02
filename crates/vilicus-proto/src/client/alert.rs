@@ -136,6 +136,40 @@ client_type! {
 }
 
 client_type! {
+    /// An alert about an adult who was admitted to the household.
+    AboutAdmittedAdult {
+        /// The new member.
+        member: ShownMember,
+        /// The adult who answered for them: who added them, or took that over.
+        answered_by: ShownMember,
+    }
+}
+
+client_type! {
+    /// An alert about an addition that another adult answers for.
+    AboutTakenOverAddition {
+        /// Who was added.
+        member: ShownMember,
+        /// Who took it over, with a passkey.
+        by: ShownActor,
+    }
+}
+
+client_type! {
+    /// An alert about an adult who was added and refused: either by somebody, or in the name of an adult.
+    AboutRefusedAdult {
+        /// Who was refused.
+        member: ShownMember,
+        /// Who did it, with a passkey.
+        by: Option<ShownActor>,
+        /// The adult whose passphrase was typed at the host, which does not say who typed it.
+        in_name_of: Option<ShownMember>,
+        /// Whether that adult was the one who answered for them.
+        is_own: bool,
+    }
+}
+
+client_type! {
     /// An alert about a member who was suspended at the host.
     AboutSuspension {
         /// The member.
@@ -416,6 +450,12 @@ client_type! {
         AdultAdded(AboutAddedAdult) => "adult_added",
         /// An adult was being added, and is not.
         AdditionEnded(AboutEndedAddition) => "addition_ended",
+        /// An adult who was added is admitted to the household.
+        AdultAdmitted(AboutAdmittedAdult) => "adult_admitted",
+        /// An adult took over the addition of somebody.
+        AdditionTakenOver(AboutTakenOverAddition) => "addition_taken_over",
+        /// An adult refused somebody who was added.
+        AdultRefused(AboutRefusedAdult) => "adult_refused",
         /// A member was suspended.
         MemberSuspended(AboutSuspension) => "member_suspended",
         /// Root is about to change where Vilicus listens.

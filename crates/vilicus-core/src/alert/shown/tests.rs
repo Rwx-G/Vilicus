@@ -400,6 +400,12 @@ fn whoever_is_not_admitted_has_what_is_about_them_alone() {
     };
     raise(&mut store, &changed(ella()).into());
     raise(&mut store, &changed(noe()).into());
+    // It is about them, and says that an adult was suspended (D212).
+    let taken_over = AdultsAlert::AdditionTakenOver {
+        member: noe(),
+        by: ella(),
+    };
+    raise(&mut store, &taken_over.into());
     let about_them = ["adults.account_changed", "adults.adult_added"];
     for is_addressed in [false, true] {
         if is_addressed {
@@ -415,7 +421,7 @@ fn whoever_is_not_admitted_has_what_is_about_them_alone() {
         assert_eq!(kinds(&list), about_them, "addressed: {is_addressed}");
         assert!(list.is_waiting && list.left_out.all == 0);
         let of_ella = listed(&mut store, ella());
-        assert!(of_ella.alerts.len() == 5 && !of_ella.is_waiting);
+        assert!(of_ella.alerts.len() == 6 && !of_ella.is_waiting);
     }
     // They cannot mark what they are not shown.
     let ids: Vec<_> = all(&mut store).iter().map(|one| one.id).collect();
@@ -432,6 +438,44 @@ fn whoever_is_not_admitted_has_what_is_about_them_alone() {
     assert_eq!(kinds(&admitted), about_them, "nothing of before");
     raise(&mut store, &refused(ella()));
     assert_eq!(listed(&mut store, noe()).alerts.len(), 3);
+    let welcome = AdultsAlert::AdultAdmitted {
+        member: noe(),
+        by: ella(),
+    };
+    raise(&mut store, &welcome.into());
+    assert_eq!(listed(&mut store, noe()).alerts.len(), 4);
+}
+
+/// Story 9.6: what ends an addition is about the one who was added. Who refused them is named as who did it only where a
+/// passkey says so: a passphrase at the host is typed by nobody knows whom.
+#[test]
+fn a_refusal_names_who_did_it_only_where_a_passkey_says_so() {
+    let (_, mut store) = new_store("shown-refused");
+    settle(&mut store, &[ella(), noe()], None);
+    let admitted = AdultsAlert::AdultAdmitted {
+        member: noe(),
+        by: ella(),
+    };
+    assert!(Alert::from(admitted).is_about(noe()));
+    for from_host in [false, true] {
+        let alert: Alert = AdultsAlert::AdultRefused {
+            member: member(7),
+            by: ella(),
+            is_own: true,
+            from_host,
+        }
+        .into();
+        assert!(alert.is_about(member(7)) && !alert.is_about(ella()));
+        raise(&mut store, &alert);
+        let subject = listed(&mut store, noe()).alerts.remove(0).subject;
+        let AlertSubject::Adults(AlertToAdults::AdultRefused(about)) = subject else {
+            panic!("another kind");
+        };
+        assert!(about.is_own);
+        assert_eq!(about.by.is_some(), !from_host);
+        assert_eq!(about.in_name_of.is_some(), from_host);
+        assert_eq!(alert.to_string().contains("passphrase"), from_host);
+    }
 }
 
 /// D213: whoever cannot come in, and whoever is not admitted, holds no alert back from leaving a full queue. That nobody

@@ -782,6 +782,7 @@ fn an_addition_is_kept_from_the_command_to_its_check() {
         enrolled,
         waits_since: enrolled.map(|_| moment(9)),
         is_checked,
+        refused: None,
     };
     within(&mut store, |tables| {
         assert_eq!(tables.additions()?, []);
@@ -822,6 +823,153 @@ fn an_addition_is_kept_from_the_command_to_its_check() {
         assert_eq!(tables.additions()?, [enrolled, row(2, None, false)]);
         tables.remove_addition(subject(2))?;
         assert_eq!(tables.additions()?, [enrolled]);
+        Ok(())
+    });
+}
+
+/// Story 9.6: whoever is refused loses every way in and keeps their name until their keys are gone; nobody else loses any.
+#[test]
+fn a_refusal_takes_every_way_in_from_one_member() {
+    let (dir, mut store) = created("core-refused");
+    let of = |number, row: PasskeyRow| PasskeyRow {
+        member: subject(number),
+        ..row
+    };
+    let device_of = |number| DeviceRow {
+        member: subject(number),
+        ..device(number)
+    };
+    let destination_of = |number, is_second| PushDestinationRow {
+        recipient: AlertRecipient::Member(subject(number)),
+        is_second,
+        ..push_destination(number)
+    };
+    let said = Refused {
+        by: subject(1),
+        at: at(9),
+    };
+    within(&mut store, |tables| {
+        for number in [1, 2] {
+            assert!(tables.insert_member(&member(number))?);
+            assert!(tables.insert_passkey(&of(number, passkey(number)))?);
+            assert!(tables.insert_device(&device_of(number))?);
+            tables.replace_household_key_version(subject(number), 1)?;
+            for is_second in [false, true] {
+                tables.set_push_destination(&destination_of(number, is_second))?;
+            }
+        }
+        assert!(tables.insert_passkey(&of(2, passkey(3)))?);
+        assert!(tables.insert_addition(subject(2), subject(1), at(5))?);
+        Ok(())
+    });
+    let fails = |store: &mut CoreStore, change: &dyn Fn(&CoreTables<'_>) -> Result<()>| {
+        assert!(store.transaction(|tables| change(tables)).is_err());
+    };
+    // Neither somebody who did not enroll, nor one who was not added, nor one whom nobody refused.
+    for number in [1, 2] {
+        fails(&mut store, &|tables| {
+            tables.refuse_addition(subject(number), said)
+        });
+        fails(&mut store, &|tables| {
+            tables.remove_refused_member(subject(number))
+        });
+        fails(&mut store, &|tables| {
+            tables.set_addition_adder(subject(number), subject(3), moment(8))
+        });
+    }
+    within(&mut store, |tables| {
+        tables.set_addition_enrolled(subject(2), moment(7), moment(7))
+    });
+    fails(&mut store, &|tables| {
+        tables.remove_refused_member(subject(2))
+    });
+    within(&mut store, |tables| {
+        tables.set_addition_adder(subject(2), subject(3), moment(8))?;
+        let addition = &tables.additions()?[0];
+        assert_eq!(addition.added_by, subject(3));
+        assert_eq!(addition.waits_since, Some(moment(8)));
+        assert!(tables.suspend_member(subject(2), at(8))?);
+        for (cause, state) in [
+            ("a", AlertDeliveryState::Pending),
+            ("b", AlertDeliveryState::Interrupted),
+            ("c", AlertDeliveryState::Delivered),
+        ] {
+            let alert = NewAlert {
+                audience: AlertAudience::EveryAdult,
+                kind: "a_kind",
+                parameters: "",
+                cause,
+                is_security: true,
+            };
+            let id = tables.insert_alert(&alert, 1, at(8))?;
+            for recipient in [1, 2].map(|number| AlertRecipient::Member(subject(number))) {
+                let delivery = AlertDeliveryRow {
+                    recipient,
+                    state: if recipient == AlertRecipient::Member(subject(1)) {
+                        AlertDeliveryState::Delivered
+                    } else {
+                        state
+                    },
+                    attempts: 1,
+                    told: 1,
+                    changed_at: at(8),
+                };
+                tables.put_delivery(id, &delivery)?;
+                tables.set_alert_seen(id, recipient, 1)?;
+            }
+            for number in [1, 2] {
+                tables.withhold_alert(id, subject(number), 1)?;
+            }
+        }
+        for number in [1, 2] {
+            tables.insert_former_destination(&destination_of(number, false), moment(8))?;
+            assert!(tables.insert_passphrase_intent(&passphrase_intent(number))?);
+        }
+        tables.refuse_addition(subject(2), said)
+    });
+    fails(&mut store, &|tables| {
+        tables.refuse_addition(subject(2), said)
+    });
+    store.close().expect("closed");
+    let mut store = open_core(&dir, &KEY, seal()).expect("opened");
+    within(&mut store, |tables| {
+        let [addition] = &*tables.additions()? else {
+            panic!("it is kept");
+        };
+        assert_eq!(addition.refused, Some(said));
+        // An alert makes room again without them: nothing of it waits for who cannot be told.
+        let waits: Vec<_> = tables
+            .alerts()?
+            .into_iter()
+            .map(|alert| alert.deliveries.len())
+            .collect();
+        assert_eq!(waits, [1, 1, 2]);
+        let marks = [1, 2].map(|number| {
+            let one = AlertRecipient::Member(subject(number));
+            let (seen, withheld) = (tables.alerts_seen(one), tables.alerts_withheld(one));
+            (seen.expect("read").len(), withheld.expect("read").len())
+        });
+        assert_eq!(marks, [(3, 3), (0, 0)]);
+        let former = tables.former_destinations()?;
+        let former: Vec<_> = former.iter().map(|row| row.recipient).collect();
+        assert_eq!(former, [AlertRecipient::Member(subject(1))]);
+        assert_eq!(tables.passphrase_intents()?, [passphrase_intent(1)]);
+        assert_eq!(tables.passkeys()?, [of(1, passkey(1))]);
+        assert_eq!(tables.devices()?, [device_of(1)]);
+        let own = [false, true].map(|is_second| destination_of(1, is_second));
+        assert_eq!(tables.push_destinations()?, own);
+        assert_eq!(tables.members()?.len(), 2);
+        // What a request stored that was under way goes with them.
+        assert!(!tables.insert_passkey(&of(2, passkey(2)))?);
+        tables.set_push_destination(&destination_of(2, false))?;
+        tables.remove_refused_member(subject(2))?;
+        assert_eq!(tables.passkeys()?, [of(1, passkey(1))]);
+        assert_eq!(tables.push_destinations()?, own);
+        assert_eq!(tables.suspended_members()?, []);
+        assert_eq!(tables.members()?, [member(1)]);
+        assert_eq!(tables.additions()?, []);
+        assert_eq!(tables.household_key_version(subject(2))?, None);
+        assert_eq!(tables.household_key_version(subject(1))?, Some(1));
         Ok(())
     });
 }

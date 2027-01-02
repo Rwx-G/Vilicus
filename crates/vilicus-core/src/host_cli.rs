@@ -9,10 +9,10 @@
 pub use vilicus_crypto::{KeyMemoryError, PromptError, SecretText, Terminal, harden_process};
 pub use vilicus_proto::admin::{
     AdminReply, AdminRequest, AdminToken, AdminTokenState, AdminTokenStatus, AdministratorStatus,
-    Adult, AdultsWhoAdd, AuditLoss, ClockState, Fingerprint, FoundMember, HostEnrollment,
-    HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PairedCounts, PasskeyStatus,
-    PendingDelay, PendingPairing, PendingSetup, SetupPage, SetupStatus, SinkDifference, Suspension,
-    TokenStatus, WrongCodes,
+    Adult, AdultsWhoAdd, AdultsWhoWait, AuditLoss, ClockState, Fingerprint, FoundMember,
+    HostEnrollment, HostMember, MemberToSuspend, OpenStep, OpenedSinkRecord, PairedCounts,
+    PasskeyStatus, PendingDelay, PendingPairing, PendingSetup, SetupPage, SetupStatus,
+    SinkDifference, Suspension, TokenStatus, WrongCodes,
 };
 pub use vilicus_proto::audit::{
     AUDIT_HASH_LEN, AUDIT_SEQUENCE_MAX, AuditAdminReply, AuditAdminRequest, AuditCheckStep,
@@ -29,10 +29,10 @@ pub use vilicus_proto::client::{
 pub use vilicus_proto::exposure::{Exposure, ListenEnd, Listening, OverlayAddress};
 pub use vilicus_proto::gateway::{ListenerAddress, MAX_SETUP_ADDRESSES};
 pub use vilicus_proto::health::{
-    CertificateHealth, ChainCheck, ChainResult, CoreDbState, CounterFinding, CounterFound,
-    DeadLetterHealth, DeadLetters, EgressHealth, EntryState, FileHealth, FirstMember,
-    GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth, PartitionKind, SinkHealth,
-    SuspendedDelays, Unreached, WrappersState,
+    AdditionHealth, AdditionStage, CertificateHealth, ChainCheck, ChainResult, CoreDbState,
+    CounterFinding, CounterFound, DeadLetterHealth, DeadLetters, EgressHealth, EntryState,
+    FileHealth, FirstMember, GatewayHealth, InstanceHealth, KeptHealth, LogEnd, MemberHealth,
+    PartitionKind, SinkHealth, SuspendedDelays, Unreached, WrappersState,
 };
 pub use vilicus_proto::one_time_token::OneTimeToken;
 pub use vilicus_proto::pairing::{PairingCode, PairingNumber};

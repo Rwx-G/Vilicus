@@ -764,12 +764,12 @@ impl Household {
 
     /// Unlocks the member of `dek`, whose household is that of `household_key` if they were admitted to it, for `length`
     /// from now on, unless they were locked since they `asked` for it. The keys go as this returns, but for those of the
-    /// files. Of a member who is unlocked it sets the end, and gives something to open only when a module that was left out
-    /// has its file again. What their window has of the household stays as it began.
+    /// files and for what the caller keeps. Of a member who is unlocked it sets the end, and gives something to open only
+    /// when a module that was left out has its file again. What their window has of the household stays as it began.
     pub(crate) async fn unlock(
         &self,
         dek: Arc<MemberDek>,
-        household_key: Option<HouseholdKey>,
+        household_key: Option<Arc<HouseholdKey>>,
         length: UnlockWindowLength,
         asked: Asked,
     ) -> Result<Option<Openings>, StaysLocked> {
@@ -839,7 +839,7 @@ impl Household {
     async fn look_for_left_out(
         &self,
         dek: Arc<MemberDek>,
-        household_key: Option<HouseholdKey>,
+        household_key: Option<Arc<HouseholdKey>>,
         asked: Asked,
     ) -> Option<(Option<Files>, Files)> {
         let member = dek.member();
@@ -944,7 +944,7 @@ impl Household {
     async fn files(
         &self,
         dek: Arc<MemberDek>,
-        household_key: Option<HouseholdKey>,
+        household_key: Option<Arc<HouseholdKey>>,
         asked: Asked,
         is_open: bool,
     ) -> Result<(Option<Files>, Files), StaysLocked> {
@@ -980,7 +980,7 @@ impl Household {
                     dek.member()
                 ));
             }
-            let household = household_key.map(|key| files_of(&key, &data, &modules));
+            let household = household_key.map(|key| files_of(&*key, &data, &modules));
             let (household, of_household) = household.transpose()?.unzip();
             let (own, of_own) = files_of(&*dek, &data, &modules)?;
             let has_none = own.files.is_empty()

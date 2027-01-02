@@ -4,6 +4,7 @@ use vilicus_proto::client::{DeviceList, DeviceToRemove, RemovedDevice, to_json};
 
 use super::*;
 use crate::alert::{AccountChange, queue};
+use crate::passkeys::access::tests::streams::everything;
 
 impl Home {
     fn lists(&self, session: &SessionSecret) -> Result<DeviceList, ApiError> {
@@ -129,9 +130,9 @@ fn a_device_that_is_removed_from_another_one_is_out() {
     let tokens = core.access.tokens();
     let _acting = [member, noe()].map(|one| acting_for(tokens, one));
     let by = core.admitted(&home.session).expect("let in");
-    let pages = held(core.access.open_stream(&by).expect("opened").stream, 0);
-    let pages = [pages];
-    let question = core.wait_for_news(&pages);
+    let page = core.access.open_stream(&by).expect("opened").stream;
+    let pages = [held(page, 0)];
+    let mut question = core.wait_for_news(&pages);
 
     let at = core.access.0.clocks.read().wall;
     assert_eq!(home.removes(&home.session, second.id), Ok(false));
@@ -144,8 +145,9 @@ fn a_device_that_is_removed_from_another_one_is_out() {
     // What acted for them may have been begun there. Nobody else's is revoked.
     assert_eq!(tokens.revoke_all_of(member), 0);
     assert_eq!(tokens.revoke_all_of(noe()), 1);
-    // The other pages of the member read their list again.
+    // The other pages of the member read again: for their list once it is another, and for the alert, which is there before.
     assert!(question.is_woken());
+    assert_eq!(question.answer(), Some(vec![everything(page, 2)]));
     drop(question);
 
     let told = AdultsAlert::AccountChanged {
@@ -220,10 +222,19 @@ fn of_two_browsers_that_remove_each_other_one_is_left() {
     let elsewhere = home.sign_in_on(&second);
     let of_first = core.admitted(&home.session).expect("let in");
     let of_second = core.admitted(&elsewhere).expect("let in");
-    let (first, other) = home.in_this_order(
-        home.removal(of_first, second.id),
-        home.removal(of_second, home.ella.device.id),
-    );
+    let mut one = Box::pin(home.removal(of_first, second.id));
+    let mut two = Box::pin(home.removal(of_second, home.ella.device.id));
+    let access = core.access.clone();
+    let held = access.0.known.try_lock().expect("nobody has it");
+    {
+        let _runtime = core.runtime.enter();
+        assert!(is_waiting(one.as_mut()) && is_waiting(two.as_mut()));
+        drop(held);
+        // Both are found to be signed in, and wait for their turn to remove.
+        assert!(is_waiting(one.as_mut()) && is_waiting(two.as_mut()));
+    }
+    let (one, two) = (core.runtime.spawn(one), core.runtime.spawn(two));
+    let (first, other) = core.wait(async { (one.await.expect("ran"), two.await.expect("ran")) });
     assert_eq!(first, Ok(RemovedDevice { was_this: false }));
     assert_eq!(other, Err(ApiError::SessionEnded));
     assert_eq!(home.devices_of(home.ella.member), [home.ella.device.id]);

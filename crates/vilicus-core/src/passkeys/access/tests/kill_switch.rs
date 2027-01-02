@@ -329,8 +329,9 @@ fn who_is_being_recovered_does_not_resume() {
 /// log.
 #[test]
 fn everything_stops_while_the_audit_log_takes_nothing() {
-    let core = Core::new("switch-no-log");
+    let mut core = Core::new("switch-no-log");
     let of_ella = core.register(ella(), 1);
+    core.again(SPOOLING);
     core.login(&of_ella);
     core.fill_the_spool(&of_ella);
     assert_ne!(core.triggers(by_member(ella())), Triggered::NotKept);

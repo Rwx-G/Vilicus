@@ -35,7 +35,7 @@ import { viewOf } from "../src/instance.ts";
 import { pageAt, pages } from "../src/pages.ts";
 import { checkErrorKey } from "../src/check.ts";
 import { hostErrorKey, isRecoveryCode, isToken, isTooLong, keptShut, recoveryErrorKey } from "../src/recovery.ts";
-import { proofView, sessionView, signedOut, signInView, unproven } from "../src/session.ts";
+import { proofView, sessionView, signedOut, signInView, unproven, unsignedView } from "../src/session.ts";
 import {
   administratorErrorKey,
   codeErrorKey,
@@ -393,6 +393,12 @@ test("Story 9.1, AC6: a member is told in their language how far they are, and u
   assert.equal(viewOfIt({ account: account({ language: "de" }) }).language, "of_browser");
   assert.equal(viewOfIt({ account: { kind: "administrator" } }).language, "of_browser");
   assert.equal(signedOut.language, "of_browser");
+  // Nor does a browser that was removed go on in the language of its member.
+  assert.equal(unsignedView({ kind: "unsigned", why: "not_paired" }).language, "of_browser");
+  for (const code of ["device.not_paired", "device.refused"]) {
+    const error = { code, message_key: `error.${code}`, retry_class: "not_retryable" };
+    assert.equal(signInView({ kind: "refused", error }).language, "of_browser");
+  }
   for (const other of [
     { account: undefined },
     { account: { kind: "newer" } },

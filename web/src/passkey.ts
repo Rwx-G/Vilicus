@@ -11,6 +11,7 @@ import {
   type NewPasskey,
   type PasskeyAssertion,
   type RecoveryStep,
+  type Reenrollment,
   routes,
   type SessionState,
   type SetupEnd,
@@ -27,6 +28,8 @@ import {
   isLoginChallenge,
   isNewPasskey,
   isRecoveryStep,
+  isReenrollment,
+  isReenrollmentPasskey,
   isSessionState,
   isSetupEnd,
   isStepUpPrompt,
@@ -36,7 +39,7 @@ import {
   type ReadingRoute,
 } from "./api/request.ts";
 import { base64UrlFromBytes, bytesFromBase64Url, newCallId } from "./api/values.ts";
-import { keepsAnything, type NewDevice, newDevice, openSession, type OwnDevice, type OwnDevices, ownDevices, type Owner, ownSession, proofFor, type Unsigned } from "./device.ts";
+import { forgetComingBack, inTurn, keepsAnything, type NewDevice, newDevice, openSession, type OwnDevice, type OwnDevices, ownDevices, type Owner, ownSession, proofFor, type Unsigned } from "./device.ts";
 import { text } from "./text.ts";
 
 /** Why there is nothing to send. */
@@ -442,6 +445,73 @@ export async function beginMember(): Promise<Outcome<SessionState> | NoAssertion
   };
   const opened = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
   return opened.kind === "answered" ? { ...opened, answer: opened.answer.state } : opened;
+}
+
+/** The passkey is of a member who comes back, and this browser signs another one in. None was made. */
+export interface OtherMember {
+  readonly kind: "other_member";
+}
+
+/**
+ * Makes the passkey of a member who comes back, who is `called` so, and a key of this browser for them (Story 9.12). The Core
+ * stores neither before the last step, and may be given others until then. The key is kept beside the one there is, and
+ * only once the Core took it: a browser that has none of them makes both again, and never goes on with one that the Core
+ * does not know.
+ */
+export async function makeComingBack(called: string): Promise<Outcome<Reenrollment> | NoAssertion | OtherMember | { readonly kind: "held" }> {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  const refused = await keepsAnything();
+  if (refused !== null) {
+    return refused;
+  }
+  const begun = await read(routes.beginReenrollmentPasskey, isReenrollmentPasskey);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const { asked, device: id } = begun.answer;
+  const { registration, user_handle: userHandle, rp_id: host } = asked;
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  if (own.devices.member !== undefined && own.devices.member.userHandle !== userHandle) {
+    return { kind: "other_member" };
+  }
+  let passkey;
+  try {
+    passkey = await madeBy(asked, text("passkey.name.member", { name: called, host }), asked.held);
+  } catch (error) {
+    return isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error);
+  }
+  if ("kind" in passkey) {
+    return passkey;
+  }
+  const { response } = passkey;
+  const device = await newDevice(bytesFromBase64Url(registration));
+  const encoded = (bytes: ArrayBuffer) => base64UrlFromBytes(new Uint8Array(bytes));
+  const made: MadePasskey = {
+    registration,
+    client_data: encoded(response.clientDataJSON),
+    attestation_object: encoded(response.attestationObject),
+    device_key: device.key,
+    device_proof: device.proof,
+  };
+  const noStorage: Unsigned = { kind: "unsigned", why: "no_storage" };
+  try {
+    // No other tab does the same meanwhile: the key that is kept would not be the one that the Core took last.
+    return await inTurn(async () => {
+      await forgetComingBack();
+      const taken = await change(routes.takeReenrollmentPasskey, made, isReenrollment);
+      if (taken.kind === "answered") {
+        await device.keepComingBack({ id, userHandle });
+      }
+      return taken;
+    });
+  } catch {
+    return noStorage;
+  }
 }
 
 /**

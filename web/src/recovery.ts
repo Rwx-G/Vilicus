@@ -98,6 +98,32 @@ export function hostErrorKey(failure: AdministratorFailure): TextKey {
   return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
 }
 
+/** What a member who comes back is told of a step that failed (Story 9.12). */
+export function reenrollErrorKey(failure: AdministratorFailure): TextKey {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "reenroll.token.mistyped";
+      case "setup.code_refused":
+        return "reenroll.token.refused";
+      case "setup.code_expired":
+        return "reenroll.token.expired";
+      case "setup.code_used":
+        return "reenroll.token.used";
+      case "setup.session_ended":
+        return "reenroll.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+      case "unlock.passphrase":
+        return "reenroll.passphrase.wrong";
+      case "unlock.tries_used":
+        return "reenroll.passphrase.tries_used";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
+}
+
 /** What the administrator is told of a passkey of which it is not known whether it is stored. */
 export const unsettledKey = ({ why }: Unsettled): TextKey =>
   why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";

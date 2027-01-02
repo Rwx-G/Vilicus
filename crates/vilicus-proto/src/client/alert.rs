@@ -326,6 +326,24 @@ client_type! {
 }
 
 client_type! {
+    /// An alert about a member who lost their passkeys and was enrolled again by a command at the host.
+    AboutReenrollment {
+        /// The member.
+        member: ShownMember,
+        /// How many passkeys they had before that are good no more.
+        revoked_passkeys: u64,
+        /// How many of their devices are none of theirs any more.
+        revoked_devices: u64,
+        /// How many passkeys they had then, the new one included.
+        passkeys_then: u64,
+        /// How many devices they were paired with then, the new one included.
+        devices_then: u64,
+        /// When.
+        at: UtcMillis,
+    }
+}
+
+client_type! {
     /// What somebody changed of how they come in, or of where they are alerted.
     ShownAccountChange [
         /// They have one passkey more.
@@ -468,6 +486,8 @@ client_type! {
         ExposureUnknown(AboutMoment) => "exposure_unknown",
         /// A further browser was paired with a member at the host.
         DevicePaired(AboutPairedDevice) => "device_paired",
+        /// A member who lost their passkeys was enrolled again at the host.
+        MemberReenrolled(AboutReenrollment) => "member_reenrolled",
         /// The kill switch was triggered.
         KillSwitchTriggered(AboutKillSwitch) => "kill_switch_triggered",
         /// An adult lifted it.

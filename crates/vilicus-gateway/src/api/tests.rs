@@ -19,10 +19,11 @@ use vilicus_proto::client::{
     SetupEnd, SetupMark, SetupState, ShownSecret, SinkStatus, StepUpPrompt, StepUpResult,
     UnseenAlerts,
 };
+use vilicus_proto::client::{ReenrollmentPasskey, ReenrollmentStep, sample, to_json};
 use vilicus_proto::gateway::{
     CONTENT_TICKET_LEN, ContentTicket, ExternalContent, GatewayReply, GatewayRequest,
-    ListenerState, Naming, NewHostEnrollment, NewSession, NewSetupSession, SessionChange,
-    SessionRequest,
+    ListenerState, Naming, NewHostEnrollment, NewReenrollment, NewSession, NewSetupSession,
+    SessionChange, SessionRequest,
 };
 use vilicus_proto::wire::ByteString;
 use vilicus_types::{ClientError, ErrorCode, MessageKey, RetryClass};
@@ -298,7 +299,28 @@ fn a_get_asks_the_core_for_nothing_that_writes() {
     let is_read =
         |route: &&'static Route| route.method == RouteMethod::Get && route.path != CHANGES;
     for route in at_the_address().filter(is_read) {
-        let (status, _) = ask(&core, &method_of(route), &target(route));
+        let (method, target) = (method_of(route), target(route));
+        let (status, _) = if route.by_token {
+            let cookie = format!("__Host-vilicus-setup={}", secret().to_text());
+            let entrance = at(Kind::Https, 1);
+            let refused = ask(&core, &method, &target).0;
+            assert_eq!(
+                refused,
+                StatusCode::FORBIDDEN,
+                "{} has no token",
+                route.path
+            );
+            read(&from_page(
+                entrance,
+                &core,
+                &method,
+                &target,
+                &cookie,
+                Sent::none(),
+            ))
+        } else {
+            ask(&core, &method, &target)
+        };
         // The Core of this test has no record.
         let expected = match route.takes_id && route.needs_session {
             true => StatusCode::NOT_FOUND,
@@ -758,6 +780,15 @@ fn a_reply_to_another_request_is_none() {
                 seconds_left: None,
             },
         }),
+        GatewayReply::ReenrollmentOpened(NewReenrollment {
+            secret: secret(),
+            state: sample::reenrollment(ReenrollmentStep::Passphrase),
+        }),
+        GatewayReply::Reenrollment(sample::reenrollment(ReenrollmentStep::Done)),
+        GatewayReply::ReenrollmentPasskey(ReenrollmentPasskey {
+            asked: sample::another_passkey(),
+            device: member(),
+        }),
         GatewayReply::PairingOpened(vilicus_proto::client::PendingDevice { device: member() }),
         GatewayReply::Pairing(vilicus_proto::client::PairingState::Over),
         GatewayReply::StreamOpened(OpenedStream {
@@ -1131,6 +1162,7 @@ fn the_tries_of_an_address_are_limited() {
 
 const OPEN_RECOVERY: &str = "/api/v1/admin/recovery/open";
 const OPEN_HOST_ENROLLMENT: &str = "/api/v1/enrollment/host/open";
+const OPEN_REENROLLMENT: &str = "/api/v1/reenrollment/open";
 
 /// An admin recovery code, by its form alone: 7 groups of 5 characters.
 const RECOVERY_CODE: &str = "A0000-11111-22222-33333-44444-55555-66666";
@@ -1167,7 +1199,7 @@ fn the_admin_recovery_code_goes_no_further_than_the_gateway() {
     for index in 0..100 {
         let sent = Sent::whole(&body);
         let entrance = at(Kind::Https, 1);
-        let path = [OPEN_RECOVERY, OPEN_HOST_ENROLLMENT][index % 2];
+        let path = [OPEN_RECOVERY, OPEN_HOST_ENROLLMENT, OPEN_REENROLLMENT][index % 3];
         let answer = from_page(entrance, &core, &Method::POST, path, "", sent);
         let (status, told) = read(&answer);
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1189,6 +1221,11 @@ fn the_tries_of_a_token_are_limited() {
     let challenge = "/api/v1/enrollment/host/challenge";
     let begun = GatewayRequest::BeginHostEnrollment(secret());
     tries_are_limited((OPEN_HOST_ENROLLMENT, next), (challenge, begun));
+    let next = sample::reenrollment(ReenrollmentStep::Passphrase);
+    let next = serde_json::from_str(to_json(&next).as_str()).expect("JSON");
+    let challenge = "/api/v1/reenrollment/challenge";
+    let begun = GatewayRequest::BeginReenrollmentPasskey(secret());
+    tries_are_limited((OPEN_REENROLLMENT, next), (challenge, begun));
 }
 
 const OPEN_PAIRING: &str = "/api/v1/pairing/open";
@@ -1267,7 +1304,7 @@ fn tries_are_limited(
         assert!(taken < 100, "there is no limit");
     }
     // The other token has the same tries: whoever is refused one does not go on with the other.
-    for path in [OPEN_RECOVERY, OPEN_HOST_ENROLLMENT] {
+    for path in [OPEN_RECOVERY, OPEN_HOST_ENROLLMENT, OPEN_REENROLLMENT] {
         let refused = send(1, path, "", &setup_code());
         assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     }

@@ -49,7 +49,11 @@ fn beside(code: &PairingCode, place: usize) -> PairingCode {
 }
 
 impl Home {
-    fn root(&self, asked: AdminRequest, typed: Option<&str>) -> Result<AdminReply, AdminRefused> {
+    pub(super) fn root(
+        &self,
+        asked: AdminRequest,
+        typed: Option<&str>,
+    ) -> Result<AdminReply, AdminRefused> {
         let service = self.wizard.admin_service();
         let answered = service.answer_to(asked, typed.map(secret_text));
         self.core().wait(answered)
@@ -78,7 +82,7 @@ impl Home {
         opened.map(|pending| pending.device)
     }
 
-    fn types(&self, number: PairingNumber) -> Result<PairedCounts, AdminRefused> {
+    pub(super) fn types(&self, number: PairingNumber) -> Result<PairedCounts, AdminRefused> {
         let confirmed = self.root(AdminRequest::ConfirmPairing { number }, None);
         confirmed.map(|reply| match reply {
             AdminReply::DevicePaired(counts) => counts,
@@ -87,7 +91,7 @@ impl Home {
     }
 
     /// What the check at the end asks of the Core: whether what was paired has a session.
-    fn is_seen(&self) -> Result<bool, AdminRefused> {
+    pub(super) fn is_seen(&self) -> Result<bool, AdminRefused> {
         let member = self.ella.member;
         let seen = self.root(AdminRequest::PairedSignedIn { member }, None);
         seen.map(|reply| match reply {
@@ -97,7 +101,7 @@ impl Home {
     }
 
     /// Root had the Gateway started again, and the sessions of what was paired end.
-    fn is_signed_out(&self) {
+    pub(super) fn is_signed_out(&self) {
         let member = self.ella.member;
         let signed_out = self.root(AdminRequest::PairedSignOut { member }, None);
         assert_eq!(signed_out, Ok(AdminReply::PairedSignedOut));
@@ -105,7 +109,7 @@ impl Home {
     }
 
     /// A sign-in on `device`, with the challenge `asked`.
-    fn signs_in_with(
+    pub(super) fn signs_in_with(
         &self,
         asked: &LoginChallenge,
         device: &SoftDevice,
@@ -116,7 +120,7 @@ impl Home {
         opened.map(|opened| opened.secret)
     }
 
-    fn to_check(&self) -> Option<Id> {
+    pub(super) fn to_check(&self) -> Option<Id> {
         match self.root(AdminRequest::DeviceToCheck, None) {
             Ok(AdminReply::DeviceToCheck { member }) => member.map(|found| {
                 assert_eq!(found.name, "Ella");
@@ -132,14 +136,14 @@ impl Home {
     }
 
     /// Those of the members: the administrator has one too.
-    fn devices(&self) -> Vec<DeviceRow> {
+    pub(super) fn devices(&self) -> Vec<DeviceRow> {
         let admin = self.wizard.made.row().member;
         let mut devices = self.wizard.read(|tables| tables.devices());
         devices.retain(|row| row.member != admin);
         devices
     }
 
-    fn suspends_themselves(&self) {
+    pub(super) fn suspends_themselves(&self) {
         let asked = AdminRequest::SuspendMember(MemberToSuspend {
             member: self.ella.member,
             by: self.ella.member,
@@ -150,7 +154,7 @@ impl Home {
     }
 
     /// A browser that brought a code, up to where its number is typed.
-    fn claimed(&self) -> (SoftDevice, PairingNumber) {
+    pub(super) fn claimed(&self) -> (SoftDevice, PairingNumber) {
         let (code, device) = (self.code(), SoftDevice::new());
         let id = self.bring(&device, &code).expect("brought");
         let number = number_of(&device, &code);

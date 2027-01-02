@@ -487,6 +487,8 @@ impl Access {
             from_host: _,
             // Nor is a pairing.
             pairing: _,
+            // Nor is a re-enrollment.
+            reenrolling: _,
             // Only root changes it.
             signed_out: _,
             // Who is added is of the tests of an addition.

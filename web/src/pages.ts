@@ -7,6 +7,7 @@ export const pages = {
   "/admin-recovery": "admin_recovery",
   "/enroll": "enroll_from_host",
   "/pair": "pair",
+  "/reenroll": "reenroll",
   "/check": "check",
   "/profile": "profile",
   "/members": "members",

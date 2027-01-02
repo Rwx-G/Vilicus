@@ -180,6 +180,11 @@ enum Asked {
         language: Language,
         code: String,
     },
+    /// What root does with `vilicus member reenroll`: the member `name` types their passphrase, which gives a token.
+    Reenroll {
+        name: String,
+        passphrase: String,
+    },
     /// What root does with `vilicus device pair`: the member `name` types their passphrase, which gives a code.
     PairBegin {
         name: String,
@@ -281,9 +286,11 @@ fn said(answer: Result<AdminReply, ErrorCode>) -> Value {
             _ => panic!("no code waits"),
         },
         Ok(AdminReply::AdminCode(code)) => json!({ "secret": code.secret, "groups": code.groups }),
-        Ok(AdminReply::AdminToken(given) | AdminReply::AdditionBegun { token: given, .. }) => {
-            given.token.to_text().into()
-        }
+        Ok(
+            AdminReply::AdminToken(given)
+            | AdminReply::AdditionBegun { token: given, .. }
+            | AdminReply::ReenrollmentBegun(given),
+        ) => given.token.to_text().into(),
         Ok(AdminReply::AdminCodeRefused(_)) => "wrong".into(),
         Ok(AdminReply::PairingBegun(pending)) => pending.code.to_text().into(),
         Ok(AdminReply::DevicePaired(counts)) => {
@@ -466,6 +473,15 @@ impl Test {
                 let host = self.host.as_ref().expect("an instance to set up");
                 let new = NewMember { name, language };
                 said(host.enroll_first(new, &code).await)
+            }
+            Asked::Reenroll { name, passphrase } => {
+                let host = self.host.as_ref().expect("an instance to set up");
+                match host.ask(AdminRequest::FindMember { name }).await {
+                    Ok(AdminReply::MemberFound(member)) => {
+                        said(host.begin_reenrollment(member.id, &passphrase).await)
+                    }
+                    other => said(other),
+                }
             }
             Asked::PairBegin { name, passphrase } => {
                 let host = self.host.as_ref().expect("an instance to set up");

@@ -634,6 +634,28 @@ var routes = {
    */
   enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
   /**
+   * Gives the token of a re-enrollment, which root is given for the passphrase of the member, and lets this browser alone
+   * go on with it. The passphrase is asked for here too, and nothing of theirs changes before the last step.
+   */
+  openReenrollment: { method: "POST", path: "/api/v1/reenrollment/open", takesId: false, changesState: true, inSession: false },
+  /** How far the re-enrollment of this browser is. */
+  reenrollment: { method: "GET", path: "/api/v1/reenrollment", takesId: false, changesState: false, inSession: false },
+  /** Shows with the passphrase of the member that they are there. A few wrong ones end the re-enrollment. */
+  proveReenrollment: { method: "POST", path: "/api/v1/reenrollment/passphrase", takesId: false, changesState: true, inSession: false },
+  /** Begins the passkey of the re-enrollment. It can be asked again until all is done, and the one before is over. */
+  beginReenrollmentPasskey: { method: "POST", path: "/api/v1/reenrollment/challenge", takesId: false, changesState: false, inSession: false },
+  /** Brings that passkey and the key this browser has for the member. Nothing is stored yet. */
+  takeReenrollmentPasskey: { method: "POST", path: "/api/v1/reenrollment/passkey", takesId: false, changesState: true, inSession: false },
+  /** Has a test sent to where the member is alerted, or to where they want to be. */
+  testReenrollmentDestination: { method: "POST", path: "/api/v1/reenrollment/destination/test", takesId: false, changesState: true, inSession: false },
+  /** Types what the test showed there. */
+  confirmReenrollmentDestination: { method: "POST", path: "/api/v1/reenrollment/destination", takesId: false, changesState: true, inSession: false },
+  /**
+   * Ends the re-enrollment: the passkey and this browser are stored, every other passkey and device goes but for those
+   * that are named here, and every session of the member ends. All of it is done, or nothing is.
+   */
+  completeReenrollment: { method: "POST", path: "/api/v1/reenrollment/complete", takesId: false, changesState: true, inSession: false },
+  /**
    * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
    * same code and key again are answered as before. Any other code is refused in the same words.
    */
@@ -920,18 +942,18 @@ async function inStore(mode, act) {
   try {
     return await new Promise((resolve, reject) => {
       const transaction = database.transaction(STORE, mode);
-      let isOver = false;
+      let isOver2 = false;
       const asked = act(transaction.objectStore(STORE));
       transaction.addEventListener("complete", () => {
-        isOver = true;
+        isOver2 = true;
         resolve(asked.result);
       });
       transaction.addEventListener("abort", () => {
-        isOver = true;
+        isOver2 = true;
         reject(transaction.error);
       });
       late.addEventListener("abort", () => {
-        if (!isOver) {
+        if (!isOver2) {
           reject(late.reason);
           transaction.abort();
         }
@@ -946,7 +968,23 @@ var unkept = (error) => ({
   why: error instanceof DOMException && error.name === LATE ? "busy" : "no_storage"
 });
 var DEVICES = { administrator: "device_administrator", member: "device_member" };
+var COMING_BACK = "device_coming_back";
 var kept = {
+  comingBack: () => inStore("readonly", (store) => store.get(COMING_BACK)),
+  keepComingBack: (device) => inStore("readwrite", (store) => store.put(device, COMING_BACK)),
+  forgetComingBack: () => inStore("readwrite", (store) => store.delete(COMING_BACK)),
+  /** Has it take the place of the one there was for a member, if there is one. Both are written, or neither. */
+  settleComingBack: () => inStore("readwrite", (store) => {
+    const reading = store.get(COMING_BACK);
+    reading.addEventListener("success", () => {
+      const device = reading.result;
+      if (device !== void 0) {
+        store.put(device, DEVICES.member);
+        store.delete(COMING_BACK);
+      }
+    });
+    return reading;
+  }),
   device: (owner) => inStore("readonly", (store) => store.get(DEVICES[owner])),
   session: () => inStore("readonly", (store) => store.get("session")),
   keepDevice: (owner, device) => inStore("readwrite", (store) => store.put(device, DEVICES[owner])),
@@ -1101,6 +1139,24 @@ async function forgetRemoved(id) {
   } catch {
   }
 }
+async function hasComingBack() {
+  try {
+    return await kept.comingBack() !== void 0;
+  } catch {
+    return false;
+  }
+}
+async function forgetComingBack() {
+  await kept.forgetComingBack();
+}
+async function settleComingBack() {
+  try {
+    await kept.settleComingBack();
+    return await kept.device("member") !== void 0;
+  } catch {
+    return false;
+  }
+}
 async function keepsAnything() {
   try {
     await inStore("readwrite", (store) => store.put(true, "tried"));
@@ -1131,6 +1187,10 @@ async function newDevice(context) {
     proof: await signatureOf(privateKey, possessionBytes(context, key)),
     keep: async (owner, device) => {
       await kept.keepDevice(owner, { ...device, key: privateKey });
+      void navigator.storage.persist();
+    },
+    keepComingBack: async (device) => {
+      await kept.keepComingBack({ ...device, key: privateKey });
       void navigator.storage.persist();
     }
   };
@@ -1425,6 +1485,33 @@ function isNewPasskey(value) {
 function isAnotherPasskey(value) {
   return isToMake(value) && Array.isArray(value["held"]) && value["held"].every((one) => typeof one === "string");
 }
+function isReenrollmentPasskey(value) {
+  return hasFields(value) && isAnotherPasskey(value["asked"]) && typeof value["device"] === "string";
+}
+var REENROLLMENT_KINDS = {
+  passphrase: null,
+  passkey: null,
+  destination: null,
+  keep: null,
+  done: null
+};
+function isReenrollmentStep(value) {
+  if (!hasFields(value) || typeof value["kind"] !== "string" || !Object.hasOwn(REENROLLMENT_KINDS, value["kind"])) {
+    return false;
+  }
+  const { kind, value: of } = value;
+  switch (kind) {
+    case "destination":
+      return hasFields(of) && (of["stored"] === void 0 || isOwnDestination(of["stored"])) && isOptionalServer(of["server"]);
+    case "keep":
+      return hasFields(of) && Array.isArray(of["passkeys"]) && of["passkeys"].every(isOwnPasskey) && isDeviceList(of);
+    default:
+      return true;
+  }
+}
+function isReenrollment(value) {
+  return hasFields(value) && typeof value["name"] === "string" && typeof value["language"] === "string" && typeof value["seconds_left"] === "number" && isReenrollmentStep(value["step"]);
+}
 function isToMake(value) {
   return hasFields(value) && typeof value["registration"] === "string" && typeof value["challenge"] === "string" && typeof value["rp_id"] === "string" && typeof value["user_handle"] === "string" && typeof value["timeout_seconds"] === "number" && Array.isArray(value["algorithms"]) && value["algorithms"].every(
     (one) => hasFields(one) && (one["kind"] === "es256" || one["kind"] === "rs256")
@@ -1461,10 +1548,10 @@ function isDestinationNext(value) {
 function isPassphraseNext(value) {
   return hasFields(value) && (value["kind"] === "recovery_secret" && isShownSecret(value["value"]) || value["kind"] === "confirmed" && isStepUpPrompt(value["value"]));
 }
+var isOwnPasskey = (one) => hasFields(one) && typeof one["credential"] === "string" && typeof one["registered_at"] === "string" && ["string", "undefined"].includes(typeof one["signed_in_at"]) && typeof one["is_synced"] === "boolean";
+var isOwnDestination = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["language"] === "string" && typeof one["confirmed_at"] === "string" && typeof one["is_failing"] === "boolean";
 function isProfile(value) {
-  const isPasskey = (one) => hasFields(one) && typeof one["credential"] === "string" && typeof one["registered_at"] === "string" && ["string", "undefined"].includes(typeof one["signed_in_at"]) && typeof one["is_synced"] === "boolean";
-  const isDestination = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["language"] === "string" && typeof one["confirmed_at"] === "string" && typeof one["is_failing"] === "boolean";
-  return hasFields(value) && Array.isArray(value["passkeys"]) && value["passkeys"].every(isPasskey) && typeof value["devices"] === "number" && (value["destination"] === void 0 || isDestination(value["destination"]));
+  return hasFields(value) && Array.isArray(value["passkeys"]) && value["passkeys"].every(isOwnPasskey) && typeof value["devices"] === "number" && (value["destination"] === void 0 || isOwnDestination(value["destination"]));
 }
 function isNamedDestinations(value) {
   const isOne = (one) => hasFields(one) && typeof one["host"] === "string" && typeof one["port"] === "number" && typeof one["range"] === "string" && typeof one["named_at"] === "string";
@@ -2338,6 +2425,47 @@ var en = {
   "enroll_host.passkey.unsettled": "Somebody already began to join in this browser, and Vilicus has not said here that it ended well. If that was not you and they are a member now, stop here and use another browser or your own device: your passkey would take the place of what signs them in here.",
   "enroll_host.time_over": "The time should be over. If this was not finished in another tab, whoever adds you starts again on the server.",
   "enroll_host.make": "Create my passkey",
+  "reenroll.title": "Get back in with your passphrase",
+  "reenroll.explanation": "This page is for a member of the household who has lost every passkey and still knows their passphrase, with a token from the server. If that is not you, close it.",
+  "reenroll.never_first": "This page asks for your passphrase too, but only after the token. If a page asks for it first, close that page.",
+  "reenroll.paired_already": "A member signs in with this browser already. If that is you, go on here. If it is somebody else, use another browser or your own device.",
+  "reenroll.command": "sudo vilicus member reenroll",
+  "reenroll.step.passphrase": "There, type your name and, when it is asked for, your passphrase. Nobody else’s works for you.",
+  "reenroll.step.token": "The server then shows a token. Type that token here.",
+  "reenroll.token": "Token",
+  "reenroll.token.mistyped": "This is not such a token: a character is wrong, missing or too many. Compare it with the one the server shows.",
+  "reenroll.token.refused": "This is not a token Vilicus is waiting for. On the server, “sudo vilicus member reenroll” gives you one.",
+  "reenroll.token.expired": "This token no longer works. On the server, “sudo vilicus member reenroll” gives you a new one.",
+  "reenroll.token.used": "This token was already used, and each works only once. On the server, “sudo vilicus member reenroll” gives you a new one. If somebody else used this one, that also shuts them out.",
+  "reenroll.ended": "This does not go on here: the time is over, your passphrase was changed, or it was ended at the server. Nothing of your account was changed here. If you made a new passkey, delete it from your device. “sudo vilicus member reenroll” on the server gives you a new token.",
+  "reenroll.time_over": "The time should be over. If this was not finished in another tab, start again on the server.",
+  "reenroll.passphrase": "Your passphrase, {name:text}",
+  "reenroll.passphrase.explanation": "If the name above is not yours, close this page. Your passphrase shows that it is you who has the token. It unlocks nothing here.",
+  "reenroll.passphrase.wrong": "This is not your passphrase. Look at what you type. The next try has to wait: a second at first, and longer each time. After a few wrong ones you start again on the server.",
+  "reenroll.passphrase.tries_used": "The passphrase was wrong too often. Nothing of your account was changed. “sudo vilicus member reenroll” on the server gives you a new token.",
+  "reenroll.passkey": "Create your new passkey, {name:text}",
+  "reenroll.passkey.again": "This browser no longer has the key that goes with the passkey you made. Create another one. Once all is done, delete the one you do not need from your device.",
+  "reenroll.passkey.elsewhere": "Your former passkeys and browsers work as before until the last step. There you choose which of them stay.",
+  "reenroll.passkey.browser": "Use the browser you will open Vilicus with, and no private window.",
+  "reenroll.passkey.make": "Create my new passkey",
+  "reenroll.passkey.held": "The device you chose has a passkey of yours that Vilicus knows. If you can still use that one, you need no new one: stop here, and pair this browser with “sudo vilicus device pair” on the server. If not, choose another device or a security key.",
+  "reenroll.passkey.other_member": "Another member signs in with this browser, and a browser is for one of them. No passkey was made. Use another browser or your own device: “sudo vilicus member reenroll” on the server gives you a new token.",
+  "reenroll.destination": "Where your alerts go",
+  "reenroll.destination.explanation": "Vilicus alerts you there when no page is open, also of what you do here. So it makes sure first that a test reaches you.",
+  "reenroll.there.nothing": "The phone may be lost, or its push server may be away. Go back to try again, or to choose another place. Without one that reaches you, you cannot finish here.",
+  "reenroll.keep": "What stays of what you had",
+  "reenroll.keep.explanation": "Tick only what you still have and trust. Everything that you do not tick stops working as you finish.",
+  "reenroll.keep.this": "This browser was paired with you before. It gets a new key, and its former one stops working.",
+  "reenroll.keep.nothing": "There is nothing left of what you had.",
+  "reenroll.keep.sessions": "You are signed out everywhere, also where you keep the passkey or the browser, and your data is locked. Every adult of the household is told.",
+  "reenroll.keep.changed": "What you had has changed meanwhile. Look at the list again, and choose once more.",
+  "reenroll.trying": "One moment: Vilicus stores this.",
+  "reenroll.finish": "Finish",
+  "reenroll.done": "Your new passkey is stored",
+  "reenroll.done.explanation": "Now look at the server: it has one step left, and nobody signs in here before it says so. Then sign in with your new passkey.",
+  "reenroll.done.former": "If your device still offers a passkey that you did not keep, delete it there.",
+  "reenroll.done.sign_in": "Go to the sign-in",
+  "reenroll.done.not_kept": "The passkey is good, but this browser did not keep its key. At the server, go on and type “no” when it asks whether you are signed in. Then allow this site to store data, and pair this browser there with “sudo vilicus device pair”.",
   "pair.title": "Pair this browser",
   "pair.explanation": "This page is for a member of the household who wants to use Vilicus in this browser too. Somebody has to be at the server for it. If that is not you, close this page.",
   "pair.never_here": "Never type your passphrase on this page. You type it at the server only. This page asks for the code that the server then shows.",
@@ -2709,6 +2837,12 @@ var en = {
   "audit.did.member.open_pairing": "Bring a pairing code in a browser",
   "audit.did.member.add_device_from_host": "Pair a browser from the server",
   "audit.did.member.remove_device": "Remove a browser or a device",
+  "audit.did.member.authorize_reenrollment": "Ask at the server for a token to get back in",
+  "audit.did.member.open_reenrollment": "Bring the token to get back in",
+  "audit.did.member.reenroll": "Get back in with a new passkey",
+  "audit.did.member.begin_reenrollment": "Give a token to a member who lost every passkey",
+  "audit.did.member.reenrollment": "Look how far a member is who gets back in",
+  "audit.did.member.end_reenrollment": "End the return of a member",
   "audit.did.device.pair": "Ask at the server for a code to pair a browser",
   "audit.did.device.confirm_pairing": "Pair the browser that brought the code",
   "audit.did.device.end_pairing": "End the pairing of a browser",
@@ -2871,6 +3005,8 @@ var en = {
   "alert.field.in_name_of": "By somebody at the server, with a passphrase typed as that of",
   "alert.field.kept_passkeys": "Passkeys they keep, which open nothing now: {count:number}",
   "alert.field.unpaired_devices": "Browsers that are not paired any more: {count:number}",
+  "alert.field.revoked_passkeys": "Passkeys that stopped working: {count:number}",
+  "alert.field.revoked_devices": "Browsers that are not paired any more, or got a new key: {count:number}",
   "alert.field.passkeys_then": "Passkeys they had then: {count:number}",
   "alert.field.devices_then": "Paired browsers then, with the new one: {count:number}",
   "alert.field.paired_then": "Paired browsers then: {count:number}",
@@ -2984,6 +3120,8 @@ var en = {
   "alert.adults.exposure_unknown.do": "Somebody changed it at the server. The internet may reach the page where one signs in. “sudo vilicus status” at the server looks again. If nobody told you, ask who has access to the server.",
   "alert.adults.device_paired": "A browser was paired with a member at the server",
   "alert.adults.device_paired.do": "With this browser and a passkey of the member, one comes in as them. If it is your account and it was not you, or if the member knows nothing of it, ask who has access to the server. An adult can suspend the member there.",
+  "alert.adults.member_reenrolled": "A member who lost their passkeys got back in, from the server",
+  "alert.adults.member_reenrolled.do": "They made a new passkey, with a token from the server. If it is your account and it was not you, or if the member knows nothing of it, somebody else can come in as them: suspend the member at the server, and ask who has access to it.",
   "alert.adults.account_changed": "An account was changed",
   "alert.adults.account_changed.do": "If it is yours and it was not you, or if there is a passkey or a browser more than you know of, somebody else came in as you: look at “Your account” and remove the passkey and the browser that are not yours. If it is the account of somebody else, ask them whether it was them. An adult can suspend a member at the server.",
   "alert.adults.kill_switch_triggered": "All assistants and plugins were stopped",
@@ -3632,6 +3770,47 @@ var fr = {
   "enroll_host.passkey.unsettled": "Quelqu’un a déjà commencé à rejoindre le foyer dans ce navigateur, et Vilicus n’a pas dit ici que c’était allé au bout. Si ce n’était pas toi et que cette personne est maintenant membre, arrête-toi là et prends un autre navigateur ou ton propre appareil : ta clé d’accès prendrait la place de ce qui la connecte ici.",
   "enroll_host.time_over": "Le temps devrait être écoulé. Si rien n’a été terminé dans un autre onglet, la personne qui t’ajoute recommence sur le serveur.",
   "enroll_host.make": "Créer ma clé d’accès",
+  "reenroll.title": "Revenir avec ta phrase secrète",
+  "reenroll.explanation": "Cette page sert à un membre du foyer qui a perdu toutes ses clés d’accès et connaît encore sa phrase secrète, avec un jeton du serveur. Si ce n’est pas toi, ferme-la.",
+  "reenroll.never_first": "Cette page te demande aussi ta phrase secrète, mais seulement après le jeton. Si une page la demande en premier, ferme cette page-là.",
+  "reenroll.paired_already": "Un membre se connecte déjà avec ce navigateur. Si c’est toi, continue ici. Si c’est quelqu’un d’autre, prends un autre navigateur ou ton propre appareil.",
+  "reenroll.command": "sudo vilicus member reenroll",
+  "reenroll.step.passphrase": "Là-bas, tape ton nom puis, quand elle est demandée, ta phrase secrète. Celle de quelqu’un d’autre ne marche pas pour toi.",
+  "reenroll.step.token": "Le serveur montre alors un jeton. C’est ce jeton que tu tapes ici.",
+  "reenroll.token": "Jeton",
+  "reenroll.token.mistyped": "Ce n’est pas un tel jeton : un caractère est faux, manque ou est en trop. Compare-le avec celui que montre le serveur.",
+  "reenroll.token.refused": "Vilicus n’attend pas ce jeton. Sur le serveur, « sudo vilicus member reenroll » t’en donne un.",
+  "reenroll.token.expired": "Ce jeton n’est plus valable. Sur le serveur, « sudo vilicus member reenroll » t’en donne un nouveau.",
+  "reenroll.token.used": "Ce jeton a déjà servi, et chacun ne sert qu’une fois. Sur le serveur, « sudo vilicus member reenroll » t’en donne un nouveau. Si quelqu’un d’autre a utilisé celui-ci, cela lui ferme aussi la porte.",
+  "reenroll.ended": "Cela ne continue pas ici : le temps est écoulé, ta phrase secrète a été changée, ou on y a mis fin sur le serveur. Rien n’a été changé ici à ton compte. Si tu as créé une nouvelle clé d’accès, supprime-la de ton appareil. « sudo vilicus member reenroll » sur le serveur te donne un nouveau jeton.",
+  "reenroll.time_over": "Le temps devrait être écoulé. Si rien n’a été terminé dans un autre onglet, recommence sur le serveur.",
+  "reenroll.passphrase": "Ta phrase secrète, {name:text}",
+  "reenroll.passphrase.explanation": "Si le nom ci-dessus n’est pas le tien, ferme cette page. Ta phrase secrète montre que c’est bien toi qui as le jeton. Elle ne déverrouille rien ici.",
+  "reenroll.passphrase.wrong": "Ce n’est pas ta phrase secrète. Regarde ce que tu tapes. L’essai suivant doit attendre : une seconde d’abord, puis plus longtemps à chaque fois. Après quelques erreurs, tu recommences sur le serveur.",
+  "reenroll.passphrase.tries_used": "La phrase secrète était fausse trop souvent. Rien n’a été changé à ton compte. « sudo vilicus member reenroll » sur le serveur te donne un nouveau jeton.",
+  "reenroll.passkey": "Crée ta nouvelle clé d’accès, {name:text}",
+  "reenroll.passkey.again": "Ce navigateur n’a plus la clé qui va avec la clé d’accès que tu as créée. Crées-en une autre. Une fois tout terminé, supprime de ton appareil celle dont tu n’as pas besoin.",
+  "reenroll.passkey.elsewhere": "Tes anciennes clés d’accès et tes anciens navigateurs marchent comme avant jusqu’à la dernière étape. Tu y choisis lesquels restent.",
+  "reenroll.passkey.browser": "Prends le navigateur avec lequel tu ouvriras Vilicus, et pas une fenêtre privée.",
+  "reenroll.passkey.make": "Créer ma nouvelle clé d’accès",
+  "reenroll.passkey.held": "L’appareil choisi a une clé d’accès à toi que Vilicus connaît. Si tu peux encore t’en servir, il ne t’en faut pas de nouvelle : arrête-toi là, et associe ce navigateur avec « sudo vilicus device pair » sur le serveur. Sinon, choisis un autre appareil ou une clé de sécurité.",
+  "reenroll.passkey.other_member": "Un autre membre se connecte avec ce navigateur, et un navigateur ne sert qu’à un seul membre. Aucune clé d’accès n’a été créée. Prends un autre navigateur ou ton propre appareil : « sudo vilicus member reenroll » sur le serveur te donne un nouveau jeton.",
+  "reenroll.destination": "Où vont tes alertes",
+  "reenroll.destination.explanation": "C’est là que Vilicus t’alerte quand aucune page n’est ouverte, aussi de ce que tu fais ici. Il vérifie donc d’abord qu’un test t’y arrive.",
+  "reenroll.there.nothing": "Le téléphone est peut-être perdu, ou son serveur de notifications ne répond pas. Reviens en arrière pour réessayer ou choisir un autre endroit. Sans un endroit où tu es joignable, tu ne peux pas terminer ici.",
+  "reenroll.keep": "Ce qui reste de ce que tu avais",
+  "reenroll.keep.explanation": "Ne coche que ce que tu as encore et à quoi tu te fies. Tout ce que tu ne coches pas cesse de marcher quand tu termines.",
+  "reenroll.keep.this": "Ce navigateur t’était déjà associé. Il reçoit une nouvelle clé, et l’ancienne cesse de marcher.",
+  "reenroll.keep.nothing": "Il ne reste rien de ce que tu avais.",
+  "reenroll.keep.sessions": "Tes sessions se terminent partout, même là où tu gardes la clé d’accès ou le navigateur, et tes données sont verrouillées. Chaque adulte du foyer en est averti.",
+  "reenroll.keep.changed": "Ce que tu avais a changé entre-temps. Regarde de nouveau la liste, et refais ton choix.",
+  "reenroll.trying": "Un instant : Vilicus enregistre tout cela.",
+  "reenroll.finish": "Terminer",
+  "reenroll.done": "Ta nouvelle clé d’accès est enregistrée",
+  "reenroll.done.explanation": "Regarde maintenant le serveur : il reste une étape, et personne ne se connecte ici avant qu’il le dise. Connecte-toi alors avec ta nouvelle clé d’accès.",
+  "reenroll.done.former": "Si ton appareil propose encore une clé d’accès que tu n’as pas gardée, supprime-la sur lui.",
+  "reenroll.done.sign_in": "Aller à la connexion",
+  "reenroll.done.not_kept": "La clé d’accès est bonne, mais ce navigateur n’a pas gardé sa clé. Sur le serveur, continue et tape « no » quand il demande si tu es connecté. Autorise ensuite ce site à enregistrer des données, puis associe ce navigateur là-bas avec « sudo vilicus device pair ».",
   "pair.title": "Associer ce navigateur",
   "pair.explanation": "Cette page sert à un membre du foyer qui veut utiliser Vilicus dans ce navigateur aussi. Il faut quelqu’un devant le serveur. Si ce n’est pas toi, ferme-la.",
   "pair.never_here": "Ne tape jamais ta phrase secrète sur cette page. Tu ne la tapes que sur le serveur. Cette page demande le code que le serveur montre ensuite.",
@@ -4009,6 +4188,12 @@ var fr = {
   "audit.did.member.open_pairing": "Apporter un code d’association dans un navigateur",
   "audit.did.member.add_device_from_host": "Associer un navigateur depuis le serveur",
   "audit.did.member.remove_device": "Retirer un navigateur ou un appareil",
+  "audit.did.member.authorize_reenrollment": "Demander sur le serveur un jeton pour revenir",
+  "audit.did.member.open_reenrollment": "Apporter le jeton pour revenir",
+  "audit.did.member.reenroll": "Revenir avec une nouvelle clé d’accès",
+  "audit.did.member.begin_reenrollment": "Donner un jeton à un membre qui a perdu toutes ses clés d’accès",
+  "audit.did.member.reenrollment": "Regarder où en est un membre qui revient",
+  "audit.did.member.end_reenrollment": "Mettre fin au retour d’un membre",
   "audit.did.device.pair": "Demander sur le serveur un code pour associer un navigateur",
   "audit.did.device.confirm_pairing": "Associer le navigateur qui a apporté le code",
   "audit.did.device.end_pairing": "Mettre fin à l’association d’un navigateur",
@@ -4180,6 +4365,8 @@ var fr = {
   "alert.field.in_name_of": "Par quelqu’un sur le serveur, avec une phrase secrète tapée comme étant celle de",
   "alert.field.kept_passkeys": "Clés d’accès gardées, qui n’ouvrent plus rien : {count:number}",
   "alert.field.unpaired_devices": "Navigateurs qui ne sont plus associés : {count:number}",
+  "alert.field.revoked_passkeys": "Clés d’accès qui ne marchent plus : {count:number}",
+  "alert.field.revoked_devices": "Navigateurs qui ne sont plus associés, ou ont une nouvelle clé : {count:number}",
   "alert.field.passkeys_then": "Clés d’accès à ce moment-là : {count:number}",
   "alert.field.devices_then": "Navigateurs associés à ce moment-là, avec le nouveau : {count:number}",
   "alert.field.paired_then": "Navigateurs associés à ce moment-là : {count:number}",
@@ -4293,6 +4480,8 @@ var fr = {
   "alert.adults.exposure_unknown.do": "Quelqu’un a changé ce réglage sur le serveur. La page de connexion est peut-être visible depuis internet. « sudo vilicus status » sur le serveur regarde à nouveau. Si personne ne t’en a parlé, demande qui a accès au serveur.",
   "alert.adults.device_paired": "Un navigateur a été associé à un membre sur le serveur",
   "alert.adults.device_paired.do": "Avec ce navigateur et une clé d’accès du membre, on entre à sa place. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, demande qui a accès au serveur. Un adulte peut y suspendre le membre.",
+  "alert.adults.member_reenrolled": "Un membre qui avait perdu ses clés d’accès est revenu, depuis le serveur",
+  "alert.adults.member_reenrolled.do": "Cette personne a créé une nouvelle clé d’accès, avec un jeton du serveur. Si c’est ton compte et que ce n’était pas toi, ou si le membre n’en sait rien, quelqu’un d’autre peut entrer à sa place : suspends le membre sur le serveur, et demande qui y a accès.",
   "alert.adults.account_changed": "Un compte a été changé",
   "alert.adults.account_changed.do": "Si c’est le tien et que ce n’était pas toi, ou s’il y a une clé d’accès ou un navigateur de plus que ceux que tu connais, quelqu’un d’autre est entré à ta place : regarde « Ton compte » et retire la clé d’accès et le navigateur qui ne sont pas à toi. Si c’est le compte de quelqu’un d’autre, demande à cette personne si c’était bien elle. Un adulte peut suspendre un membre sur le serveur.",
   "alert.adults.kill_switch_triggered": "Tous les assistants et les plugins ont été arrêtés",
@@ -5011,6 +5200,60 @@ async function beginMember() {
   };
   const opened2 = await changeSession(routes.openEnrollment, given.passkey, isLoggedIn, "member", keep);
   return opened2.kind === "answered" ? { ...opened2, answer: opened2.answer.state } : opened2;
+}
+async function makeComingBack(called) {
+  if (typeof PublicKeyCredential === "undefined") {
+    return { kind: "no_passkeys" };
+  }
+  const refused = await keepsAnything();
+  if (refused !== null) {
+    return refused;
+  }
+  const begun = await read(routes.beginReenrollmentPasskey, isReenrollmentPasskey);
+  if (begun.kind !== "answered") {
+    return begun;
+  }
+  const { asked, device: id } = begun.answer;
+  const { registration, user_handle: userHandle, rp_id: host } = asked;
+  const own = await ownDevices();
+  if (own.kind === "unsigned") {
+    return own;
+  }
+  if (own.devices.member !== void 0 && own.devices.member.userHandle !== userHandle) {
+    return { kind: "other_member" };
+  }
+  let passkey;
+  try {
+    passkey = await madeBy(asked, text("passkey.name.member", { name: called, host }), asked.held);
+  } catch (error) {
+    return isCalled(error, "InvalidStateError") ? { kind: "held" } : whyNone(error);
+  }
+  if ("kind" in passkey) {
+    return passkey;
+  }
+  const { response } = passkey;
+  const device = await newDevice(bytesFromBase64Url(registration));
+  const encoded = (bytes) => base64UrlFromBytes(new Uint8Array(bytes));
+  const made = {
+    registration,
+    client_data: encoded(response.clientDataJSON),
+    attestation_object: encoded(response.attestationObject),
+    device_key: device.key,
+    device_proof: device.proof
+  };
+  const noStorage = { kind: "unsigned", why: "no_storage" };
+  try {
+    return await inTurn(async () => {
+      await forgetComingBack();
+      const taken = await change(routes.takeReenrollmentPasskey, made, isReenrollment);
+      if (taken.kind === "answered") {
+        await device.keepComingBack({ id, userHandle });
+      }
+      return taken;
+    });
+  } catch {
+    return noStorage;
+  }
 }
 async function enrollFromHost(shown) {
   const found = {};
@@ -5758,8 +6001,8 @@ function firstSignInView(outcome) {
 }
 function setupView(outcome) {
   if (outcome.kind !== "answered") {
-    const isElsewhere = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
-    return isElsewhere ? notSetUp : unavailable(outcome);
+    const isElsewhere2 = outcome.kind === "refused" && outcome.error.code === "gateway.not_found";
+    return isElsewhere2 ? notSetUp : unavailable(outcome);
   }
   const { answer } = outcome;
   switch (answer.kind) {
@@ -5824,8 +6067,8 @@ function enrollStepErrorKey(outcome) {
   if (isRefused("setup.code_expired")) {
     return "enroll.too_late";
   }
-  const isElsewhere = isRefused("session.ended") || outcome.kind === "unsigned" && outcome.why === "no_session";
-  return isElsewhere ? "enroll.elsewhere" : refusedKey(outcome);
+  const isElsewhere2 = isRefused("session.ended") || outcome.kind === "unsigned" && outcome.why === "no_session";
+  return isElsewhere2 ? "enroll.elsewhere" : refusedKey(outcome);
 }
 var passphraseErrorKey = (outcome) => refusedKey(outcome);
 var unlockErrorKey = (outcome) => refusedKey(outcome);
@@ -6108,6 +6351,7 @@ var pages = {
   "/admin-recovery": "admin_recovery",
   "/enroll": "enroll_from_host",
   "/pair": "pair",
+  "/reenroll": "reenroll",
   "/check": "check",
   "/profile": "profile",
   "/members": "members",
@@ -6467,6 +6711,100 @@ var steps = i`
   }
 `;
 
+// src/recovery.ts
+var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
+var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
+var READ_AS = { I: "1", L: "1", O: "0" };
+var CHECK = 4093n;
+var CHECK_BITS = 12n;
+function isToken(typed) {
+  const digits = counted(typed).toUpperCase();
+  if (digits.length !== oneTimeTokenLength) {
+    return false;
+  }
+  let number = 0n;
+  for (const digit of digits) {
+    const value = DIGITS.get(READ_AS[digit] ?? digit);
+    if (value === void 0) {
+      return false;
+    }
+    number = number * BigInt(DIGITS.size) + value;
+  }
+  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
+}
+var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
+var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
+function recoveryErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "recovery.token.mistyped";
+      case "setup.code_refused":
+        return "recovery.token.refused";
+      case "setup.code_expired":
+        return "recovery.token.expired";
+      case "setup.code_used":
+        return "recovery.token.used";
+      case "setup.session_ended":
+        return "recovery.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
+}
+function keptShut(first, second) {
+  return second.kind === "refused" && second.error.code === "setup.session_ended" ? first : second;
+}
+function hostErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "enroll_host.token.mistyped";
+      case "setup.code_refused":
+        return "enroll_host.token.refused";
+      case "setup.code_expired":
+        return "enroll_host.token.expired";
+      case "setup.code_used":
+        return "enroll_host.token.used";
+      case "setup.session_ended":
+        return "enroll_host.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+      case "gateway.not_found":
+        return "enroll_host.not_due";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
+}
+function reenrollErrorKey(failure) {
+  if (failure.kind === "refused") {
+    switch (failure.error.code) {
+      case "setup.code_mistyped":
+        return "reenroll.token.mistyped";
+      case "setup.code_refused":
+        return "reenroll.token.refused";
+      case "setup.code_expired":
+        return "reenroll.token.expired";
+      case "setup.code_used":
+        return "reenroll.token.used";
+      case "setup.session_ended":
+        return "reenroll.ended";
+      case "setup.too_many_tries":
+        return "recovery.too_many_tries";
+      case "unlock.passphrase":
+        return "reenroll.passphrase.wrong";
+      case "unlock.tries_used":
+        return "reenroll.passphrase.tries_used";
+    }
+  }
+  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
+  return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
+}
+var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
+
 // src/setup-destination.ts
 var HOST = "ntfy.sh";
 var PORT = 443;
@@ -6520,6 +6858,7 @@ var SetupDestination = class extends Component {
   static properties = {
     isEnrolling: {},
     ofMember: { attribute: false },
+    isComingBack: { attribute: false },
     isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
@@ -6537,6 +6876,7 @@ var SetupDestination = class extends Component {
     super();
     this.isEnrolling = false;
     this.ofMember = false;
+    this.isComingBack = false;
     this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
@@ -6555,7 +6895,7 @@ var SetupDestination = class extends Component {
     this.isElsewhere = sent === ELSEWHERE;
   }
   owner() {
-    return this.isEnrolling || this.ofMember ? "member" : "administrator";
+    return this.isEnrolling || this.ofMember || this.isComingBack ? "member" : "administrator";
   }
   typed(id) {
     return this.renderRoot.querySelector(`#${id}`)?.value.trim() ?? "";
@@ -6585,12 +6925,23 @@ var SetupDestination = class extends Component {
   }
   sendTest = async (submit) => {
     submit.preventDefault();
+    if (this.isComingBack) {
+      await this.test(() => this.testBefore({ kind: "another", value: this.place() }));
+      return;
+    }
     const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
     await this.test(() => change(route, this.place(), isDestinationNext));
   };
   sendThere = async () => {
-    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+    await this.test(
+      () => this.isComingBack ? this.testBefore({ kind: "stored" }) : read(routes.testDestinationAgain, isDestinationNext)
+    );
   };
+  /** The test of a member who comes back. */
+  async testBefore(asked) {
+    const outcome = await change(routes.testReenrollmentDestination, asked, isReenrollment);
+    return outcome.kind === "answered" ? { kind: "answered", answer: { kind: "typed" } } : outcome;
+  }
   async test(send) {
     if (this.isTrying) {
       return;
@@ -6615,9 +6966,18 @@ var SetupDestination = class extends Component {
       await this.testWent();
       return;
     }
+    this.fail(outcome);
+  }
+  fail(outcome) {
     this.error = this.errorKey(outcome);
+    if (this.isComingBack && outcome.kind === "refused" && outcome.error.code === "setup.session_ended") {
+      this.dispatchEvent(new Event("over"));
+    }
   }
   errorKey(outcome) {
+    if (this.isComingBack) {
+      return reenrollErrorKey(outcome);
+    }
     return this.isEnrolling ? enrollStepErrorKey(outcome) : alertsErrorKey(outcome);
   }
   testWent = async () => {
@@ -6666,8 +7026,9 @@ var SetupDestination = class extends Component {
     }
     this.isTrying = true;
     this.error = null;
+    const typed = { reference: this.typed("reference") };
     const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
-    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
+    const outcome = this.isComingBack ? await change(routes.confirmReenrollmentDestination, typed, isReenrollment) : await change(route, typed, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       forgetTest(this.owner());
@@ -6678,7 +7039,11 @@ var SetupDestination = class extends Component {
       await this.startAgain();
     }
     const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
-    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
+    if (isInDoubt(outcome)) {
+      this.error = inDoubt;
+    } else {
+      this.fail(outcome);
+    }
     await this.showFrom("input");
   };
   render() {
@@ -6817,7 +7182,7 @@ var SetupDestination = class extends Component {
   nothingCame() {
     return b2`
       <h2>${text("alerts.nothing")}</h2>
-      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
+      <p>${text(this.asksWhere() ? this.isComingBack ? "reenroll.there.nothing" : "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
       <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
     `;
   }
@@ -7013,76 +7378,6 @@ var Enroll = class extends Component {
 };
 customElements.define("vilicus-enroll", Enroll);
 
-// src/recovery.ts
-var counted = (typed) => typed.replaceAll(/[\s-]/g, "");
-var DIGITS = new Map([..."0123456789ABCDEFGHJKMNPQRSTVWXYZ"].map((digit, value) => [digit, BigInt(value)]));
-var READ_AS = { I: "1", L: "1", O: "0" };
-var CHECK = 4093n;
-var CHECK_BITS = 12n;
-function isToken(typed) {
-  const digits = counted(typed).toUpperCase();
-  if (digits.length !== oneTimeTokenLength) {
-    return false;
-  }
-  let number = 0n;
-  for (const digit of digits) {
-    const value = DIGITS.get(READ_AS[digit] ?? digit);
-    if (value === void 0) {
-      return false;
-    }
-    number = number * BigInt(DIGITS.size) + value;
-  }
-  return (number >> CHECK_BITS) % CHECK === number % (1n << CHECK_BITS);
-}
-var isTooLong = (typed) => counted(typed).length > oneTimeTokenLength;
-var isRecoveryCode = (typed) => /^A/i.test(counted(typed)) && counted(typed).length > oneTimeTokenLength;
-function recoveryErrorKey(failure) {
-  if (failure.kind === "refused") {
-    switch (failure.error.code) {
-      case "setup.code_mistyped":
-        return "recovery.token.mistyped";
-      case "setup.code_refused":
-        return "recovery.token.refused";
-      case "setup.code_expired":
-        return "recovery.token.expired";
-      case "setup.code_used":
-        return "recovery.token.used";
-      case "setup.session_ended":
-        return "recovery.ended";
-      case "setup.too_many_tries":
-        return "recovery.too_many_tries";
-    }
-  }
-  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
-  return mayBeDone ? "recovery.in_doubt" : administratorErrorKey(failure);
-}
-function keptShut(first, second) {
-  return second.kind === "refused" && second.error.code === "setup.session_ended" ? first : second;
-}
-function hostErrorKey(failure) {
-  if (failure.kind === "refused") {
-    switch (failure.error.code) {
-      case "setup.code_mistyped":
-        return "enroll_host.token.mistyped";
-      case "setup.code_refused":
-        return "enroll_host.token.refused";
-      case "setup.code_expired":
-        return "enroll_host.token.expired";
-      case "setup.code_used":
-        return "enroll_host.token.used";
-      case "setup.session_ended":
-        return "enroll_host.ended";
-      case "setup.too_many_tries":
-        return "recovery.too_many_tries";
-      case "gateway.not_found":
-        return "enroll_host.not_due";
-    }
-  }
-  const mayBeDone = (failure.kind === "no_answer" || failure.kind === "refused") && isInDoubt(failure);
-  return mayBeDone ? "recovery.in_doubt" : enrollErrorKey(failure);
-}
-var unsettledKey = ({ why }) => why === "over" ? "recovery.passkey.not_known" : "recovery.passkey.in_doubt";
-
 // src/by-token.ts
 var ByToken = class extends Component {
   static properties = {
@@ -7096,6 +7391,10 @@ var ByToken = class extends Component {
     this.error = null;
     this.isBusy = false;
     this.isOpen = false;
+  }
+  /** What there is to know before the token is brought, besides how one gets it. */
+  beforeToken() {
+    return b2``;
   }
   giveToken = async (submit) => {
     submit.preventDefault();
@@ -7125,8 +7424,19 @@ var ByToken = class extends Component {
       field.focus();
     }
   };
+  /** Whether the passkey is what comes next, once the token was brought. */
+  isPasskeyNext() {
+    return true;
+  }
+  /** What comes next when that is not the passkey. */
+  otherStep() {
+    return b2``;
+  }
   render() {
-    return this.isOpen ? this.passkey() : this.token();
+    if (!this.isOpen) {
+      return this.token();
+    }
+    return this.isPasskeyNext() ? this.passkey() : this.otherStep();
   }
   makeIt = async () => {
     await this.make();
@@ -7144,6 +7454,7 @@ var ByToken = class extends Component {
   }
   token() {
     return b2`
+      ${this.beforeToken()}
       <p><strong>${text("recovery.code_never_here")}</strong></p>
       <ol>
         <li>${text("setup.step.command")} <code>${text(this.words.commandKey)}</code></li>
@@ -7259,8 +7570,8 @@ var TimeLeft = class extends Component {
       </div>
     `;
   }
-  said(minutes, isOver) {
-    return b2`${isOver ? text(this.overKey) : text("enroll.time_left", { minutes })}`;
+  said(minutes, isOver2) {
+    return b2`${isOver2 ? text(this.overKey) : text("enroll.time_left", { minutes })}`;
   }
 };
 customElements.define("vilicus-time-left", TimeLeft);
@@ -7976,6 +8287,14 @@ var FIELDS = {
     devices_then: { shownAs: "count", says: "alert.field.devices_then" },
     at: AT
   },
+  "adults.member_reenrolled": {
+    member: MEMBER,
+    revoked_passkeys: { shownAs: "count", says: "alert.field.revoked_passkeys" },
+    revoked_devices: { shownAs: "count", says: "alert.field.revoked_devices" },
+    passkeys_then: { shownAs: "count", says: "alert.field.passkeys_then" },
+    devices_then: { shownAs: "count", says: "alert.field.devices_then" },
+    at: AT
+  },
   "adults.kill_switch_triggered": { by: { shownAs: "doer" }, at: AT },
   "adults.kill_switch_lifted": { by: { shownAs: "doer" }, at: AT },
   "adults.account_changed": { whose: { shownAs: "actor", titled: "alert.field.account" }, ...CHANGED },
@@ -8530,6 +8849,12 @@ var ACTIONS = {
   "member.open_pairing": "audit.did.member.open_pairing",
   "member.add_device_from_host": "audit.did.member.add_device_from_host",
   "member.remove_device": "audit.did.member.remove_device",
+  "member.authorize_reenrollment": "audit.did.member.authorize_reenrollment",
+  "member.open_reenrollment": "audit.did.member.open_reenrollment",
+  "member.reenroll": "audit.did.member.reenroll",
+  "member.begin_reenrollment": "audit.did.member.begin_reenrollment",
+  "member.reenrollment": "audit.did.member.reenrollment",
+  "member.end_reenrollment": "audit.did.member.end_reenrollment",
   "device.pair": "audit.did.device.pair",
   "device.confirm_pairing": "audit.did.device.confirm_pairing",
   "device.end_pairing": "audit.did.device.end_pairing",
@@ -9483,6 +9808,386 @@ var Pair = class extends Component {
   }
 };
 customElements.define("vilicus-pair", Pair);
+
+// src/reenroll.ts
+var isOver = (failure) => failure.kind === "refused" && ["setup.session_ended", "unlock.tries_used"].includes(failure.error.code);
+var turnedIn = (ticked, one) => new Set(ticked.has(one) ? [...ticked].filter((other) => other !== one) : [...ticked, one]);
+var isElsewhere = (failure) => failure.kind === "refused" && failure.error.code === "gateway.not_found";
+var Reenroll = class extends ByToken {
+  static properties = {
+    ...ByToken.properties,
+    state: { state: true },
+    hasKey: { state: true },
+    isPairedAlready: { state: true },
+    keptPasskeys: { state: true },
+    keptDevices: { state: true }
+  };
+  static styles = [
+    controls,
+    steps,
+    i`
+      input[type=password] {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 2.75rem;
+        margin-top: 0.375rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--quiet);
+        border-radius: 0.375rem;
+        background: var(--surface);
+        color: var(--ink);
+        font: 1.0625rem / 1.5 ui-monospace, monospace;
+      }
+      input[type=checkbox] {
+        flex: none;
+        width: 1.125rem;
+        height: 1.125rem;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .choice span span {
+        display: block;
+      }
+    `
+  ];
+  words = {
+    commandKey: "reenroll.command",
+    codeKey: "reenroll.step.passphrase",
+    stepKey: "reenroll.step.token",
+    labelKey: "reenroll.token",
+    mistypedKey: "reenroll.token.mistyped",
+    makeKey: "reenroll.passkey.make"
+  };
+  /** When the time is over, by the clock of this device. */
+  overAt = 0;
+  /** What this browser is as a device before the last step, whose key goes as the new one takes its place. */
+  former;
+  constructor() {
+    super();
+    this.state = null;
+    this.hasKey = false;
+    this.isPairedAlready = false;
+    this.keptPasskeys = /* @__PURE__ */ new Set();
+    this.keptDevices = /* @__PURE__ */ new Set();
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    void this.lookAtOwn();
+  }
+  async lookAtOwn() {
+    this.isPairedAlready = (await memberHere()).kind === "enrolled";
+    if (!await hasComingBack()) {
+      return;
+    }
+    const outcome = await read(routes.reenrollment, isReenrollment);
+    if (this.state !== null) {
+      return;
+    }
+    if (outcome.kind === "answered") {
+      await this.goTo(outcome.answer);
+      await this.showStep();
+    } else if (isOver(outcome)) {
+      try {
+        await forgetComingBack();
+      } catch {
+      }
+    }
+  }
+  /** Shows what the Core says comes next. */
+  async goTo(state) {
+    this.overAt = Date.now() + state.seconds_left * 1e3;
+    const own = await ownDevices();
+    this.former = own.kind === "read" ? own.devices.member?.id : void 0;
+    this.hasKey = state.step.kind === "done" ? await settleComingBack() : await hasComingBack();
+    this.keptPasskeys = /* @__PURE__ */ new Set();
+    this.keptDevices = /* @__PURE__ */ new Set();
+    this.state = state;
+    this.isOpen = true;
+  }
+  async showStep() {
+    await this.updateComplete;
+    this.renderRoot.querySelector(this.isOpen ? "h2" : "#token")?.focus();
+  }
+  async whatKeptShut(code) {
+    const outcome = await change(routes.openReenrollment, { code }, isReenrollment);
+    if (outcome.kind === "answered") {
+      forgetTest("member");
+      await this.goTo(outcome.answer);
+      return null;
+    }
+    const begun = mayHaveOpened(outcome) ? await read(routes.reenrollment, isReenrollment) : outcome;
+    if (begun.kind !== "answered") {
+      return reenrollErrorKey(keptShut(outcome, begun));
+    }
+    await this.goTo(begun.answer);
+    return null;
+  }
+  /** Says what became of a step that was not answered as it should be, and where the Core is now if that may be elsewhere. */
+  async failed(failure) {
+    this.error = reenrollErrorKey(failure);
+    if (isOver(failure)) {
+      this.close();
+      return;
+    }
+    if (failure.kind !== "refused" && failure.kind !== "no_answer") {
+      return;
+    }
+    const isAtLast = this.state?.step.kind === "keep";
+    if (!isAtLast && !isElsewhere(failure) && !isInDoubt(failure)) {
+      return;
+    }
+    const before = this.state?.step.kind;
+    const now = await read(routes.reenrollment, isReenrollment);
+    if (now.kind !== "answered") {
+      if (isOver(now)) {
+        this.error = reenrollErrorKey(now);
+        this.close();
+      }
+      return;
+    }
+    await this.goTo(now.answer);
+    if (isElsewhere(failure)) {
+      this.error = isAtLast && now.answer.step.kind === "keep" ? "reenroll.keep.changed" : null;
+    } else if (isInDoubt(failure) && now.answer.step.kind !== before) {
+      this.error = null;
+    }
+  }
+  close() {
+    this.state = null;
+    this.isOpen = false;
+  }
+  /** Runs a step, and shows the one that is next then. */
+  async run(step) {
+    if (this.isBusy) {
+      return;
+    }
+    this.isBusy = true;
+    this.error = null;
+    const outcome = await step();
+    if (outcome.kind === "answered") {
+      await this.goTo(outcome.answer);
+    } else {
+      await this.failed(outcome);
+    }
+    this.isBusy = false;
+  }
+  prove = async (submit) => {
+    submit.preventDefault();
+    const field = this.renderRoot.querySelector("#passphrase");
+    if (field === null || this.isBusy) {
+      return;
+    }
+    const passphrase = field.value;
+    field.value = "";
+    await this.run(() => change(routes.proveReenrollment, { passphrase }, isReenrollment));
+    await this.updateComplete;
+    if (this.state?.step.kind === "passphrase") {
+      field.focus();
+    } else {
+      await this.showStep();
+    }
+  };
+  make = async () => {
+    const { state } = this;
+    if (this.isBusy || state === null) {
+      return;
+    }
+    const not = {};
+    await this.run(async () => {
+      const made = await makeComingBack(state.name);
+      if (made.kind === "held" || made.kind === "other_member") {
+        not.why = made.kind === "held" ? "reenroll.passkey.held" : "reenroll.passkey.other_member";
+        return { kind: "not_given" };
+      }
+      return made;
+    });
+    if (not.why !== void 0) {
+      this.error = not.why;
+    }
+    if (this.error === null) {
+      await this.showStep();
+    }
+  };
+  destinationIsKept = async () => {
+    await this.run(() => read(routes.reenrollment, isReenrollment));
+    await this.showStep();
+  };
+  isEnded = async () => {
+    this.error = "reenroll.ended";
+    this.close();
+    await this.showStep();
+  };
+  storeAll = async (submit) => {
+    submit.preventDefault();
+    const kept2 = { passkeys: [...this.keptPasskeys], devices: [...this.keptDevices] };
+    await this.run(() => change(routes.completeReenrollment, kept2, isReenrollment));
+    await this.showStep();
+  };
+  goOn = () => {
+    this.dispatchEvent(new Event("made"));
+  };
+  beforeToken() {
+    return b2`
+      <p>${text("reenroll.never_first")}</p>
+      ${this.isPairedAlready ? b2`<p>${text("reenroll.paired_already")}</p>` : A}
+    `;
+  }
+  beforehand() {
+    const isAgain = this.state?.step.kind !== "passkey";
+    return b2`
+      <h2 tabindex="-1">${text("reenroll.passkey", { name: this.state?.name ?? "" })}</h2>
+      ${this.timeLeft()}
+      ${isAgain ? b2`<p>${text("reenroll.passkey.again")}</p>` : A}
+      <ul>
+        <li>${text("reenroll.passkey.elsewhere")}</li>
+        <li>${text("reenroll.passkey.browser")}</li>
+        <li>${text("setup.admin.device")}</li>
+      </ul>
+    `;
+  }
+  timeLeft() {
+    return b2`<vilicus-time-left .overAt=${this.overAt} .overKey=${"reenroll.time_over"}></vilicus-time-left>`;
+  }
+  isPasskeyNext() {
+    const kind = this.state?.step.kind;
+    return kind === "passkey" || (kind === "destination" || kind === "keep") && !this.hasKey;
+  }
+  otherStep() {
+    const { state } = this;
+    switch (state?.step.kind) {
+      case "passphrase":
+        return this.passphrase(state.name);
+      case "destination":
+        return this.destination(state.step.value);
+      case "keep":
+        return this.choice(state.step.value);
+      case "done":
+        return this.done();
+      default:
+        return b2``;
+    }
+  }
+  destination({ stored, server }) {
+    return b2`
+      <h2 tabindex="-1">${text("reenroll.destination")}</h2>
+      ${this.timeLeft()}
+      <p>${text("reenroll.destination.explanation")}</p>
+      ${this.wrong()}
+      <vilicus-setup-destination
+        .isComingBack=${true}
+        .isAgain=${stored !== void 0}
+        .offered=${server}
+        @kept=${this.destinationIsKept}
+        @over=${this.isEnded}
+      ></vilicus-setup-destination>
+    `;
+  }
+  wrong() {
+    return b2`<div class="said" role="status">${this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}</div>`;
+  }
+  passphrase(called) {
+    return b2`
+      <h2 tabindex="-1">${text("reenroll.passphrase", { name: called })}</h2>
+      ${this.timeLeft()}
+      <p>${text("reenroll.passphrase.explanation")}</p>
+      <form @submit=${this.prove}>
+        <label for="passphrase">${text("enroll.passphrase.field")}</label>
+        <input id="passphrase" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="said" />
+        <div id="said" class="said" role="status">
+          ${this.isBusy ? b2`<p class="quiet">${text("unlock.trying")}</p>` : this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+        </div>
+        <button type="submit" ?disabled=${this.isBusy}>${text("recovery.token.give")}</button>
+      </form>
+    `;
+  }
+  /** What stays. Nothing is ticked before the member does it. */
+  choice({ passkeys, devices }) {
+    const others2 = devices.filter(({ id }) => id !== this.former);
+    return b2`
+      <h2 tabindex="-1">${text("reenroll.keep")}</h2>
+      ${this.timeLeft()}
+      <p>${text("reenroll.keep.explanation")}</p>
+      <form @submit=${this.storeAll}>
+        ${passkeys.length === 0 ? A : b2`<fieldset>
+              <legend>${text("profile.passkeys")}</legend>
+              ${passkeys.map((one, place) => this.passkeyBefore(one, place))}
+            </fieldset>`}
+        ${others2.length === 0 ? A : b2`<fieldset>
+              <legend>${text("devices.title")}</legend>
+              ${others2.map((one, place) => this.deviceBefore(one, place))}
+            </fieldset>`}
+        ${others2.length === devices.length ? A : b2`<p>${text("reenroll.keep.this")}</p>`}
+        ${passkeys.length + devices.length === 0 ? b2`<p>${text("reenroll.keep.nothing")}</p>` : A}
+        <p>${text("reenroll.keep.sessions")}</p>
+        <div class="said" role="status">
+          ${this.isBusy ? b2`<p class="quiet">${text("reenroll.trying")}</p>` : this.error === null ? A : b2`<p class="wrong">${text(this.error)}</p>`}
+        </div>
+        <button type="submit" ?disabled=${this.isBusy}>${text("reenroll.finish")}</button>
+      </form>
+    `;
+  }
+  passkeyBefore(one, place) {
+    const { credential } = one;
+    const turned = () => {
+      this.keptPasskeys = turnedIn(this.keptPasskeys, credential);
+    };
+    return b2`
+      <label class="choice" for=${`passkey-${place}`}>
+        <input
+          id=${`passkey-${place}`}
+          type="checkbox"
+          .checked=${this.keptPasskeys.has(credential)}
+          ?disabled=${this.isBusy}
+          @change=${turned}
+        />
+        <span>
+          <span>${text("profile.passkey.since", { when: new Date(one.registered_at) })}</span>
+          <span>${text(one.is_synced ? "profile.passkey.synced" : "profile.passkey.bound")}</span>
+          <span class="quiet">
+            ${one.signed_in_at === void 0 ? text("profile.passkey.unused") : text("profile.passkey.used", { when: new Date(one.signed_in_at) })}
+          </span>
+        </span>
+      </label>
+    `;
+  }
+  deviceBefore(one, place) {
+    const turned = () => {
+      this.keptDevices = turnedIn(this.keptDevices, one.id);
+    };
+    return b2`
+      <label class="choice" for=${`device-${place}`}>
+        <input
+          id=${`device-${place}`}
+          type="checkbox"
+          .checked=${this.keptDevices.has(one.id)}
+          ?disabled=${this.isBusy}
+          @change=${turned}
+        />
+        <span>
+          <span>${text("devices.paired", { when: new Date(one.paired_at) })}</span>
+          <span class="quiet">
+            ${one.signed_in_at === void 0 ? text("devices.unused") : text("devices.signed_in_at", { when: new Date(one.signed_in_at) })}
+          </span>
+        </span>
+      </label>
+    `;
+  }
+  done() {
+    if (!this.hasKey) {
+      return b2`
+        <h2 tabindex="-1">${text("reenroll.done")}</h2>
+        <p class="wrong">${text("reenroll.done.not_kept")}</p>
+      `;
+    }
+    return b2`
+      <h2 tabindex="-1">${text("reenroll.done")}</h2>
+      <p>${text("reenroll.done.explanation")}</p>
+      <p>${text("reenroll.done.former")}</p>
+      <button type="button" @click=${this.goOn}>${text("reenroll.done.sign_in")}</button>
+    `;
+  }
+};
+customElements.define("vilicus-reenroll", Reenroll);
 
 // src/check.ts
 function checkErrorKey(failure) {
@@ -11277,11 +11982,11 @@ var Unlocked = class extends Component {
     if (this.windowEnd === null || !this.isConnected) {
       return;
     }
-    const isOver = leftUntil(this.windowEnd, this.now) === null;
-    if (isOver) {
+    const isOver2 = leftUntil(this.windowEnd, this.now) === null;
+    if (isOver2) {
       this.dispatchEvent(new Event("over"));
     }
-    this.next = setTimeout(this.tick, isOver ? OVER_AGAIN_MS : nextChange(this.windowEnd, this.now));
+    this.next = setTimeout(this.tick, isOver2 ? OVER_AGAIN_MS : nextChange(this.windowEnd, this.now));
   };
   lockNow = async () => {
     if (this.isTrying) {
@@ -11491,7 +12196,7 @@ var Shell = class extends Component {
   };
   /** Whether the page has something of the instance, which is asked nothing for another one. */
   get isOfInstance() {
-    return !["admin_recovery", "enroll_from_host", "pair", "check", "not_found"].includes(this.page);
+    return !["admin_recovery", "enroll_from_host", "pair", "reenroll", "check", "not_found"].includes(this.page);
   }
   /** Asks for the state of the instance if somebody looks at it, and it is not known or may be over. */
   look(isByItself) {
@@ -11834,6 +12539,8 @@ var Shell = class extends Component {
         return "enroll_host.title";
       case "pair":
         return "pair.title";
+      case "reenroll":
+        return "reenroll.title";
       case "check":
         return "check.title";
       case "profile":
@@ -11938,6 +12645,14 @@ var Shell = class extends Component {
       <vilicus-pair @made=${this.startAgain}></vilicus-pair>
     `;
   }
+  /** Nor this one. */
+  comingBack() {
+    return b2`
+      <h1 tabindex="-1">${text("reenroll.title")}</h1>
+      <p>${text("reenroll.explanation")}</p>
+      <vilicus-reenroll @made=${this.startAgain}></vilicus-reenroll>
+    `;
+  }
   /** It asks nothing before the operator uses their passkey, and says nothing of whether the command runs. */
   checking() {
     return b2`
@@ -11956,6 +12671,8 @@ var Shell = class extends Component {
         return this.enrollingFromHost();
       case "pair":
         return this.pairing();
+      case "reenroll":
+        return this.comingBack();
       case "check":
         return this.checking();
       case "not_found":

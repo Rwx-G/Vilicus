@@ -2108,10 +2108,7 @@ impl CoreTables<'_> {
         self.insert_passkey(passkey)?;
         self.insert_device(device)?;
         // Somebody else may have had the account and have marked what tells of it.
-        self.change(
-            "DELETE FROM alerts_seen WHERE recipient = ?1",
-            [recipient_bytes(AlertRecipient::InstanceAdmin)],
-        )?;
+        self.forget_alerts_seen(AlertRecipient::InstanceAdmin)?;
         self.change_one(
             "UPDATE administrator SET recovered_at = ?2, \
              destination_again_at = CASE WHEN destination_at IS NULL THEN NULL ELSE ?2 END WHERE member = ?1",
@@ -3213,6 +3210,15 @@ impl CoreTables<'_> {
             "INSERT INTO alerts_seen (alert, recipient, times) VALUES (?1, ?2, ?3) \
              ON CONFLICT (alert, recipient) DO UPDATE SET times = max(times, excluded.times)",
             rusqlite::params![id.0, recipient_bytes(recipient), times],
+        )
+        .map(drop)
+    }
+
+    /// Forgets what `recipient` marked as seen: somebody else may have done it in their name.
+    pub fn forget_alerts_seen(&self, recipient: AlertRecipient) -> Result<()> {
+        self.change(
+            "DELETE FROM alerts_seen WHERE recipient = ?1",
+            [recipient_bytes(recipient)],
         )
         .map(drop)
     }

@@ -474,6 +474,9 @@ pub fn explain(code: &ErrorCode) -> &'static str {
         "admin.adult_locked" => {
             "whoever adds the new adult was locked meanwhile, so nobody was added. Run the command again."
         }
+        "admin.administrators_own_way" => {
+            "the administrator comes back with the admin recovery code: `sudo vilicus admin recover`. Nothing was changed."
+        }
         "admin.member_suspended" => {
             "the member is suspended, or the one whose passphrase was asked for is, or every adult. Nothing was changed. `sudo vilicus status` \
              says who is suspended, and another adult has to lift it."

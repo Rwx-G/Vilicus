@@ -114,6 +114,16 @@ pub enum AdminRequest {
         /// The member whose browser it is, as [`AdminReply::DeviceToCheck`] says or the operator named them.
         member: Id,
     },
+    /// Make the token of a re-enrollment for a member who lost every passkey (Story 9.12). Their own passphrase comes with
+    /// this as its secret. The re-enrollment that is under way, whosever it is, is over then, and changed nothing.
+    BeginReenrollment {
+        /// The [`FoundMember::id`] the operator was shown.
+        member: Id,
+    },
+    /// How far it is.
+    Reenrollment,
+    /// Nobody is to go on with it.
+    EndReenrollment,
     /// Who may add another adult, asked before anything is asked of the operator (Story 9.5).
     MayAddAdult,
     /// Make an enrollment token for another adult, on the word of one there is, whose passphrase comes with this as its
@@ -247,6 +257,7 @@ impl RequestBody for AdminRequest {
             | Self::ClockState
             | Self::AuditLossState
             | Self::OpenSinkRecords { .. }
+            | Self::Reenrollment
             | Self::DeviceToCheck => false,
             Self::BootstrapToken
             | Self::FinishBegin
@@ -270,6 +281,8 @@ impl RequestBody for AdminRequest {
             | Self::PairedSignOut { .. }
             | Self::PairedSignedIn { .. }
             | Self::RemovePaired { .. }
+            | Self::BeginReenrollment { .. }
+            | Self::EndReenrollment
             | Self::AddAdult { .. }
             | Self::CancelAddition
             | Self::RefuseAdult { .. }
@@ -298,6 +311,7 @@ impl RequestBody for AdminRequest {
                 | Self::SuspendMember(_)
                 | Self::RefuseAdult { .. }
                 | Self::BeginPairing { .. }
+                | Self::BeginReenrollment { .. }
         )
     }
 }
@@ -342,6 +356,12 @@ impl Wire for AdminRequest {
                 "confirm_pairing",
                 wire::record([("number", number.to_cbor())]),
             ),
+            Self::BeginReenrollment { member } => wire::tagged(
+                "begin_reenrollment",
+                wire::record([("member", member.to_cbor())]),
+            ),
+            Self::Reenrollment => Cbor::from("reenrollment"),
+            Self::EndReenrollment => Cbor::from("end_reenrollment"),
             Self::EndPairing => Cbor::from("end_pairing"),
             Self::DeviceToCheck => Cbor::from("device_to_check"),
             Self::PairedSignOut { member } => wire::tagged(
@@ -503,6 +523,14 @@ impl Wire for AdminRequest {
                 fields.finish()?;
                 Ok(Self::ConfirmPairing { number })
             }
+            "begin_reenrollment" => {
+                let mut fields = Fields::open(read.payload(TYPE)?, TYPE)?;
+                let member = fields.required("member")?;
+                fields.finish()?;
+                Ok(Self::BeginReenrollment { member })
+            }
+            "reenrollment" => read.no_payload(TYPE).map(|()| Self::Reenrollment),
+            "end_reenrollment" => read.no_payload(TYPE).map(|()| Self::EndReenrollment),
             "end_pairing" => read.no_payload(TYPE).map(|()| Self::EndPairing),
             "device_to_check" => read.no_payload(TYPE).map(|()| Self::DeviceToCheck),
             "paired_sign_out" => {
@@ -700,6 +728,13 @@ pub enum AdminReply {
     PairedSignedOut,
     /// To [`AdminRequest::RemovePaired`]: it is no device of anybody.
     PairedRemoved,
+    /// To [`AdminRequest::BeginReenrollment`]: the passphrase was right, and the token waits for a browser.
+    ReenrollmentBegun(AdminToken),
+    /// To [`AdminRequest::Reenrollment`]. One that was completed has a browser that waits for its check
+    /// ([`Self::DeviceToCheck`]).
+    Reenrollment(HostEnrollment),
+    /// To [`AdminRequest::EndReenrollment`]: none is under way.
+    ReenrollmentEnded,
     /// To [`AdminRequest::MayAddAdult`]: who can add one. What keeps everybody from it is a refusal, but for an addition that
     /// is under way, or that nobody checked.
     AdultsWhoAdd(AdultsWhoAdd),
@@ -952,6 +987,9 @@ impl Wire for AdminReply {
                 wire::tagged("device_to_check", wire::record(member))
             }
             Self::PairedSignedOut => Cbor::from("paired_signed_out"),
+            Self::ReenrollmentBegun(token) => wire::tagged("reenrollment_begun", token.to_cbor()),
+            Self::Reenrollment(stands) => wire::tagged("reenrollment", stands.to_cbor()),
+            Self::ReenrollmentEnded => Cbor::from("reenrollment_ended"),
             Self::PairedRemoved => Cbor::from("paired_removed"),
             Self::AdultsWhoAdd(adults) => wire::tagged("adults_who_add", adults.to_cbor()),
             Self::AdditionBegun { member, token } => wire::tagged(
@@ -1057,6 +1095,13 @@ impl Wire for AdminReply {
                 Ok(Self::DeviceToCheck { member })
             }
             "paired_signed_out" => read.no_payload(TYPE).map(|()| Self::PairedSignedOut),
+            "reenrollment_begun" => {
+                AdminToken::from_cbor(read.payload(TYPE)?).map(Self::ReenrollmentBegun)
+            }
+            "reenrollment" => {
+                HostEnrollment::from_cbor(read.payload(TYPE)?).map(Self::Reenrollment)
+            }
+            "reenrollment_ended" => read.no_payload(TYPE).map(|()| Self::ReenrollmentEnded),
             "paired_removed" => read.no_payload(TYPE).map(|()| Self::PairedRemoved),
             "adults_who_add" => {
                 AdultsWhoAdd::from_cbor(read.payload(TYPE)?).map(Self::AdultsWhoAdd)
@@ -1422,7 +1467,8 @@ impl Wire for AdminTokenState {
     }
 }
 
-/// How far the enrollment has come that root began, of the first member or of one who is added.
+/// How far the enrollment has come that root began, of the first member, of one who is added or of one who lost their
+/// passkeys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostEnrollment {
     /// There is no token, or it is over with what was begun with it.
@@ -2100,6 +2146,14 @@ mod tests {
                 },
                 true,
             ),
+            (
+                AdminRequest::BeginReenrollment {
+                    member: difference().log,
+                },
+                true,
+            ),
+            (AdminRequest::Reenrollment, false),
+            (AdminRequest::EndReenrollment, true),
             (AdminRequest::EndPairing, true),
             (AdminRequest::DeviceToCheck, false),
             (
@@ -2246,6 +2300,7 @@ mod tests {
                 AdminRequest::Recover
                     | AdminRequest::EnrollFirst(_)
                     | AdminRequest::BeginPairing { .. }
+                    | AdminRequest::BeginReenrollment { .. }
                     | AdminRequest::AddAdult { .. }
                     | AdminRequest::RefuseAdult { .. }
                     | AdminRequest::Unlock { .. }
@@ -2485,6 +2540,12 @@ mod tests {
                     passkeys: 1,
                     devices: 2,
                 }),
+                AdminReply::ReenrollmentBegun(AdminToken {
+                    token: OneTimeToken::from_bytes([9; 16]),
+                    seconds_left: 900,
+                }),
+                AdminReply::Reenrollment(HostEnrollment::Enrolling),
+                AdminReply::ReenrollmentEnded,
                 AdminReply::PairingEnded,
                 AdminReply::DeviceToCheck { member: None },
                 AdminReply::DeviceToCheck {

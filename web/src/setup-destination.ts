@@ -1,8 +1,8 @@
 import { html, nothing, type TemplateResult } from "lit";
 
 import { type Cbor, fieldsOf, type Foreign, textOf } from "./api/cbor.ts";
-import { type DestinationNext, type PushDestination, type PushServer, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
-import { change, isDestinationNext, isSessionState, type Outcome, read } from "./api/request.ts";
+import { type DestinationNext, type PushDestination, type PushServer, type ReenrollmentTest, routes, type StepUpPrompt } from "./api/client-api.generated.ts";
+import { change, isDestinationNext, isReenrollment, isSessionState, type Outcome, read } from "./api/request.ts";
 import { Component } from "./component.ts";
 import { Confirm } from "./confirm.ts";
 import { controls } from "./controls.ts";
@@ -12,6 +12,7 @@ import { language } from "./language.ts";
 import "./private-destinations.ts";
 import { alertsErrorKey, enrollStepErrorKey, type Failure, isInDoubt, newTopic, understood } from "./setup.ts";
 import { steps } from "./setup-style.ts";
+import { reenrollErrorKey } from "./recovery.ts";
 import { type TextKey, text } from "./text.ts";
 
 /** The server that the app asks unless it is told another. */
@@ -92,12 +93,14 @@ customElements.define("vilicus-confirm-own-destination", ConfirmOwnDestination);
 
 /**
  * Has the administrator, a new member, or a member who is there, say where Vilicus alerts them when no page is open, and type what a test
- * showed there. It sends `kept` once Vilicus has it. A new member is offered the server of the administrator.
+ * showed there. It sends `kept` once Vilicus has it. A new member is offered the server of the administrator, and so is one
+ * who comes back, for whom it sends `over` when that is.
  */
 class SetupDestination extends Component {
   static override properties = {
     isEnrolling: {},
     ofMember: { attribute: false },
+    isComingBack: { attribute: false },
     isOnAccount: { attribute: false },
     offered: {},
     isAgain: { attribute: false },
@@ -116,11 +119,13 @@ class SetupDestination extends Component {
   declare isEnrolling: boolean;
   /** A member who is enrolled. They cannot name those servers either. */
   declare ofMember: boolean;
+  /** A member who lost every passkey (Story 9.12). They cannot name them either, and have nothing to confirm. */
+  declare isComingBack: boolean;
   /** The page around it is that of the account, which says since when alerts go where they go. */
   declare isOnAccount: boolean;
   /** The server that the administrator uses. */
   declare offered: PushServer | undefined;
-  /** There is a place already, and the administrator, who came back, has to say whether it is still theirs. */
+  /** There is a place already, and whoever came back has to say whether it is still theirs. */
   declare isAgain: boolean;
   /** They choose another. */
   declare private isElsewhere: boolean;
@@ -143,6 +148,7 @@ class SetupDestination extends Component {
     super();
     this.isEnrolling = false;
     this.ofMember = false;
+    this.isComingBack = false;
     this.isOnAccount = false;
     this.isAgain = false;
     this.isElsewhere = false;
@@ -163,7 +169,7 @@ class SetupDestination extends Component {
   }
 
   private owner(): Owner {
-    return this.isEnrolling || this.ofMember ? "member" : "administrator";
+    return this.isEnrolling || this.ofMember || this.isComingBack ? "member" : "administrator";
   }
 
   private typed(id: string): string {
@@ -197,13 +203,25 @@ class SetupDestination extends Component {
 
   private readonly sendTest = async (submit: Event): Promise<void> => {
     submit.preventDefault();
+    if (this.isComingBack) {
+      await this.test(() => this.testBefore({ kind: "another", value: this.place() }));
+      return;
+    }
     const route = this.isEnrolling ? routes.testMemberDestination : routes.testDestination;
     await this.test(() => change(route, this.place(), isDestinationNext));
   };
 
   private readonly sendThere = async (): Promise<void> => {
-    await this.test(() => read(routes.testDestinationAgain, isDestinationNext));
+    await this.test(() =>
+      this.isComingBack ? this.testBefore({ kind: "stored" }) : read(routes.testDestinationAgain, isDestinationNext),
+    );
   };
+
+  /** The test of a member who comes back. */
+  private async testBefore(asked: ReenrollmentTest): Promise<Outcome<DestinationNext>> {
+    const outcome = await change(routes.testReenrollmentDestination, asked, isReenrollment);
+    return outcome.kind === "answered" ? { kind: "answered", answer: { kind: "typed" } } : outcome;
+  }
 
   private async test(send: () => Promise<Outcome<DestinationNext>>): Promise<void> {
     if (this.isTrying) {
@@ -230,10 +248,20 @@ class SetupDestination extends Component {
       await this.testWent();
       return;
     }
+    this.fail(outcome);
+  }
+
+  private fail(outcome: Failure): void {
     this.error = this.errorKey(outcome);
+    if (this.isComingBack && outcome.kind === "refused" && outcome.error.code === "setup.session_ended") {
+      this.dispatchEvent(new Event("over"));
+    }
   }
 
   private errorKey(outcome: Failure): TextKey {
+    if (this.isComingBack) {
+      return reenrollErrorKey(outcome);
+    }
     return this.isEnrolling ? enrollStepErrorKey(outcome) : alertsErrorKey(outcome);
   }
 
@@ -292,8 +320,11 @@ class SetupDestination extends Component {
     }
     this.isTrying = true;
     this.error = null;
+    const typed = { reference: this.typed("reference") };
     const route = this.isEnrolling ? routes.finishEnrollment : routes.confirmDestination;
-    const outcome = await change(route, { reference: this.typed("reference") }, isSessionState);
+    const outcome = this.isComingBack
+      ? await change(routes.confirmReenrollmentDestination, typed, isReenrollment)
+      : await change(route, typed, isSessionState);
     this.isTrying = false;
     if (outcome.kind === "answered") {
       forgetTest(this.owner());
@@ -304,7 +335,11 @@ class SetupDestination extends Component {
       await this.startAgain();
     }
     const inDoubt = this.isOnAccount ? "alerts.changed_in_doubt" : "alerts.kept_in_doubt";
-    this.error = isInDoubt(outcome) ? inDoubt : this.errorKey(outcome);
+    if (isInDoubt(outcome)) {
+      this.error = inDoubt;
+    } else {
+      this.fail(outcome);
+    }
     await this.showFrom("input");
   };
 
@@ -459,7 +494,7 @@ class SetupDestination extends Component {
   private nothingCame(): TemplateResult {
     return html`
       <h2>${text("alerts.nothing")}</h2>
-      <p>${text(this.asksWhere() ? "alerts.there.nothing" : "alerts.nothing.explanation")}</p>
+      <p>${text(this.asksWhere() ? (this.isComingBack ? "reenroll.there.nothing" : "alerts.there.nothing") : "alerts.nothing.explanation")}</p>
       <button type="button" class="other" @click=${this.startAgain}>${text("alerts.nothing.back")}</button>
     `;
   }

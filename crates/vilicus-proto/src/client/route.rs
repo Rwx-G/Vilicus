@@ -10,18 +10,19 @@ use crate::client::{
     AdditionToSettle, AlertList, AnotherPasskey, ApiError, AuditView, Call, Changed, CheckNumber,
     ChosenLanguage, ClientJson, ClockStatus, ClockToAcknowledge, DestinationNext,
     DestinationToName, DestinationToRemove, DeviceList, DeviceNonce, DeviceToPair, DeviceToRemove,
-    ExternalLinks, InstanceState, KillSwitchScope, KillSwitchStatus, KillSwitchToLift, LockScope,
-    LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList, NamedDestinations,
-    NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState, PasskeyCheck,
-    PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext, PendingAdditions,
-    PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep, RemovedDevice,
-    RetypedGroups, SeenAlerts, SessionId, SessionProof, SessionState, SetupCode, SetupEnd,
-    SetupMark, SetupState, ShownSecret, SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt,
-    StepUpResult, TypedReference, UnlockRequest, UnseenAlerts, to_json,
+    ExternalLinks, InstanceState, KeptWaysIn, KillSwitchScope, KillSwitchStatus, KillSwitchToLift,
+    LockScope, LoggedIn, Login, LoginChallenge, LogoutScope, MadePasskey, MemberList,
+    NamedDestinations, NamedMember, NewMember, NewName, NewPasskey, NewPassphrase, PairingState,
+    PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange, PassphraseNext,
+    PendingAdditions, PendingDevice, Profile, PushDestination, ReachedName, RecoveryStep,
+    Reenrollment, ReenrollmentPasskey, ReenrollmentTest, RemovedDevice, RetypedGroups, SeenAlerts,
+    SessionId, SessionProof, SessionState, SetupCode, SetupEnd, SetupMark, SetupState, ShownSecret,
+    SinkStatus, SinkToRemove, SinkToSet, StepUp, StepUpPrompt, StepUpResult, TypedPassphrase,
+    TypedReference, UnlockRequest, UnseenAlerts, to_json,
 };
 use crate::gateway::{
-    GatewayReply, GatewayRequest, NewHostEnrollment, NewSession, NewSetupSession, SessionRequest,
-    TicketedContent,
+    GatewayReply, GatewayRequest, NewHostEnrollment, NewReenrollment, NewSession, NewSetupSession,
+    SessionRequest, TicketedContent,
 };
 use crate::session::SessionSecret;
 use crate::signed::SignedRequest;
@@ -128,8 +129,8 @@ impl SetupRequest {
     }
 }
 
-/// A request of whoever has a token that root was given for the admin recovery code: an administrator who has no passkey
-/// any more, or the first member. No session and no device of theirs is there to sign it.
+/// A request of whoever has a token that root was given at the host: an administrator or a member who has no passkey any
+/// more, or somebody who is enrolled. No session and no device of theirs is there to sign it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenRequest {
     /// An admin token.
@@ -144,6 +145,22 @@ pub enum TokenRequest {
     BeginEnrollment,
     /// That passkey.
     Enroll(MadePasskey),
+    /// The token of a re-enrollment.
+    OpenReenrollment(SetupCode),
+    /// How far it is.
+    Reenrollment,
+    /// The passphrase of its member.
+    ProveReenrollment(TypedPassphrase),
+    /// What their passkey is made for.
+    BeginReenrollmentPasskey,
+    /// That passkey.
+    TakeReenrollmentPasskey(MadePasskey),
+    /// Where they want to be alerted.
+    TestReenrollmentDestination(ReenrollmentTest),
+    /// What was read there.
+    ConfirmReenrollmentDestination(TypedReference),
+    /// What stays. It ends the re-enrollment.
+    CompleteReenrollment(KeptWaysIn),
 }
 
 impl TokenRequest {
@@ -162,6 +179,33 @@ impl TokenRequest {
             Self::Enroll(made) => GatewayRequest::EnrollFromHost {
                 session: session?,
                 made,
+            },
+            Self::OpenReenrollment(token) => GatewayRequest::OpenReenrollment(token),
+            Self::Reenrollment => GatewayRequest::Reenrollment(session?),
+            Self::ProveReenrollment(typed) => GatewayRequest::ProveReenrollment {
+                session: session?,
+                typed,
+            },
+            Self::BeginReenrollmentPasskey => GatewayRequest::BeginReenrollmentPasskey(session?),
+            Self::TakeReenrollmentPasskey(made) => GatewayRequest::TakeReenrollmentPasskey {
+                session: session?,
+                made,
+            },
+            Self::TestReenrollmentDestination(asked) => {
+                GatewayRequest::TestReenrollmentDestination {
+                    session: session?,
+                    asked,
+                }
+            }
+            Self::ConfirmReenrollmentDestination(typed) => {
+                GatewayRequest::ConfirmReenrollmentDestination {
+                    session: session?,
+                    typed,
+                }
+            }
+            Self::CompleteReenrollment(kept) => GatewayRequest::CompleteReenrollment {
+                session: session?,
+                kept,
             },
         })
     }
@@ -713,6 +757,86 @@ client_routes! {
         changes: MadePasskey => TokenRequest::Enroll,
         sample: crate::client::sample::made_passkey(),
         answer: LoggedIn(LoggedIn) of |session: &NewSession| &session.told,
+    }
+
+    /// Gives the token of a re-enrollment, which root is given for the passphrase of the member, and lets this browser alone
+    /// go on with it. The passphrase is asked for here too, and nothing of theirs changes before the last step.
+    openReenrollment {
+        method: Post,
+        path: "reenrollment/open",
+        scope: by_token,
+        changes: SetupCode => TokenRequest::OpenReenrollment,
+        sample: crate::client::sample::setup_code(),
+        answer: ReenrollmentOpened(Reenrollment) of |opened: &NewReenrollment| &opened.state,
+    }
+
+    /// How far the re-enrollment of this browser is.
+    reenrollment {
+        method: Get,
+        path: "reenrollment",
+        scope: by_token,
+        reads: TokenRequest::Reenrollment,
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Shows with the passphrase of the member that they are there. A few wrong ones end the re-enrollment.
+    proveReenrollment {
+        method: Post,
+        path: "reenrollment/passphrase",
+        scope: by_token,
+        changes: TypedPassphrase => TokenRequest::ProveReenrollment,
+        sample: crate::client::sample::typed_passphrase(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Begins the passkey of the re-enrollment. It can be asked again until all is done, and the one before is over.
+    beginReenrollmentPasskey {
+        method: Post,
+        path: "reenrollment/challenge",
+        scope: by_token,
+        reads: TokenRequest::BeginReenrollmentPasskey,
+        answer: ReenrollmentPasskey(ReenrollmentPasskey),
+    }
+
+    /// Brings that passkey and the key this browser has for the member. Nothing is stored yet.
+    takeReenrollmentPasskey {
+        method: Post,
+        path: "reenrollment/passkey",
+        scope: by_token,
+        changes: MadePasskey => TokenRequest::TakeReenrollmentPasskey,
+        sample: crate::client::sample::made_passkey(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Has a test sent to where the member is alerted, or to where they want to be.
+    testReenrollmentDestination {
+        method: Post,
+        path: "reenrollment/destination/test",
+        scope: by_token,
+        changes: ReenrollmentTest => TokenRequest::TestReenrollmentDestination,
+        sample: crate::client::sample::reenrollment_test(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Types what the test showed there.
+    confirmReenrollmentDestination {
+        method: Post,
+        path: "reenrollment/destination",
+        scope: by_token,
+        changes: TypedReference => TokenRequest::ConfirmReenrollmentDestination,
+        sample: crate::client::sample::typed_reference(),
+        answer: Reenrollment(Reenrollment),
+    }
+
+    /// Ends the re-enrollment: the passkey and this browser are stored, every other passkey and device goes but for those
+    /// that are named here, and every session of the member ends. All of it is done, or nothing is.
+    completeReenrollment {
+        method: Post,
+        path: "reenrollment/complete",
+        scope: by_token,
+        changes: KeptWaysIn => TokenRequest::CompleteReenrollment,
+        sample: crate::client::sample::kept_ways_in(),
+        answer: Reenrollment(Reenrollment),
     }
 
     /// Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
@@ -1575,10 +1699,21 @@ pub(super) mod tests {
             ("recover", refused.clone()),
             (
                 "openHostEnrollment",
-                Ok(GatewayRequest::OpenHostEnrollment(code)),
+                Ok(GatewayRequest::OpenHostEnrollment(code.clone())),
             ),
             ("beginHostEnrollment", refused.clone()),
-            ("enrollFromHost", refused),
+            ("enrollFromHost", refused.clone()),
+            (
+                "openReenrollment",
+                Ok(GatewayRequest::OpenReenrollment(code)),
+            ),
+            ("reenrollment", refused.clone()),
+            ("proveReenrollment", refused.clone()),
+            ("beginReenrollmentPasskey", refused.clone()),
+            ("takeReenrollmentPasskey", refused.clone()),
+            ("testReenrollmentDestination", refused.clone()),
+            ("confirmReenrollmentDestination", refused.clone()),
+            ("completeReenrollment", refused),
         ];
         assert_eq!(without_it, expected);
     }
@@ -1610,13 +1745,21 @@ pub(super) mod tests {
             "makeAdministrator",
         ];
         // Whoever comes back has no passkey and no device, and neither has the first member.
-        const BY_TOKEN: [&str; 6] = [
+        const BY_TOKEN: [&str; 14] = [
             "openRecovery",
             "beginRecovery",
             "recover",
             "openHostEnrollment",
             "beginHostEnrollment",
             "enrollFromHost",
+            "openReenrollment",
+            "reenrollment",
+            "proveReenrollment",
+            "beginReenrollmentPasskey",
+            "takeReenrollmentPasskey",
+            "testReenrollmentDestination",
+            "confirmReenrollmentDestination",
+            "completeReenrollment",
         ];
         let (mut of_anybody, mut in_setup) = (Vec::new(), Vec::new());
         let mut by_token = Vec::new();

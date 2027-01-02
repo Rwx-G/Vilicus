@@ -605,6 +605,160 @@ export interface LoggedIn {
   readonly state: SessionState;
 }
 
+/** Where somebody is alerted, to themselves. The topic and the token are told to nobody again. */
+export interface OwnDestination {
+  /** The host name of the server. */
+  readonly host: string;
+  /** Its port. */
+  readonly port: Uint16;
+  /** The language of what is sent there. */
+  readonly language: Language;
+  /** Since when it is this one: when what a test showed there was typed. */
+  readonly confirmed_at: Timestamp;
+  /** Whether the last notification did not arrive. */
+  readonly is_failing: boolean;
+}
+
+/** What a member who is re-enrolled is shown as their notifications are tested. */
+export interface ReenrollmentDestination {
+  /** Where they are alerted. Absent when it is nowhere. */
+  readonly stored?: OwnDestination;
+  /** The push server that the administrator uses. */
+  readonly server?: PushServer;
+}
+
+/** A passkey, to the member it is of. */
+export interface OwnPasskey {
+  /** Its credential id. */
+  readonly credential: Base64Url;
+  /** When it was registered. */
+  readonly registered_at: Timestamp;
+  /** When it last opened a session. Absent when it never did. */
+  readonly signed_in_at?: Timestamp;
+  /** Whether whoever keeps it may copy it to other devices. */
+  readonly is_synced: boolean;
+}
+
+/** A browser or another device that is paired with the member who asks (D220). */
+export interface ListedDevice {
+  /** Its id, to remove it by. */
+  readonly id: Id;
+  /** When it was paired. */
+  readonly paired_at: Timestamp;
+  /** When somebody last signed in on it, unless nobody did since it was paired. */
+  readonly signed_in_at?: Timestamp;
+  /** Whether somebody is signed in on it now. */
+  readonly is_signed_in: boolean;
+  /** Whether it is the one that asks. */
+  readonly is_this: boolean;
+}
+
+/** The ways in that a member had before they were re-enrolled. */
+export interface ReenrollmentChoice {
+  /** Their passkeys. */
+  readonly passkeys: ReadonlyArray<OwnPasskey>;
+  /** Their devices, but for one that nobody checked yet: that one goes. */
+  readonly devices: ReadonlyArray<ListedDevice>;
+}
+
+/** What a re-enrollment waits for. The order is fixed, and none is left out. */
+export type ReenrollmentStep =
+  /** The passphrase of the member. */
+  | { readonly kind: "passphrase" }
+  /** Another passkey, and the key of this browser. */
+  | { readonly kind: "passkey" }
+  /** A test of where they are alerted when no page is open. */
+  | { readonly kind: "destination"; readonly value: ReenrollmentDestination }
+  /** What of theirs is to stay. The rest goes as they answer. */
+  | { readonly kind: "keep"; readonly value: ReenrollmentChoice }
+  /** They have their passkey and this browser. They sign in on it once the command at the host says so. */
+  | { readonly kind: "done" };
+
+/**
+ * How far a member is who lost every passkey and kept their passphrase, for the browser that brought the token from
+ * the host. Nothing of what they had changes before the last step.
+ */
+export interface Reenrollment {
+  /** The name the others know them by. */
+  readonly name: string;
+  /** The language they chose. */
+  readonly language: Language;
+  /** How many seconds are left. What is not finished within them is over, and changed nothing. */
+  readonly seconds_left: Uint16;
+  /** What comes next. */
+  readonly step: ReenrollmentStep;
+}
+
+/** The passphrase of a member, typed to show that they are the one a token is for. It unlocks nothing. */
+export interface TypedPassphrase {
+  /** It. */
+  readonly passphrase: string;
+}
+
+/** What a browser gives an authenticator, to make another passkey for whoever is logged in. */
+export interface AnotherPasskey {
+  /** Comes back with the passkey. */
+  readonly registration: Base64Url;
+  /** What the passkey is made for. */
+  readonly challenge: Base64Url;
+  /** The relying party: the name of the instance. */
+  readonly rp_id: string;
+  /** What the passkey keeps, to say whose it is: the same as the others of its member. */
+  readonly user_handle: Base64Url;
+  /** The algorithms its key may have, the preferred one first. */
+  readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
+  /** The passkeys there are. An authenticator that has one of them makes no other. */
+  readonly held: ReadonlyArray<Base64Url>;
+  /** How long the browser may ask the person, in seconds. */
+  readonly timeout_seconds: Uint16;
+}
+
+/** What a browser gives an authenticator, to make the passkey of a member who is re-enrolled. */
+export interface ReenrollmentPasskey {
+  /** It. An authenticator that has a passkey the instance still knows makes no other. */
+  readonly asked: AnotherPasskey;
+  /** The id this browser has as a device of theirs, once all is done. */
+  readonly device: Id;
+}
+
+/**
+ * Where somebody wants to be alerted when no page is open: a topic of a push server that takes what ntfy
+ * takes. Whoever knows the topic and the token reads what comes there.
+ */
+export interface PushDestination {
+  /** The host name of the server. */
+  readonly host: string;
+  /** Its port. */
+  readonly port: Uint16;
+  /** The topic. */
+  readonly topic: string;
+  /** The access token, where the server asks for one. */
+  readonly token?: string;
+  /** The language of what is sent there. */
+  readonly language: Language;
+}
+
+/** Which destination a member who is re-enrolled has tested. */
+export type ReenrollmentTest =
+  /** The one they have. */
+  | { readonly kind: "stored" }
+  /** Another one, which takes its place as the re-enrollment ends. */
+  | { readonly kind: "another"; readonly value: PushDestination };
+
+/** What was read in the test notification. */
+export interface TypedReference {
+  /** The characters between its brackets. */
+  readonly reference: string;
+}
+
+/** The ways in that stay, by the word of their member. Each other one goes, and every session with them. */
+export interface KeptWaysIn {
+  /** The credential ids of passkeys. */
+  readonly passkeys: ReadonlyArray<Base64Url>;
+  /** The ids of devices. */
+  readonly devices: ReadonlyArray<Id>;
+}
+
 /** That the code was right. The browser is paired with nobody before the number of its key was typed at the host. */
 export interface PendingDevice {
   /** The id this browser has as a device from then on. */
@@ -770,29 +924,6 @@ export type DestinationNext =
   /** It would take the place of another one, so its owner confirms that first. The test goes there then. */
   | { readonly kind: "confirmed"; readonly value: StepUpPrompt };
 
-/**
- * Where somebody wants to be alerted when no page is open: a topic of a push server that takes what ntfy
- * takes. Whoever knows the topic and the token reads what comes there.
- */
-export interface PushDestination {
-  /** The host name of the server. */
-  readonly host: string;
-  /** Its port. */
-  readonly port: Uint16;
-  /** The topic. */
-  readonly topic: string;
-  /** The access token, where the server asks for one. */
-  readonly token?: string;
-  /** The language of what is sent there. */
-  readonly language: Language;
-}
-
-/** What was read in the test notification. */
-export interface TypedReference {
-  /** The characters between its brackets. */
-  readonly reference: string;
-}
-
 /** A secret that the server made, to be written down. It is told once. */
 export interface ShownSecret {
   /** It, in groups with a hyphen between two. */
@@ -826,32 +957,6 @@ export type LockScope =
   /** Their own data, in every browser of theirs and for what works for them. */
   | { readonly kind: "own_data" };
 
-/** A passkey, to the member it is of. */
-export interface OwnPasskey {
-  /** Its credential id. */
-  readonly credential: Base64Url;
-  /** When it was registered. */
-  readonly registered_at: Timestamp;
-  /** When it last opened a session. Absent when it never did. */
-  readonly signed_in_at?: Timestamp;
-  /** Whether whoever keeps it may copy it to other devices. */
-  readonly is_synced: boolean;
-}
-
-/** Where somebody is alerted, to themselves. The topic and the token are told to nobody again. */
-export interface OwnDestination {
-  /** The host name of the server. */
-  readonly host: string;
-  /** Its port. */
-  readonly port: Uint16;
-  /** The language of what is sent there. */
-  readonly language: Language;
-  /** Since when it is this one: when what a test showed there was typed. */
-  readonly confirmed_at: Timestamp;
-  /** Whether the last notification did not arrive. */
-  readonly is_failing: boolean;
-}
-
 /** What somebody sees of their own account, beside who they are. */
 export interface Profile {
   /** Their passkeys, in the order they were registered. */
@@ -866,24 +971,6 @@ export interface Profile {
 export interface ChosenLanguage {
   /** It. */
   readonly language: Language;
-}
-
-/** What a browser gives an authenticator, to make another passkey for whoever is logged in. */
-export interface AnotherPasskey {
-  /** Comes back with the passkey. */
-  readonly registration: Base64Url;
-  /** What the passkey is made for. */
-  readonly challenge: Base64Url;
-  /** The relying party: the name of the instance. */
-  readonly rp_id: string;
-  /** What the passkey keeps, to say whose it is: the same as the others of its member. */
-  readonly user_handle: Base64Url;
-  /** The algorithms its key may have, the preferred one first. */
-  readonly algorithms: ReadonlyArray<PasskeyAlgorithm>;
-  /** The passkeys there are. An authenticator that has one of them makes no other. */
-  readonly held: ReadonlyArray<Base64Url>;
-  /** How long the browser may ask the person, in seconds. */
-  readonly timeout_seconds: Uint16;
 }
 
 /** Another passkey, as an authenticator made it. It is good for nothing before its member confirmed it. */
@@ -1058,20 +1145,6 @@ export interface ListedMember {
 export interface MemberList {
   /** They are in the order they became members. */
   readonly members: ReadonlyArray<ListedMember>;
-}
-
-/** A browser or another device that is paired with the member who asks (D220). */
-export interface ListedDevice {
-  /** Its id, to remove it by. */
-  readonly id: Id;
-  /** When it was paired. */
-  readonly paired_at: Timestamp;
-  /** When somebody last signed in on it, unless nobody did since it was paired. */
-  readonly signed_in_at?: Timestamp;
-  /** Whether somebody is signed in on it now. */
-  readonly is_signed_in: boolean;
-  /** Whether it is the one that asks. */
-  readonly is_this: boolean;
 }
 
 /** Every device of the member who asks. */
@@ -1489,6 +1562,22 @@ export interface AboutPairedDevice {
   readonly at: Timestamp;
 }
 
+/** An alert about a member who lost their passkeys and was enrolled again by a command at the host. */
+export interface AboutReenrollment {
+  /** The member. */
+  readonly member: ShownMember;
+  /** How many passkeys they had before that are good no more. */
+  readonly revoked_passkeys: Uint64;
+  /** How many of their devices are none of theirs any more. */
+  readonly revoked_devices: Uint64;
+  /** How many passkeys they had then, the new one included. */
+  readonly passkeys_then: Uint64;
+  /** How many devices they were paired with then, the new one included. */
+  readonly devices_then: Uint64;
+  /** When. */
+  readonly at: Timestamp;
+}
+
 /** An alert about the kill switch, triggered or lifted. */
 export interface AboutKillSwitch {
   /** Who did it. */
@@ -1590,6 +1679,8 @@ export type AlertToAdults =
   | { readonly kind: "exposure_unknown"; readonly value: AboutMoment }
   /** A further browser was paired with a member at the host. */
   | { readonly kind: "device_paired"; readonly value: AboutPairedDevice }
+  /** A member who lost their passkeys was enrolled again at the host. */
+  | { readonly kind: "member_reenrolled"; readonly value: AboutReenrollment }
   /** The kill switch was triggered. */
   | { readonly kind: "kill_switch_triggered"; readonly value: AboutKillSwitch }
   /** An adult lifted it. */
@@ -1947,6 +2038,28 @@ export const routes = {
    */
   enrollFromHost: { method: "POST", path: "/api/v1/enrollment/host", takesId: false, changesState: true, inSession: false },
   /**
+   * Gives the token of a re-enrollment, which root is given for the passphrase of the member, and lets this browser alone
+   * go on with it. The passphrase is asked for here too, and nothing of theirs changes before the last step.
+   */
+  openReenrollment: { method: "POST", path: "/api/v1/reenrollment/open", takesId: false, changesState: true, inSession: false },
+  /** How far the re-enrollment of this browser is. */
+  reenrollment: { method: "GET", path: "/api/v1/reenrollment", takesId: false, changesState: false, inSession: false },
+  /** Shows with the passphrase of the member that they are there. A few wrong ones end the re-enrollment. */
+  proveReenrollment: { method: "POST", path: "/api/v1/reenrollment/passphrase", takesId: false, changesState: true, inSession: false },
+  /** Begins the passkey of the re-enrollment. It can be asked again until all is done, and the one before is over. */
+  beginReenrollmentPasskey: { method: "POST", path: "/api/v1/reenrollment/challenge", takesId: false, changesState: false, inSession: false },
+  /** Brings that passkey and the key this browser has for the member. Nothing is stored yet. */
+  takeReenrollmentPasskey: { method: "POST", path: "/api/v1/reenrollment/passkey", takesId: false, changesState: true, inSession: false },
+  /** Has a test sent to where the member is alerted, or to where they want to be. */
+  testReenrollmentDestination: { method: "POST", path: "/api/v1/reenrollment/destination/test", takesId: false, changesState: true, inSession: false },
+  /** Types what the test showed there. */
+  confirmReenrollmentDestination: { method: "POST", path: "/api/v1/reenrollment/destination", takesId: false, changesState: true, inSession: false },
+  /**
+   * Ends the re-enrollment: the passkey and this browser are stored, every other passkey and device goes but for those
+   * that are named here, and every session of the member ends. All of it is done, or nothing is.
+   */
+  completeReenrollment: { method: "POST", path: "/api/v1/reenrollment/complete", takesId: false, changesState: true, inSession: false },
+  /**
    * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
    * same code and key again are answered as before. Any other code is refused in the same words.
    */
@@ -2148,6 +2261,24 @@ export interface Calls {
    */
   readonly enrollFromHost: Call<MadePasskey>;
   /**
+   * Gives the token of a re-enrollment, which root is given for the passphrase of the member, and lets this browser alone
+   * go on with it. The passphrase is asked for here too, and nothing of theirs changes before the last step.
+   */
+  readonly openReenrollment: Call<SetupCode>;
+  /** Shows with the passphrase of the member that they are there. A few wrong ones end the re-enrollment. */
+  readonly proveReenrollment: Call<TypedPassphrase>;
+  /** Brings that passkey and the key this browser has for the member. Nothing is stored yet. */
+  readonly takeReenrollmentPasskey: Call<MadePasskey>;
+  /** Has a test sent to where the member is alerted, or to where they want to be. */
+  readonly testReenrollmentDestination: Call<ReenrollmentTest>;
+  /** Types what the test showed there. */
+  readonly confirmReenrollmentDestination: Call<TypedReference>;
+  /**
+   * Ends the re-enrollment: the passkey and this browser are stored, every other passkey and device goes but for those
+   * that are named here, and every session of the member ends. All of it is done, or nothing is.
+   */
+  readonly completeReenrollment: Call<KeptWaysIn>;
+  /**
    * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
    * same code and key again are answered as before. Any other code is refused in the same words.
    */
@@ -2288,6 +2419,28 @@ export interface Answers {
    * but this enrollment until it is finished. Nothing is stored yet.
    */
   readonly enrollFromHost: LoggedIn;
+  /**
+   * Gives the token of a re-enrollment, which root is given for the passphrase of the member, and lets this browser alone
+   * go on with it. The passphrase is asked for here too, and nothing of theirs changes before the last step.
+   */
+  readonly openReenrollment: Reenrollment;
+  /** How far the re-enrollment of this browser is. */
+  readonly reenrollment: Reenrollment;
+  /** Shows with the passphrase of the member that they are there. A few wrong ones end the re-enrollment. */
+  readonly proveReenrollment: Reenrollment;
+  /** Begins the passkey of the re-enrollment. It can be asked again until all is done, and the one before is over. */
+  readonly beginReenrollmentPasskey: ReenrollmentPasskey;
+  /** Brings that passkey and the key this browser has for the member. Nothing is stored yet. */
+  readonly takeReenrollmentPasskey: Reenrollment;
+  /** Has a test sent to where the member is alerted, or to where they want to be. */
+  readonly testReenrollmentDestination: Reenrollment;
+  /** Types what the test showed there. */
+  readonly confirmReenrollmentDestination: Reenrollment;
+  /**
+   * Ends the re-enrollment: the passkey and this browser are stored, every other passkey and device goes but for those
+   * that are named here, and every session of the member ends. All of it is done, or nothing is.
+   */
+  readonly completeReenrollment: Reenrollment;
   /**
    * Brings the key of a browser that is to be paired, with the pairing code that root was given at the host. The
    * same code and key again are answered as before. Any other code is refused in the same words.

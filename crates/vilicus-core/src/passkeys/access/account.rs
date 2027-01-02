@@ -132,6 +132,27 @@ fn count(of: usize) -> u16 {
     u16::try_from(of).unwrap_or(u16::MAX)
 }
 
+/// The passkey of `row`, as its member is told of it.
+pub(super) fn own_passkey(row: PasskeyRow) -> OwnPasskey {
+    OwnPasskey {
+        credential: ByteString(row.credential_id),
+        registered_at: row.registered_at.wall,
+        signed_in_at: row.signed_in_at,
+        is_synced: row.backup_eligible,
+    }
+}
+
+/// The destination of `row`, as whoever it is of is told of it.
+pub(super) fn own_destination(row: PushDestinationRow) -> OwnDestination {
+    OwnDestination {
+        host: row.host,
+        port: row.port,
+        language: row.language,
+        confirmed_at: row.confirmed_at,
+        is_failing: row.failing_since.is_some(),
+    }
+}
+
 impl Access {
     /// What the member of the session `by` was let into sees of their account.
     pub(crate) async fn profile(&self, by: &Admitted) -> Result<Profile, ApiError> {
@@ -146,22 +167,9 @@ impl Access {
             read.await.map_err(|_| ApiError::StorageUnavailable)?;
         let own = passkeys.into_iter().filter(|row| row.member == member);
         Ok(Profile {
-            passkeys: own
-                .map(|row| OwnPasskey {
-                    credential: ByteString(row.credential_id),
-                    registered_at: row.registered_at.wall,
-                    signed_in_at: row.signed_in_at,
-                    is_synced: row.backup_eligible,
-                })
-                .collect(),
+            passkeys: own.map(own_passkey).collect(),
             devices: count(devices.iter().filter(|row| row.member == member).count()),
-            destination: destination.map(|row| OwnDestination {
-                host: row.host,
-                port: row.port,
-                language: row.language,
-                confirmed_at: row.confirmed_at,
-                is_failing: row.failing_since.is_some(),
-            }),
+            destination: destination.map(own_destination),
         })
     }
 

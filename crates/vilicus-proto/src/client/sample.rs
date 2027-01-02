@@ -7,12 +7,13 @@ use crate::client::json::MAX_SAFE_INTEGER;
 use crate::client::{
     AdditionDelay, AdditionState, AdditionToSettle, AnotherPasskey, Call, CertificateFinding,
     ChosenLanguage, ChosenName, ClockToAcknowledge, DestinationToName, DestinationToRemove,
-    DeviceProof, DeviceToPair, DeviceToRemove, KillSwitchToLift, Login, MadePasskey, NewMember,
-    NewName, NewPasskey, NewPassphrase, OwnDestination, OwnPasskey, PasskeyAlgorithm,
+    DeviceProof, DeviceToPair, DeviceToRemove, KeptWaysIn, KillSwitchToLift, Login, MadePasskey,
+    NewMember, NewName, NewPasskey, NewPassphrase, OwnDestination, OwnPasskey, PasskeyAlgorithm,
     PasskeyAssertion, PasskeyCheck, PasskeyToAdd, PasskeyToRemove, PassphraseChange,
     PendingAddition, PendingAdditions, Profile, PushDestination, ReachedName, ReadyCertificate,
-    RetypedGroups, SeenAlert, SeenAlerts, SessionProof, SetupCode, ShownSecret, SinkToRemove,
-    SinkToSet, StepUp, TypedReference, UnlockRequest,
+    Reenrollment, ReenrollmentStep, ReenrollmentTest, RetypedGroups, SeenAlert, SeenAlerts,
+    SessionProof, SetupCode, ShownSecret, SinkToRemove, SinkToSet, StepUp, TypedPassphrase,
+    TypedReference, UnlockRequest,
 };
 use crate::session::{SESSION_SECRET_LEN, SessionSecret};
 use crate::signed::{REQUEST_SIGNATURE_LEN, RequestSignature, SignedRequest};
@@ -398,6 +399,37 @@ pub fn destination_to_name() -> DestinationToName {
         host: "push.home.arpa".to_owned(),
         port: 8443,
         range: "10.0.0.0/24".to_owned(),
+    }
+}
+
+/// A passphrase, as it is typed.
+pub fn typed_passphrase() -> TypedPassphrase {
+    TypedPassphrase {
+        passphrase: new_passphrase().passphrase,
+    }
+}
+
+/// Another destination to test.
+pub fn reenrollment_test() -> ReenrollmentTest {
+    ReenrollmentTest::Another(push_destination())
+}
+
+/// A re-enrollment that waits for `step`.
+pub fn reenrollment(step: ReenrollmentStep) -> Reenrollment {
+    let NewMember { name, language } = new_member();
+    Reenrollment {
+        name,
+        language,
+        seconds_left: 840,
+        step,
+    }
+}
+
+/// A passkey and a device that stay.
+pub fn kept_ways_in() -> KeptWaysIn {
+    KeptWaysIn {
+        passkeys: vec![passkey_to_remove().credential],
+        devices: vec![id()],
     }
 }
 

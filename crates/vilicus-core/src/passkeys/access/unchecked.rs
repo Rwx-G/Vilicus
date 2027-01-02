@@ -29,7 +29,7 @@ pub(super) enum Unchecked {
 }
 
 impl Unchecked {
-    fn all(tables: &CoreTables<'_>) -> vilicus_storage::Result<Vec<Self>> {
+    pub(super) fn all(tables: &CoreTables<'_>) -> vilicus_storage::Result<Vec<Self>> {
         let member = tables.administrator()?.and_then(|own| own.unchecked_member);
         let added = tables.additions()?.into_iter();
         let added = added.filter(adding::is_unchecked).map(|row| row.member);

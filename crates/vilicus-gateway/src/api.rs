@@ -379,8 +379,9 @@ async fn answer_of(
         ask
     } else if route.by_token {
         let ask = route.ask_in_setup(id, body.as_deref(), cookie::setup(&head.headers))?;
-        if let GatewayRequest::OpenRecovery(token) | GatewayRequest::OpenHostEnrollment(token) =
-            &ask.request
+        if let GatewayRequest::OpenRecovery(token)
+        | GatewayRequest::OpenHostEnrollment(token)
+        | GatewayRequest::OpenReenrollment(token) = &ask.request
         {
             // The admin recovery code is none either: it is typed at the host, and goes no further than this if somebody
             // has it sent here.

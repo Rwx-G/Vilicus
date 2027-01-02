@@ -256,6 +256,9 @@ stored! {
         AdditionTakenOver = "addition_taken_over" { member, by },
         AdultRefused = "adult_refused" { member, by, is_own, from_host },
         MemberSuspended = "member_suspended" { member, by, passkeys, devices, at },
+        MemberReenrolled = "member_reenrolled" {
+            member, revoked_passkeys, revoked_devices, passkeys, devices, at
+        },
         KillSwitchTriggered = "kill_switch_triggered" { member, from_host, at },
         KillSwitchLifted = "kill_switch_lifted" { by, at },
         PrivateDestinationRemoved = "private_destination_removed" { host, port, has_sink, at },
@@ -375,6 +378,7 @@ impl Alert {
             | AdultsAlert::AdultAdmitted { member: about, .. }
             | AdultsAlert::AdultRefused { member: about, .. }
             | AdultsAlert::DevicePaired { member: about, .. }
+            | AdultsAlert::MemberReenrolled { member: about, .. }
             | AdultsAlert::AccountChanged {
                 member: Some(about),
                 ..
